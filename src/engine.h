@@ -35,6 +35,8 @@ int engine_level_starts();
 bool engine_host_dead();
 // Client in a network game with its own controlled body (false once the host is gone).
 bool engine_client_in_session();
+// Client: the host turned us away, it has a partner already. True once.
+bool engine_refused();
 // A checkpoint (auto_save) was written while networked; such saves are written loadable (MP flag cleared).
 bool engine_checkpoint_saved();
 // Client: the host changed the level and we wait for it (engine traffic paused, process kept).

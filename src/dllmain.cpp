@@ -125,7 +125,8 @@ public:
                 // "quit to main menu") crashes after a failed join (RVA 0x6B8032). The rest passes "press start", which the
                 // engine skips ("mapstate_running" at once) when the player came from that menu entry.
                 if (!engine_level_starts()) continue;  // still at the title screen: nothing has started yet
-                macro = "@nowait;disconnect;@follow_done;server;map 2033\\000;@wait_log : mapstate_ 30;@finish_load;@unpause_all";
+                // While a level loads all this waits for its end, so wait for the menu's own load and not for just any.
+                macro = "@nowait;disconnect;@follow_done;server;map 2033\\000;@wait_log maps\\2033\\000 120;@wait_log : mapstate_ 30;@finish_load;@unpause_all";
                 if (c == "@leave") macro = "@bye;@wait 0.3;" + macro;
                 // The host's last checkpoint, and host again. Loading it right in the session crashes (RVA 0x3175A, FINDINGS 6).
                 // With a partner in the session it stands still until they are back.
@@ -345,7 +346,7 @@ static DWORD WINAPI main_thread(LPVOID) {
         } else dead_since = 0;
         // Host: a story level change ("change_map") keeps the network session but loads a new level, so host again
         // there (new "coop_session" save, slot 0 linked to the new level's player). The client follows, see below.
-        if (!engine_hosting() && !engine_client_in_session()) leaving = false;
+        if (exec.idle()) leaving = false;  // not before: a join that was already under way can still get in while we leave
         if (engine_hosting() && !leaving) {
             int ls = engine_level_starts();
             if (!hosted_level) hosted_level = ls;
@@ -380,7 +381,12 @@ static DWORD WINAPI main_thread(LPVOID) {
             join_until = now + 180000;
             asked = 0;
         }
-        if (join_until && now > join_until) {
+        if (engine_refused()) {
+            coop_notice("That game already has two players.");
+            run("@leave");
+        }
+        if (join_until && cfg.join_address == kSteamHost && !steam_in_lobby()) run("@leave");  // the lobby is closed: nobody to wait for
+        else if (join_until && now > join_until) {
             coop_notice("The host does not answer any more.");
             run("@leave");
         } else if (join_until) {
