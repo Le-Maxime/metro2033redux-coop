@@ -263,10 +263,13 @@ static void refresh_lobby() {
         g_lobby.pick = SteamAPI_ISteamMatchmaking_GetLobbyData(g_match, g_id, "pick");
         return;
     }
+    static uint64_t loading = 0;
     const CoopStatus s = coop_status();
-    if (s.host) g_lobby.state = SteamLobby::Running;
-    else if (s.phase == CoopPhase::Loading) g_lobby.state = SteamLobby::Starting;
-    else if (s.phase == CoopPhase::Menu || g_lobby.state != SteamLobby::Starting) g_lobby.state = SteamLobby::Open;
+    const uint64_t now = GetTickCount64();
+    if (s.phase == CoopPhase::Loading) loading = now;
+    // Hosting begins a few seconds after the load. A level that runs longer without it is one the host plays alone.
+    const bool starting = s.phase == CoopPhase::Loading || (s.phase == CoopPhase::Level && now - loading < 10000);
+    g_lobby.state = s.host ? SteamLobby::Running : starting ? SteamLobby::Starting : SteamLobby::Open;
     publish("state", std::to_string(g_lobby.state));
     publish("pick", g_lobby.pick);
 }
