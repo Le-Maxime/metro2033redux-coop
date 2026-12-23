@@ -123,7 +123,7 @@ static void install_save_skip(uint8_t* exe) {
 // dllmain restarts it and it joins the host's new level like after a host death.
 // Session 13: instead it follows in this process (g_level_follow above); the restart is the fallback.
 static void tracks_dump(bool raw);
-static void act_run_local(const std::string& args);  // "@act <slot code> <owner id hex> <count> <index> <class rva hex> <age ms>"
+static void act_run_local(const std::string& args);  // "@act <slot code> <owner id hex> <count> <index> <class rva hex> <age ms> [1 = don't wait for the animation]"
 static void act_pending_run();
 static void msg_forget_peers();
 using change_map_t = void(__fastcall*)(const char*);
@@ -279,7 +279,6 @@ static std::atomic<bool> g_hold_off{false};                   // "@nowait": don'
 static const uint32_t kLoadLimitMs = 120000;                  // nobody waits longer than this for a level load
 static std::atomic<bool> g_held{false};
 static std::string g_dump_dir;                                // folder of this DLL's logs, for "@savectl"
-static std::atomic<int> g_scene_force{-1};                    // "@scene 1|0": host sends its view always / never (tests)
 static uint32_t* g_net_time = nullptr;                       // game clock in ms, RVA 0xFC1124
 static void* g_hold_reason = nullptr;
 static void hold(bool on) {  // game thread
@@ -407,6 +406,7 @@ static int local_slot() { return g_players ? *(int32_t*)((uint8_t*)g_players - 0
 
 static void act_log_clear();
 static void blocks_dump(const std::string& text);
+static int g_track_id = -1;
 static std::atomic<bool> g_client_world{false};  // the current level was loaded to join a host
 static void __fastcall slog_hook(const char* s) {
     if (const char* m = s ? strstr(s, "loading content\\maps\\") : nullptr) level_loading(m + 21);
@@ -610,14 +610,23 @@ static uint8_t* parent_of(uint8_t* e) {
     return ph && *ph ? (uint8_t*)*ph - 0xA0 : nullptr;
 }
 // Client: the host's body, else null.
+// The engine's attach, RVA 0x6DD360 (entity, &out handle, &parent handle, &flags), with no parent.
+static bool detach(uint8_t* e) {
+    uint8_t* fn = (uint8_t*)GetModuleHandleA(nullptr) + 0x6DD360;
+    if (fn[0] != 0x40 || fn[3] != 0x56) return false;
+    void *out = nullptr, *none = nullptr;
+    uint8_t flags = 0;
+    ((void*(__fastcall*)(void*, void**, void**, uint8_t*))fn)(e, &out, &none, &flags);
+    return true;
+}
 static uint8_t* host_body() {
     if (local_slot() < 1 || g_players->size < 2) return nullptr;
     return entity_by_id(*(uint16_t*)((uint8_t*)g_players->array + 0x64));
 }
 // Client: the host's last footsteps, one point per 1.2 m walked. A spot the host stood on is free floor, so that is
-// where our body goes when it has to join the host (new body, F8, too far behind). While the host hasn't walked yet, that is
-// its own spot: anywhere else we may stand in a wall, or in the way of a scene (l01's NPC walked around us). Players don't
-// push each other, and partner_hide_update keeps the other body out of our view. On a vehicle, 1.2 m in front of the host.
+// where our body goes when it has to join the host (new body, F8, too far behind). While the host hasn't walked yet, sits or
+// rides, that is its own spot: anywhere else we may stand in a wall, or in the picture of a scene. Players don't push each
+// other, and partner_hide_update keeps the other body out of our view.
 static float g_steps[3][3] = {};  // [0] = newest
 static int g_steps_n = 0;
 static void track_host() {
@@ -644,19 +653,15 @@ static void go_to_host() {
         float dx = g_steps[k][0] - p[0], dz = g_steps[k][2] - p[2];
         if (dx * dx + dz * dz > 1 && dx * dx + dz * dz < 16) break;
     }
-    bool rides = parent_of(h), step = k < g_steps_n && !rides;
-    if (!rides) memcpy(m + 12, step ? g_steps[k] : p, 12);
-    else {
-        float fl = sqrtf(m[8] * m[8] + m[10] * m[10]);
-        if (fl < 1e-3f) fl = 1;
-        m[12] = p[0] + m[8] / fl * 1.2f; m[13] = p[1]; m[14] = p[2] + m[10] / fl * 1.2f;
-    }
+    bool step = k < g_steps_n && !parent_of(h);
+    memcpy(m + 12, step ? g_steps[k] : p, 12);
     using set_xform_t = void(__fastcall*)(void*, float*, int);
     (*(set_xform_t**)e)[0x190 / 8](e, m, 0);
     char b[128];
-    snprintf(b, sizeof(b), "engine: to host: (%.1f,%.1f,%.1f), %s", m[12], m[13], m[14], step ? "its footsteps" : rides ? "1.2 m in front" : "its spot");
+    snprintf(b, sizeof(b), "engine: to host: (%.1f,%.1f,%.1f), %s", m[12], m[13], m[14], step ? "its footsteps" : "its spot");
     LOG_INFO(b);
 }
+static int player_cam(bool* exclusive);
 static void ride_follow() {
     static uint8_t* ride = nullptr;  // parent we follow
     static float off[3] = {}, start[3] = {};
@@ -674,15 +679,15 @@ static void ride_follow() {
         uint8_t* hp = host && host != me ? parent_of(host) : nullptr;
         // The client's own script may attach our body to the same vehicle on the host's exact spot (l03 after the
         // vision). Two bodies on one spot show the host's gun inside our view ("two weapons"). Detach ours (attach
-        // to no parent) and put it 0.9 m to the host's side; the follow below then carries it.
-        uint8_t* exe = (uint8_t*)GetModuleHandleA(nullptr);
-        if (hp && parent_of(me) == hp && exe[0x6DD360] == 0x40 && exe[0x6DD363] == 0x56) {
+        // to no parent) and put it 0.9 m to the host's side; the follow below then carries it. Not in a scene (the camera
+        // is attached too, l04's bar seat): there both play the one Artyom. The camera follows the body a frame later,
+        // hence two checks in a row.
+        static int shared = 0;
+        bool excl;
+        shared = hp && parent_of(me) == hp && player_cam(&excl) != 5 ? shared + 1 : 0;
+        if (shared >= 2) {
             float dx = *(float*)(me + 0xF0) - *(float*)(host + 0xF0), dz = *(float*)(me + 0xF8) - *(float*)(host + 0xF8);
-            if (dx * dx + dz * dz < 0.36f) {
-                using attach_t = void*(__fastcall*)(void*, void**, void**, uint8_t*);
-                void *out = nullptr, *none = nullptr;
-                uint8_t flags = 0;
-                ((attach_t)(exe + 0x6DD360))(me, &out, &none, &flags);
+            if (dx * dx + dz * dz < 0.36f && detach(me)) {
                 alignas(16) float m[16];
                 memcpy(m, me + 0xC0, sizeof(m));
                 m[12] = *(float*)(host + 0xF0) + *(float*)(host + 0xC0) * 0.9f;  // host's right row (+0xC0)
@@ -1021,16 +1026,21 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                     continue;
                 }
                 if (c.rfind("@dump", 0) == 0) {
-                    // "@dump [name filter | net | use]": log id, name, position of g_server's entities (table *(g_server+0x10),
+                    // "@dump [name filter | net | use | near <metres from the camera>]": log id, name, position of g_server's entities (table *(g_server+0x10),
                     // 16-byte entries with the entity at +8, count u16 at +0x1A; walked like the save job RVA 0x3CD210)
                     std::string filter = c.size() > 6 ? c.substr(6) : "";
                     uint8_t* server = *(uint8_t**)((uint8_t*)GetModuleHandleA(nullptr) + 0xFBD850);  // shortcut: fixed RVA
                     int n = server ? *(uint16_t*)(server + 0x1A) : 0, shown = 0;
-                    for (int i = 0; i < n && shown < 64; ++i) {
+                    float near_r = filter.rfind("near ", 0) == 0 ? (float)atof(filter.c_str() + 5) : 0;
+                    const float* cam = (float*)((uint8_t*)GetModuleHandleA(nullptr) + 0xFC1170);
+                    for (int i = 0; i < n && shown < (near_r ? 1000 : 64); ++i) {
                         uint8_t* e = *(uint8_t**)(*(uint8_t**)(server + 0x10) + i * 16 + 8);
                         const char* name = e ? entity_name(e + 0xA0) : "?";
                         if (!e) continue;
-                        if (filter == "net") {  // only the networked entities (net_core+0x168, see ctl_str)
+                        if (near_r) {
+                            float* p = (float*)(e + 0xF0), x = p[0] - cam[0], y = p[1] - cam[1], z = p[2] - cam[2];
+                            if (x * x + y * y + z * z > near_r * near_r) continue;
+                        } else if (filter == "net") {  // only the networked entities (net_core+0x168, see ctl_str)
                             uint8_t* nc = g_players ? (uint8_t*)g_players - 0x18 : nullptr;
                             bool in = false;
                             for (int k = 0; nc && k < *(uint16_t*)(nc + 0x172) && !in; ++k)
@@ -1206,16 +1216,9 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                     LOG_INFO("engine: " + c.substr(1));
                     continue;
                 }
-                if (c.rfind("@detach ", 0) == 0) {  // diagnostics: "@detach <id hex>" = attach RVA 0x6DD360 to a null parent
+                if (c.rfind("@detach ", 0) == 0) {  // diagnostics: "@detach <id hex>"
                     uint8_t* x = entity_by_id(strtoul(c.c_str() + 8, nullptr, 16));
-                    uint8_t* exe = (uint8_t*)GetModuleHandleA(nullptr);
-                    if (x && exe[0x6DD360] == 0x40 && exe[0x6DD363] == 0x56) {
-                        using attach_t = void*(__fastcall*)(void*, void**, void**, uint8_t*);
-                        void *out = nullptr, *parent = nullptr;
-                        uint8_t flags = 0;
-                        ((attach_t)(exe + 0x6DD360))(x, &out, &parent, &flags);
-                        LOG_INFO(std::string("engine: detach ") + entity_name(x + 0xA0));
-                    }
+                    if (x && detach(x)) LOG_INFO(std::string("engine: detach ") + entity_name(x + 0xA0));
                     continue;
                 }
                 if (c.rfind("@select ", 0) == 0) {
@@ -1453,7 +1456,7 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                     continue;
                 }
                 if (c == "@hold 1" || c == "@hold 0") { hold(c[6] == '1'); continue; }
-                if (c.rfind("@scene ", 0) == 0) { g_scene_force = atoi(c.c_str() + 7); continue; }
+
                 if (c.rfind("@savectl ", 0) == 0) {  // diagnostics: the controlled player's first 0x2400 bytes into a file
                     uint8_t* e = controlled();
                     FILE* f = nullptr;
@@ -1476,6 +1479,7 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                     continue;
                 }
                 if (c.rfind("@blocks ", 0) == 0) { blocks_dump(c.substr(8)); continue; }
+                if (c.rfind("@track ", 0) == 0) { g_track_id = strtol(c.c_str() + 7, nullptr, 16); continue; }
                 if (c == "@finish_load") {
                     LOG_INFO("engine: finish_load");
                     if (g_loader_finish) g_loader_finish(g_loader);
@@ -1658,8 +1662,15 @@ void engine_tick() {
     uint8_t* exe = (uint8_t*)GetModuleHandleA(nullptr);
     bool server = g_players && g_mp_flag && *g_mp_flag && *(int32_t*)(exe + 0xFD5028) == 0;  // net_core local idx 0
     for (int s = 1; server && s < g_players->size && s < 8; ++s) {
-        uint16_t id = *(uint16_t*)((uint8_t*)g_players->array + s * 0x70 + 0x64);
+        uint16_t& id = *(uint16_t*)((uint8_t*)g_players->array + s * 0x70 + 0x64);
         uint8_t* e = id != 0xFFFF ? entity_by_id(id) : nullptr;
+        if (e && slot_state(s) == 6 && *(uint32_t*)(exe + 0x6A9710) == 0x245C8948) {  // that player left: so does its body
+            LOG_INFO("engine: slot " + std::to_string(s) + " left, removing body " + std::to_string(id));
+            using remove_t = void(__fastcall*)(void*, void*, int);  // (server, handle*, 0), as game code removes an entity
+            ((remove_t)(exe + 0x6A9710))(*(void**)(exe + 0xFBD850), e + 0xA0, 0);
+            id = 0xFFFF;
+            continue;
+        }
         if (!e || *(float*)(e + 0x308) > 0) { dead_since[s] = 0; continue; }
         if (!dead_since[s]) dead_since[s] = GetTickCount64();
         else if (GetTickCount64() - dead_since[s] > 5000) {
@@ -2005,7 +2016,7 @@ static std::atomic<uint64_t> g_sends{0};
 // Packet = kMsgMagic (4 bytes) + u8 type + payload. Reliable. Peers = the ones the engine itself sends to.
 // shortcut: no message before the engine's first send to a peer; fine, the engine sends every net frame.
 static const uint8_t kMsgMagic[4] = {0xFE, 'M', 'C', '1'};
-enum : uint8_t { MSG_PING = 1, MSG_PONG = 2, MSG_ACT = 3, MSG_LEVEL = 4, MSG_STATE = 5, MSG_VIEW = 6, MSG_REPLAY = 7, MSG_BYE = 8 };
+enum : uint8_t { MSG_PING = 1, MSG_PONG = 2, MSG_ACT = 3, MSG_LEVEL = 4, MSG_STATE = 5, /* 6: free */ MSG_REPLAY = 7, MSG_BYE = 8 };
 static std::mutex g_msg_mtx;
 static std::vector<std::vector<uint8_t>> g_msg_out;  // queued by engine_msg_send, sent from peer_send_hook
 static void* g_msg_peers[4] = {};                    // only touched on the net thread (send/service hooks)
@@ -2032,10 +2043,9 @@ static void msg_packet_destroy(uint8_t* pkt) {
     enet_free_fn()(pkt);
 }
 
-// enet_packet_create + enet_peer_send on channel 0. Reliable (flag 1), except the stream of scene views: ENet sends
-// reliable data first and then drops every unreliable packet of the same channel that was queued before it, so each
-// reliable message costs the engine one of its own world updates (a 60 Hz stream froze the client's world). Views go
-// unsequenced (flag 2), which has no such effect.
+// enet_packet_create + enet_peer_send on channel 0. Reliable (flag 1): ENet sends reliable data first and then drops every
+// unreliable packet of the same channel that was queued before it, so each of our messages costs the engine one of its own
+// world updates. Fine for single events; a 60 Hz stream froze the client's world (send one unsequenced, flag 2).
 static bool msg_send_raw(void* peer, const std::vector<uint8_t>& m) {
     auto* pkt = (uint8_t*)enet_malloc_fn()(48);
     if (!pkt) return false;
@@ -2043,7 +2053,7 @@ static bool msg_send_raw(void* peer, const std::vector<uint8_t>& m) {
     auto* data = (uint8_t*)enet_malloc_fn()(m.size());
     if (!data) { enet_free_fn()(pkt); return false; }
     memcpy(data, m.data(), m.size());
-    *(uint32_t*)(pkt + 8) = m[4] == MSG_VIEW && m.size() > 5 ? 2 : 1;
+    *(uint32_t*)(pkt + 8) = 1;
     *(uint8_t**)(pkt + 16) = data;
     *(size_t*)(pkt + 24) = m.size();
     if (g_peer_send_orig(peer, 0, pkt) < 0) { msg_packet_destroy(pkt); return false; }  // refCount 0: still ours
@@ -2072,7 +2082,6 @@ static std::vector<uint8_t> msg_make(uint8_t type, const void* data, size_t len)
     return m;
 }
 
-static void view_receive(const uint8_t* p, size_t n);
 static void msg_handle(void* peer, const uint8_t* p, size_t len) {
     ++g_msg_rx;
     uint8_t type = p[4];
@@ -2091,8 +2100,6 @@ static void msg_handle(void* peer, const uint8_t* p, size_t len) {
         coop_run("@leave");
     } else if (type == MSG_STATE && n >= 1) {
         if (g_partner.exchange(body[0]) != body[0]) LOG_INFO("coopmsg partner state " + std::to_string(body[0]));
-    } else if (type == MSG_VIEW) {
-        view_receive(body, n);
     } else if (type == MSG_LEVEL) {  // host: its new level is up and hosted
         LOG_INFO(std::string("coopmsg level ready") + (g_level_follow ? "" : " (not following, ignored)"));
         if (g_level_follow) g_level_ready = true;
@@ -2491,6 +2498,43 @@ static bool act_first(uint8_t* a, int slot) {
     return true;
 }
 
+// An action that an animation event fires (a mug put down, a step sound). Each game's animation system finds its own
+// frame to change into the next motion, so an NPC on the client runs 0.1 to 1.7 s behind or ahead of the host's: the mug
+// was let go in mid-air. The client does these when its own copy of the animation gets there. The host's message only
+// makes sure that they happen: kAnimWaitMs of game time later, if the animation has not done it by then.
+static const uint32_t kAnimWaitMs = 3000;
+struct AnimAct { ActKey k; unsigned code; uint32_t at; std::string host_args; };  // host_args empty = our animation did it
+static std::vector<AnimAct> g_anim_acts;  // client (g_act_mtx)
+static bool anim_tied(uint8_t* a, const std::string& name) {
+    if (name.rfind("actions/entity/", 0) != 0) return false;
+    __try {
+        uint8_t* g = *(uint8_t**)(a + 0x10);
+        for (int i = 0; i < *(uint16_t*)(g + 0x12); ++i) {
+            uint8_t* t = (*(uint8_t***)(g + 8))[i];
+            if (!t || *(uint8_t**)t != (uint8_t*)GetModuleHandleA(nullptr) + 0xE41F18) continue;  // triggers/event/anim, fixed RVA
+            uint8_t*** links = *(uint8_t****)(t + 0x30);  // what it fires: link+0 = the block; count u16 at +0x3A
+            for (int j = 0; j < *(uint16_t*)(t + 0x3A); ++j)
+                if (links[j][0] == a) return true;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    return false;
+}
+// One side has reached this action: the host (its message, host_args) or our animation (null). True = the other one hadn't.
+static bool anim_act(const ActKey& k, unsigned code, const std::string* host_args) {
+    std::lock_guard<std::mutex> lk(g_act_mtx);
+    uint32_t now = game_clock();
+    for (size_t i = 0; i < g_anim_acts.size(); ++i) {
+        AnimAct& w = g_anim_acts[i];
+        if (w.host_args.empty() && now - w.at > kAnimWaitMs) { g_anim_acts.erase(g_anim_acts.begin() + i--); continue; }
+        if (w.code != code || memcmp(&w.k, &k, sizeof(k)) != 0) continue;
+        if (w.host_args.empty() == !host_args) { w.at = now; return true; }  // the same side again
+        g_anim_acts.erase(g_anim_acts.begin() + i);
+        return false;
+    }
+    g_anim_acts.push_back({k, code, now, host_args ? *host_args : ""});
+    return true;
+}
+
 // Diagnostics: ids of the entities an actor action works on (target links at block+0x68), " -> 80B F206".
 static int act_target_id(uint8_t* a, uint32_t i) {  // -1 = no more
     using target_t = void*(__fastcall*)(uint8_t**, uint8_t*, uint32_t, uint32_t, uint32_t);
@@ -2554,11 +2598,19 @@ static uint64_t act_slot_call(uint8_t code, uint8_t* a, uint64_t x, uint64_t y, 
             }
         }
     } else if (known && a != g_act_from_host && g_client_world && !g_host_gone) {
-        if (act_host_only(name) || !mine) what = " (own script, not run)";
+        if (!mine && anim_tied(a, name)) anim_act(k, code, nullptr);
+        else if (act_host_only(name) || !mine) what = " (own script, not run)";
         else if (!act_first(a, slot)) what = " (repeated, not run)";
     }
     if (g_act_logged++ < 20000) LOG_INFO(std::string("act ") + kActSlotName[code] + act_str(name, k) + (*what ? what : act_targets(a, orig)));
-    return orig && !*what ? orig(a, x, y, z) : 0;
+    if (!orig || *what) return 0;
+    uint64_t r = orig(a, x, y, z);
+    // Client: what frees our player from a seat frees our copy of the host's body too. Its parent came with the save, and a
+    // body with a parent does not follow the host's movement.
+    if (code == 1 && name == "actions/entity/detach")
+        for (int i = 0, id; me && (id = act_target_id(a, i)) >= 0; ++i)
+            if (uint8_t* h = id == *(uint16_t*)(me + 0x108) ? host_body() : nullptr) detach(h);
+    return r;
 }
 template <uint8_t code>
 static uint64_t __fastcall act_detour(uint8_t* a, uint64_t x, uint64_t y, uint64_t z) { return act_slot_call(code, a, x, y, z); }
@@ -2650,6 +2702,13 @@ static void act_pending_run() {
     std::vector<std::string> acts;
     { std::lock_guard<std::mutex> lk(g_msg_mtx); acts.swap(g_act_pending); }
     for (auto& a : acts) engine_exec(a);
+    std::lock_guard<std::mutex> lk(g_act_mtx);
+    for (size_t i = 0; i < g_anim_acts.size(); ++i) {
+        AnimAct& w = g_anim_acts[i];
+        if (w.host_args.empty() || game_clock() - w.at <= kAnimWaitMs) continue;
+        engine_exec("@act " + w.host_args + " 1");
+        g_anim_acts.erase(g_anim_acts.begin() + i--);
+    }
 }
 
 // RVA 0x6D27E0 starts an animation on an entity and returns its state ("blend"): +8 time, +0xC length (both seconds), +0x1C
@@ -2663,6 +2722,17 @@ static uint8_t* __fastcall blend_hook(uint8_t* e, uint16_t motion, uint16_t part
     if (b && g_act_age_ms && g_act_from_host) g_act_blends.push_back(b);
     return b;
 }
+// "@track <id hex>": log this entity's position 20 times a second with the game clock, to compare both games
+static void track_entity() {  // every frame, game thread
+    static uint64_t next = 0;
+    if (g_track_id < 0 || GetTickCount64() < next) return;
+    next = GetTickCount64() + 50;
+    uint8_t* e = entity_by_id(g_track_id);
+    if (!e) return;
+    char b[128];
+    snprintf(b, sizeof(b), "track %X (%.3f,%.3f,%.3f) clock %u", g_track_id, *(float*)(e + 0xF0), *(float*)(e + 0xF4), *(float*)(e + 0xF8), game_clock());
+    LOG_INFO(b);
+}
 static void blends_forward(float s) {
     for (uint8_t* b : g_act_blends) {
         float len = *(float*)(b + 0xC), t = *(float*)(b + 8) + s * *(float*)(b + 0x1C);
@@ -2674,8 +2744,8 @@ static void blends_forward(float s) {
 // Client, game thread: run the host's action on our copy of the block. What the host's own player script does, we do to
 // our player, plus to our copy of the host's player if it shows (actions/player/ always means the local player).
 static void act_run_local(const std::string& args) {
-    unsigned code = 0, v[4] = {}, age = 0;
-    if (sscanf_s(args.c_str(), "%u %x %u %u %x %u", &code, &v[0], &v[1], &v[2], &v[3], &age) < 5 || code > 3) return;
+    unsigned code = 0, v[4] = {}, age = 0, waited = 0;
+    if (sscanf_s(args.c_str(), "%u %x %u %u %x %u %u", &code, &v[0], &v[1], &v[2], &v[3], &age, &waited) < 5 || code > 3) return;
     ActKey k = {(uint16_t)v[0], (uint16_t)v[1], (uint16_t)v[2], 0, v[3]};
     uint8_t* me = controlled();
     std::string name;
@@ -2696,6 +2766,11 @@ static void act_run_local(const std::string& args) {
         }
     }
     if (obj[1] == obj[0]) obj[1] = nullptr;
+    if (obj[0] && !host_player && !age && !waited && anim_tied(obj[0], name)) {
+        bool first = anim_act(k, code, &args);
+        LOG_INFO(std::string("act host ") + kActSlotName[code] + act_str(name, k) + (first ? " (waits for the animation)" : " (done by the animation)"));
+        return;
+    }
     const int slot = kActSlots[code];
     bool first = !obj[0] || !(host_player || mine.owner == (me ? *(uint16_t*)(me + 0x108) : 0xFFFF)) || act_first(obj[0], slot);
     static int logged = 0;
@@ -2764,51 +2839,8 @@ static uint64_t __fastcall netinv_hook(uint8_t* inv, uint64_t st, uint64_t y, ui
     return skip ? 0 : g_netinv_orig(inv, st, y, z);
 }
 
-// Scene view (FINDINGS 5.15): while a script owns the host's camera (a cutscene seen through Artyom's eyes), the client
-// is shown the host's exact view. Camera manager: *(0xFBD7A8)+0x10. Every frame the player's camera enters it through RVA
-// 0x6C3200(mgr, pos*, dir*, up*, a*, b*), which also fills the device camera (0xFC1170 pos, 0xFC1180 dir, 0xFC1190 up) and
-// all matrices; then RVA 0x6C3930(mgr) applies the camera effects. fov: mgr+0x68, final 0xFC1498.
-// The client calls 0x6C3200 once more at the end with the host's camera.
-struct View { uint32_t t; float v[10]; };  // host clock ms; pos, dir, up, fov
-static std::mutex g_view_mtx;
-static std::vector<View> g_views;          // client: samples not older than about a second
-static int64_t g_view_lag = 0;             // client: our clock - host clock, smallest seen
-static std::atomic<bool> g_view_on{false};
-static float g_cam_ab[6] = {};
-using cam_apply_t = void(__fastcall*)(uint8_t*, const float*, const float*, const float*, const float*, const float*);
 using cam_update_t = uint64_t(__fastcall*)(uint8_t*);
-static cam_apply_t g_cam_apply_orig = nullptr;
-static cam_update_t g_cam_update_orig = nullptr;
-
-static void view_receive(const uint8_t* p, size_t n) {
-    std::lock_guard<std::mutex> lk(g_view_mtx);
-    if (n < sizeof(View)) { g_view_on = false; g_views.clear(); LOG_INFO("scene view: end"); return; }
-    View w;
-    memcpy(&w, p, sizeof(w));
-    int64_t lag = (int64_t)GetTickCount64() - w.t;
-    if (g_view_on && !g_views.empty() && w.t <= g_views.back().t) return;  // out of order
-    if (!g_view_on) { g_view_on = true; g_views.clear(); g_view_lag = lag; LOG_INFO("scene view: start"); }
-    g_view_lag = (std::min)(g_view_lag, lag);
-    if (g_views.size() > 60) g_views.erase(g_views.begin(), g_views.begin() + 30);
-    g_views.push_back(w);
-}
-// The host's camera 100 ms ago, interpolated between two samples (but not across a camera cut).
-static bool view_now(View& out) {
-    std::lock_guard<std::mutex> lk(g_view_mtx);
-    if (!g_view_on || g_views.empty()) return false;
-    int64_t t = (int64_t)GetTickCount64() - g_view_lag - 100;  // the engine sends (and we with it) about every 66 ms
-    size_t i = 0;
-    while (i + 1 < g_views.size() && (int64_t)g_views[i + 1].t <= t) ++i;
-    out = g_views[i];
-    if (i + 1 == g_views.size() || t <= (int64_t)out.t) return true;
-    const View& b = g_views[i + 1];
-    float d2 = 0, dot = 0;
-    for (int k = 0; k < 3; ++k) d2 += (b.v[k] - out.v[k]) * (b.v[k] - out.v[k]), dot += b.v[3 + k] * out.v[3 + k];
-    if (d2 > 1 || dot < 0.7f) return true;
-    float f = (float)(t - (int64_t)out.t) / (float)(b.t - out.t);
-    for (int k = 0; k < 10; ++k) out.v[k] += (b.v[k] - out.v[k]) * f;
-    return true;
-}
+static cam_update_t g_cam_update_orig = nullptr;  // RVA 0x6C3930(camera manager): every frame, after the player's camera is set
 // The player's camera set: *(player+0x640) { +0x38 cameras[6]; +0x68 active index; +0x95 exclusive }. Index 5 = attached to
 // an entity's bone by a script (RVA 0x140392FD0).
 static int player_cam(bool* exclusive) {
@@ -2821,9 +2853,10 @@ static int player_cam(bool* exclusive) {
     } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
 }
 // The other player's body stands in the picture while a scene runs, because the scene knows only one Artyom. A scene =
-// our camera is not at our own body. It is hidden too when it stands where our camera is. Hidden = the engine's question
-// "may this entity be drawn" (RVA 0x6D7F10, asked when an entity's entry in the spatial index is refreshed) is answered
-// with no for the body and all it carries. The update list (0x66FC50 on 0xFBDFD0) makes the engine ask again.
+// our camera is not at our own body, or a script has attached it (camera 5). It is hidden too when it stands where our
+// camera is. Hidden = the engine's question "may this entity be drawn" (RVA 0x6D7F10, asked
+// when an entity's entry in the spatial index is refreshed) is answered with no for the body and all it carries. The
+// update list (0x66FC50 on 0xFBDFD0) makes the engine ask again.
 static std::mutex g_hide_mtx;                               // the refresh may run on worker threads
 static std::unordered_map<uint16_t, uint8_t*> g_hidden;     // entity id -> entity
 typedef int(__fastcall* drawable_t)(uint8_t*);
@@ -2853,7 +2886,8 @@ static void partner_hide_update() {
     const float* cam = (float*)((uint8_t*)GetModuleHandleA(nullptr) + 0xFC1170);
     auto off2 = [&](uint8_t* e) { float x = *(float*)(e + 0xF0) - cam[0], z = *(float*)(e + 0xF8) - cam[2]; return x * x + z * z; };
     uint8_t* me = controlled();
-    bool scene = me && off2(me) > 0.9f * 0.9f;
+    bool excl;
+    bool scene = me && (off2(me) > 0.9f * 0.9f || player_cam(&excl) == 5);
     std::unordered_map<uint16_t, uint8_t*> want;
     for (int i = 0; me && g_players && i < (int)g_players->size; ++i) {
         uint8_t* pl = (uint8_t*)g_players->array + i * 0x70;
@@ -2873,43 +2907,15 @@ static void partner_hide_update() {
             if (entity_by_id(h.first) == h.second && *(void**)(h.second + 0xA0))
                 ((void(__fastcall*)(void*, void*))(exe + 0x66FC50))(exe + 0xFBDFD0, h.second + 0xA0);
 }
-static void __fastcall cam_apply_hook(uint8_t* mgr, const float* p, const float* d, const float* u, const float* a, const float* b) {
-    if (a) memcpy(g_cam_ab, a, 12);
-    if (b) memcpy(g_cam_ab + 3, b, 12);
-    g_cam_apply_orig(mgr, p, d, u, a, b);
-}
 static uint64_t __fastcall cam_update_hook(uint8_t* mgr) {
     uint64_t r = g_cam_update_orig(mgr);
     partner_hide_update();
-    auto* exe = (uint8_t*)GetModuleHandleA(nullptr);
+    track_entity();
     bool excl = false;
     int cam = player_cam(&excl);
     static int last = -2, logged = 0;
     if (cam != last && logged++ < 300) LOG_INFO("camera " + std::to_string(last) + " -> " + std::to_string(cam) + (excl ? " exclusive" : ""));
     last = cam;
-    if (engine_hosting() && g_partner_here) {
-        static bool sending = false;
-        static uint64_t next = 0;
-        bool scene = g_scene_force >= 0 ? g_scene_force == 1 : cam == 5;
-        if (scene && GetTickCount64() >= next) {
-            next = GetTickCount64() + 15;
-            View w;
-            w.t = (uint32_t)GetTickCount64();
-            memcpy(w.v, exe + 0xFC1170, 12);
-            memcpy(w.v + 3, exe + 0xFC1180, 12);
-            memcpy(w.v + 6, exe + 0xFC1190, 12);
-            w.v[9] = *(float*)(exe + 0xFC1498);
-            engine_msg_send(MSG_VIEW, &w, sizeof(w));
-        } else if (!scene && sending) engine_msg_send(MSG_VIEW, "", 0);
-        sending = scene;
-    }
-    View w;
-    if (g_view_on && local_slot() >= 1 && has_body() && view_now(w)) {
-        float fov = *(float*)(mgr + 0x68);
-        *(float*)(mgr + 0x68) = w.v[9];
-        g_cam_apply_orig(mgr, w.v, w.v + 3, w.v + 6, g_cam_ab, g_cam_ab + 3);
-        *(float*)(mgr + 0x68) = fov;
-    }
     return r;
 }
 
@@ -2959,8 +2965,30 @@ static void tracks_dump(bool raw) {
     }
 }
 
+// RVA 0x79C810 (move*, collision flags*, capsule): only with the MP flag on, the engine sweeps our own capsule against every
+// other body and shortens the move, to nothing once we stand inside one. Both players leave a shared seat (the bar in
+// l04_riga) on the same spot, and the client could not take a step. Single player never runs it: the filter of the
+// capsules decides there (player vtbl+0x600), and that one lets players of one team pass through each other.
+static void __fastcall mp_block_hook(void*, void*, void*) {}
+
+// RVA 0x2496A0 (view, int) creates a weapon's HUD view if it has none. The create call (vtbl+0xA0) can fail while the view
+// of the old body still exists, and the next call uses the result unchecked (client crash at RVA 0x249390 right after
+// a respawn). Without a view the engine tries again at the next use (RVA 0x24BD50).
+using make_view_t = void(__fastcall*)(void**, uint32_t);
+static make_view_t g_make_view_orig = nullptr;
+static void __fastcall make_view_hook(void** view, uint32_t a) {
+    __try { g_make_view_orig(view, a); }
+    __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION && !view[1] ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {}
+}
+
 static void install_netframe_counter() {
     auto* exe = (uint8_t*)GetModuleHandleA(nullptr);
+    if (memcmp(exe + 0x79C810, "\x48\x8B\xC4\x55\x53\x41\x56\x41\x57", 9) != 0 ||
+        MH_CreateHook(exe + 0x79C810, (LPVOID)&mp_block_hook, nullptr) != MH_OK || MH_EnableHook(exe + 0x79C810) != MH_OK)
+        LOG_ERROR("engine: player collision hook failed: players can block each other");
+    if (memcmp(exe + 0x2496A0, "\x40\x55\x56\x57\x48\x83\xEC\x40\x48\x83\x79\x08\x00", 13) != 0 ||
+        MH_CreateHook(exe + 0x2496A0, (LPVOID)&make_view_hook, (LPVOID*)&g_make_view_orig) != MH_OK || MH_EnableHook(exe + 0x2496A0) != MH_OK)
+        LOG_ERROR("engine: weapon view hook failed");
     if (MH_CreateHook(exe + 0x3EF4C4, (LPVOID)&mv_on_hook, (LPVOID*)&g_mv_on_orig) == MH_OK) MH_EnableHook(exe + 0x3EF4C4);
     if (MH_CreateHook(exe + 0x3EF500, (LPVOID)&mv_off_hook, (LPVOID*)&g_mv_off_orig) == MH_OK) MH_EnableHook(exe + 0x3EF500);
     if (MH_CreateHook(exe + 0x4EB890, (LPVOID)&sel_hook, (LPVOID*)&g_sel_orig) == MH_OK) MH_EnableHook(exe + 0x4EB890);
@@ -2968,9 +2996,8 @@ static void install_netframe_counter() {
     if (MH_CreateHook(exe + 0x4E3CE0, (LPVOID)&ammo_find_hook, (LPVOID*)&g_ammo_find_orig) == MH_OK)
         MH_EnableHook(exe + 0x4E3CE0);
     if (memcmp(exe + 0x6C3930, "\x48\x8B\xC4\x48\x89\x48\x08", 7) != 0 ||
-        MH_CreateHook(exe + 0x6C3200, (LPVOID)&cam_apply_hook, (LPVOID*)&g_cam_apply_orig) != MH_OK || MH_EnableHook(exe + 0x6C3200) != MH_OK ||
         MH_CreateHook(exe + 0x6C3930, (LPVOID)&cam_update_hook, (LPVOID*)&g_cam_update_orig) != MH_OK || MH_EnableHook(exe + 0x6C3930) != MH_OK)
-        LOG_ERROR("engine: camera hooks failed");
+        LOG_ERROR("engine: camera hook failed");
     if (memcmp(exe + 0x732BC0, "\x40\x56\x48\x83\xEC\x40\x80\x79\x60\x01", 10) != 0 ||
         MH_CreateHook(exe + 0x40EDF0, (LPVOID)&use_who_hook, (LPVOID*)&g_use_who_orig) != MH_OK || MH_EnableHook(exe + 0x40EDF0) != MH_OK ||
         MH_CreateHook(exe + 0x732BC0, (LPVOID)&who_hook, (LPVOID*)&g_who_orig) != MH_OK || MH_EnableHook(exe + 0x732BC0) != MH_OK)
