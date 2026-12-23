@@ -29,6 +29,7 @@
 #include "lan.h"
 #include "logger.h"
 #include "status.h"
+#include "steam.h"
 
 namespace metro_coop {
 
@@ -87,6 +88,7 @@ static float g_view_w = 1280, g_view_h = 720;
 static bool g_mouse_moved = false;
 static std::atomic<bool> g_open{false};
 static bool g_hosting = false, g_joining = false;  // the player picked it here and it has not happened yet
+static bool g_lobby_joins = false;                 // the lobby's host plays: our game joins by itself, see dllmain.cpp
 static uint32_t g_menu_key = K_F1 + 6;
 static std::string g_menu_key_name = "F7";
 
@@ -170,6 +172,9 @@ static struct MenuInput {
     virtual uint32_t wants_repeat(uint32_t, uint32_t) { return 0; }
 } g_receiver;
 
+// Joining from the title screen: "@pass_title" presses keys for the game, an open menu must let them through.
+static bool passing_title() { return (g_joining || g_lobby_joins) && !engine_level_starts(); }
+
 struct Press { uint32_t key, ms; uint64_t from, until; };  // until: 0 = not pressed yet
 static std::vector<Press> g_presses;
 void ui_press_key(uint32_t key, uint32_t ms, uint32_t delay_ms) {
@@ -207,7 +212,7 @@ static uint64_t __fastcall update_hook(uint8_t* input, uint8_t* idle) {
             else if (now >= p.until) { changes.push_back({p.key, 0}); p.key = 0; }
         }
         std::erase_if(g_presses, [](const Press& p) { return !p.key; });
-        menu = g_open && !(g_joining && !engine_level_starts());  // joining: "@pass_title" presses keys for the game
+        menu = g_open && !passing_title();
     }
     for (auto [key, down] : changes) ((void(__fastcall*)(uint8_t*, uint32_t, uint32_t, uint32_t))(g_exe + kKeyEvent))(input, key, down, 0);
 
@@ -251,6 +256,15 @@ static float text(float x, float y, float size, ImU32 c, const std::string& t, I
     const float s = roundf(size * g_scale), w = wrap * g_scale;
     g_dl->AddText(font, s, px(x, y), c, t.c_str(), nullptr, w);
     return font->CalcTextSizeA(s, FLT_MAX, w, t.c_str()).y / g_scale;
+}
+// Names come from other people: one line, cut where it gets too wide.
+static std::string fit(std::string t, float size, float width) {
+    for (char& c : t) if ((uint8_t)c < 0x20) c = ' ';
+    if (!g_medium || text_width(size, t) <= width) return t;
+    const char* end = t.c_str();
+    g_medium->CalcTextSizeA(roundf(size * g_scale), (width - text_width(size, "...")) * g_scale, 0, t.c_str(), nullptr, &end);
+    t.resize(end - t.c_str());
+    return t + "...";
 }
 static bool mouse_in(float x, float y, float w, float h) {
     const ImVec2 a = px(x, y), b = px(x + w, y + h);
@@ -355,7 +369,7 @@ static float prompt(float x, float middle, const char* key, const char* button, 
 
 // ---- pages --------------------------------------------------------------------------------------------------------
 
-enum Page { P_MAIN, P_HOST, P_JOIN, P_CONNECT, P_FAILED, P_LEAVE };
+enum Page { P_MAIN, P_LAN, P_HOST, P_JOIN, P_CONNECT, P_FAILED, P_LEAVE, P_INVITE };  // P_MAIN: start, lobby or session
 static Page g_page = P_MAIN;
 static uint32_t g_ev = EV_NONE;                          // this frame's input event
 static int g_sel = 0, g_row = 0, g_rows = 1, g_first = 0;  // selected row, next row to draw, rows of the page, first visible row
@@ -366,8 +380,19 @@ static bool g_answered = false;                          // joining: the host an
 static bool g_pick_level = false;                        // hosting: the player starts the level in the game's own menu
 static uint64_t g_started = 0;                           // when that began
 static bool g_session = false;                           // in a co-op session, also while a level loads
+static SteamLobby g_lobby;                               // as of this frame
+static uint64_t g_notes = 0, g_new_notes = 0;            // rows that are only text, one bit each: last frame's, this frame's
+static uint64_t g_person = 0;                            // the friend on the selected row
+static bool g_fresh = true;                              // the page was just opened
 
-static void go(Page page) { g_page = page; g_sel = g_first = 0; g_rows = 1; }
+static void go(Page page) { g_page = page; g_sel = g_first = 0; g_person = 0; g_fresh = true; }
+static bool has_lobby() { return g_lobby.state != SteamLobby::None; }
+// The other player in the lobby, null while the place is empty.
+static const SteamPlayer* partner() {
+    for (auto& p : g_lobby.players) if (!p.me) return &p;
+    return nullptr;
+}
+static std::string dots() { return std::string(1 + GetTickCount64() / 400 % 3, '.'); }
 
 // One card in the look of the game's "slides" (its Chapters and New Game menus).
 static void slide(float x, bool dark) {
@@ -390,18 +415,35 @@ static void begin_page(const std::string& title) {
     slide(g_x, false);
     text(g_x + 51, kTop + 42, 25, color(kInk), title, g_bold);
     box(g_x + 30, kList, 6, kVisible * kRowH, color(0x6C7780));
-    if (g_ev == EV_UP) g_sel = (g_sel + g_rows - 1) % g_rows;
-    if (g_ev == EV_DOWN) g_sel = (g_sel + 1) % g_rows;
-    g_sel = std::clamp(g_sel, 0, g_rows - 1);
-    g_first = std::clamp(g_first, (std::max)(0, g_sel - kVisible + 1), g_sel);
+    if (g_fresh) { g_rows = 1; g_notes = 0; g_fresh = false; }
+    auto is_note = [](int i) { return i < 64 && (g_notes >> i & 1); };
+    const int step = g_ev == EV_UP ? g_rows - 1 : g_ev == EV_DOWN ? 1 : 0;
+    g_sel = (std::clamp(g_sel, 0, g_rows - 1) + step) % g_rows;
+    for (int i = 0; i < g_rows && is_note(g_sel); ++i) g_sel = (g_sel + (step ? step : 1)) % g_rows;
+    int top = g_sel;
+    while (top > 0 && is_note(top - 1)) --top;  // the heading above the first entry stays in view
+    g_first = std::clamp(g_first, (std::max)(0, g_sel - kVisible + 1), top);
     g_row = 0;
+    g_new_notes = 0;
+}
+
+// Text between the rows. It can't be selected and takes as many rows as it needs.
+static void note(const std::string& t, bool heading = false) {
+    constexpr float w = 312;
+    const float size = heading ? 17.f : 19.f;
+    const float h = (heading ? g_bold : g_medium)->CalcTextSizeA(roundf(size * g_scale), FLT_MAX, w * g_scale, t.c_str()).y / g_scale;
+    const int i = g_row, rows = 1 + (int)((h - 1) / kRowH);
+    for (; g_row < i + rows; ++g_row) if (g_row < 64) g_new_notes |= 1ull << g_row;
+    if (i < g_first || g_row > g_first + kVisible) return;
+    const float y = kList + (i - g_first) * kRowH;
+    text(g_x + 53, y + (heading ? kRowH - h - 4 : (std::max)(-3.f, (rows * kRowH - h) / 2 - 4)), size, color(0x46515B), t, heading ? g_bold : g_medium, w);
 }
 
 // Draws the next row and tells whether the player picked it (*clicked: with the mouse).
 static bool row(const std::string& label, const std::string& right = "", bool enabled = true, bool* clicked = nullptr) {
     const int i = g_row++;
     if (i < g_first || i >= g_first + kVisible) return false;
-    const float x = g_x + 43, y = kList + (i - g_first) * kRowH, w = 330;
+    const float x = g_x + 43, y = kList + (i - g_first) * kRowH, w = 346;
     const bool over = mouse_in(x, y, w, kRowH), click = over && g_ev == EV_CLICK;
     if (over && (g_mouse_moved || click)) g_sel = i;
     if (clicked) *clicked = click;
@@ -411,14 +453,16 @@ static bool row(const std::string& label, const std::string& right = "", bool en
         dirt(x, y + 1, w, kRowH - 2, color(kWhite, .28f));
     }
     const ImU32 ink = !enabled ? color(selected ? 0xA9B2BA : 0x7C868E) : color(selected ? kWhite : kInk);
-    text(x + 10, y + 10, 25, ink, label);
-    if (!right.empty()) text(x + w - 10 - text_width(19, right), y + 13.5f, 19, ink, right);
+    const float rw = right.empty() ? 0 : text_width(19, right) + 14;
+    text(x + 10, y + 10, 25, ink, fit(label, 25, w - 20 - rw));
+    if (rw) text(x + w + 4 - rw, y + 13.5f, 19, ink, right);
     return enabled && (click || (selected && g_ev == EV_OK));
 }
 
 // Footer with the key names. Returns true when the player wants to go back.
 static bool end_page(const char* ok, const char* back) {
     g_rows = (std::max)(1, g_row);
+    g_notes = g_new_notes;
     const float mid = g_x + 208, s = g_scale;
     auto more = [&](float y, float dir) {  // the list goes on in this direction
         const ImVec2 p = px(mid, y);
@@ -437,7 +481,7 @@ static bool end_page(const char* ok, const char* back) {
 static void detail(const std::string& title) {
     const float x = g_x + kCardW + 22;
     slide(x, true);
-    text(x + 38, kTop + 44, 25, color(kWhite), title, g_bold);
+    text(x + 38, kTop + 44, 25, color(kWhite), fit(title, 25, kCardW - 90), g_bold);
     box(x + 38, kTop + 78, kCardW - 76, 1.5f, color(kWhite, .35f));
     g_detail_y = kTop + 96;
 }
@@ -446,7 +490,7 @@ static void para(const std::string& t) {
 }
 static void fact(const std::string& name, const std::string& value) {
     text(g_x + kCardW + 60, g_detail_y, 21.5f, color(kGrey), name);
-    text(g_x + kCardW + 194, g_detail_y, 21.5f, color(kWhite), value);
+    text(g_x + kCardW + 194, g_detail_y, 21.5f, color(kWhite), fit(value, 21.5f, 205));
     g_detail_y += 29;
 }
 
@@ -469,7 +513,7 @@ static void metro_line(int level) {
     g_detail_y += h + 18;
 }
 
-struct Save { std::string name; int64_t time = 0; };
+struct Save { std::string name; int64_t time = 0; std::string level; };
 // The newest checkpoint: the game's own, one written while hosting, or the state saved when hosting began.
 static Save newest_save() {
     Save best{"auto_save"};
@@ -481,7 +525,22 @@ static Save newest_save() {
     if (!storage) return best;
     for (const char* name : {"auto_save", "coop_auto_save", "coop_session"})
         if (int64_t t = time_of(storage, (std::string("2033_") + name).c_str()); t > best.time) best = {name, t};
+    // a save begins with its level's path, "2033\l04_riga", readable also in a packed one
+    char head[160] = {};
+    if (auto read = (int32_t(*)(void*, const char*, void*, int32_t))GetProcAddress(steam, "SteamAPI_ISteamRemoteStorage_FileRead"))
+        read(storage, ("2033_" + best.name).c_str(), head, sizeof(head));
+    for (auto& l : kLevels) {
+        const std::string path = std::string("2033\\") + l.id;
+        if (std::search(head, std::end(head), path.c_str(), path.c_str() + path.size() + 1) != std::end(head)) best.level = l.id;
+    }
     return best;
+}
+// The same, looked up every two seconds.
+static const Save& checkpoint() {
+    static Save save;
+    static uint64_t next = 0;
+    if (GetTickCount64() >= next) { save = newest_save(); next = GetTickCount64() + 2000; }
+    return save;
 }
 
 std::string ui_newest_save() { return newest_save().name; }
@@ -492,6 +551,42 @@ static void host(const std::string& commands) {
     g_started = GetTickCount64();
     coop_run("@pass_title;" + commands);
     g_open = false;
+}
+
+// What a host can play. In a lobby it is picked first and started later.
+struct Pick {
+    enum { Here, Checkpoint, GameMenu, Level } kind = Here;
+    int level = 0;
+};
+static Pick g_pick;
+static bool g_alone = false;  // started without a partner
+
+// The lobby's pick, or the next best thing when it is not there (any more).
+static Pick lobby_pick(const CoopStatus& st) {
+    Pick p = g_pick;
+    if (p.kind == Pick::Here && st.phase != CoopPhase::Level) p.kind = Pick::Checkpoint;
+    if (p.kind == Pick::Checkpoint && !checkpoint().time) p = {Pick::Level, 0};
+    return p;
+}
+static std::string pick_name(const Pick& p, const CoopStatus& st) {
+    switch (p.kind) {
+        case Pick::Here: return level_name(st.level);
+        case Pick::Checkpoint: return "LAST CHECKPOINT" + (checkpoint().level.empty() ? "" : ": " + level_name(checkpoint().level));
+        case Pick::GameMenu: return "FROM THE GAME'S MENU";
+        default: return kLevels[p.level].name;
+    }
+}
+// wait: the level stands still on its first frame until the partner is in.
+static void host(const Pick& p, bool wait) {
+    g_alone = !wait;
+    const std::string begin = wait ? "@lobby;" : "";
+    switch (p.kind) {
+        case Pick::Here: return host("@host");
+        case Pick::Checkpoint: return host(begin + "gameload " + checkpoint().name + ";@wait_log load save bin 60;@wait 1;@finish_load;@wait 1;@unpause_all;@host_next");
+        case Pick::GameMenu: return host("@host_next");
+        default: return host(begin + "disconnect;server;map 2033\\" + kLevels[p.level].id +
+                             ";@wait_log mapstate_loaded_and_waiting 90;@wait 1;@finish_load;@wait 1;@unpause_all;@host_next");
+    }
 }
 
 static void join(const std::string& address, const std::string& name) {
@@ -523,82 +618,156 @@ static const char* phase_text(const CoopStatus& st) {
     }
 }
 
-static void page_main(const CoopStatus& st) {
-    const bool session = g_session || g_joining || g_hosting, loading = st.phase == CoopPhase::Loading;
-    begin_page(st.host || g_hosting ? "YOU ARE HOSTING" : session ? "YOU JOINED A GAME" : "PLAY WITH A PARTNER");
+static void page_session(const CoopStatus& st) {
+    begin_page(st.host || g_hosting ? "YOU ARE HOSTING" : "YOU JOINED A GAME");
+    const bool lobby = in_lobby(st);
+    const bool invite = st.host && st.players < 2 && !partner() && (has_lobby() || steam_problem().empty());
     int about = 0;  // which row is selected, for the detail card
-    auto item = [&](int id, const char* label, bool enabled = true) { if (g_row == g_sel) about = id; return row(label, "", enabled); };
-    if (session) {
-        const bool lobby = in_lobby(st);
-        // first, so that a key pressed too often on the loading screen starts nothing
-        if (lobby) item(8, ("WAITING" + std::string(1 + GetTickCount64() / 400 % 3, '.')).c_str(), false);
-        else if (item(1, "RESUME")) g_open = false;
-        if (st.phase == CoopPhase::Waiting && item(2, lobby ? "START WITHOUT PARTNER" : "GO ON WITHOUT WAITING")) { coop_run("@nowait"); g_open = false; }
-        if (!st.host && st.phase == CoopPhase::Playing && item(3, "GO TO MY PARTNER")) { coop_run("@tohost"); g_open = false; }
-        if (item(4, "LEAVE THE SESSION")) go(P_LEAVE);
-    } else {
-        if (st.phase == CoopPhase::Level && item(5, "HOST THIS LEVEL")) host("@host");
-        if (item(6, st.phase == CoopPhase::Level ? "HOST ANOTHER LEVEL" : "HOST A GAME", !loading)) go(P_HOST);
-        if (item(7, "JOIN A GAME", !loading)) go(P_JOIN);
+    auto item = [&](int id, const std::string& label, bool enabled = true) { if (g_row == g_sel) about = id; return row(label, "", enabled); };
+    // first, so that a key pressed too often on the loading screen starts nothing
+    if (lobby) item(5, "WAITING" + dots(), false);
+    else if (item(0, "RESUME")) g_open = false;
+    if (st.phase == CoopPhase::Waiting && item(1, lobby ? "START WITHOUT PARTNER" : "GO ON WITHOUT WAITING")) { coop_run("@nowait"); g_open = false; }
+    if (!st.host && st.phase == CoopPhase::Playing && item(2, "GO TO MY PARTNER")) { coop_run("@tohost"); g_open = false; }
+    if (invite && item(3, "INVITE FRIENDS")) {
+        if (!has_lobby()) steam_create_lobby();  // hosted over LAN / DIRECT IP so far
+        go(P_INVITE);
     }
+    if (item(4, "LEAVE THE SESSION")) go(P_LEAVE);
     if (end_page("SELECT", "CLOSE")) g_open = false;
 
-    if (session) {
-        detail("SESSION");
-        fact("STATUS", phase_text(st));
-        fact("LEVEL", level_name(st.level));
-        fact("PLAYERS", std::to_string(st.players) + " OF 2");
-        if (st.players > 1 && st.ping_ms >= 0) fact("PING", std::to_string(st.ping_ms) + " MS");
-        static std::string own;
-        static uint64_t next = 0;
-        if (GetTickCount64() >= next) { own = lan_own_address(); next = GetTickCount64() + 5000; }
-        if (st.host && !own.empty()) fact("ADDRESS", own);
-        g_detail_y += 12;
-        if (about == 8) para("Waiting for your partner. The level starts when they are in.");
-        if (about == 2) para(in_lobby(st) ? "The level starts now. Your partner can still join later." : "Your partner is still loading or has paused. The game goes on without them.");
-        else if (about == 3) para("Moves you next to your partner. Use it when you are stuck or left behind.");
-        else if (about == 4) para("Ends the co-op session and goes back to the main menu.");
-        else if (!st.host && g_hosting) para("Your partner can join as soon as your level runs.");
-        else if (st.host && st.players < 2)
-            para("Your partner opens this menu and picks JOIN A GAME. On the same network your game is in the list. Over the internet they "
-                 "need your public address, and your router must forward UDP port 1000 to this PC.");
-        return;
+    detail("SESSION");
+    fact("STATUS", phase_text(st));
+    if (!st.level.empty()) fact("LEVEL", level_name(st.level));
+    fact("PLAYERS", std::to_string(st.players) + " OF 2");
+    if (st.players > 1 && st.ping_ms >= 0) fact("PING", std::to_string(st.ping_ms) + " MS");
+    static std::string own;
+    static uint64_t next = 0;
+    if (GetTickCount64() >= next) { own = lan_own_address(); next = GetTickCount64() + 5000; }
+    if (st.host && !has_lobby() && !own.empty()) fact("ADDRESS", own);
+    g_detail_y += 12;
+    if (about == 5) para("Waiting for your partner. The level starts when they are in.");
+    if (about == 1) para(lobby ? "The level starts now. Your partner can still join later." : "Your partner is still loading or has paused. The game goes on without them.");
+    else if (about == 2) para("Moves you next to your partner. Use it when you are stuck or left behind.");
+    else if (about == 4) para("Ends the co-op session and goes back to the main menu.");
+    else if (about == 3) para("Your partner's place is free. A friend who accepts your invite gets right into this level.");
+    else if (st.host && st.players < 2 && partner()) para(partner()->name + " is on the way into your level.");
+    else if (has_lobby()) return;
+    else if (!st.host && g_hosting) para("Your partner can join as soon as your level runs.");
+    else if (st.host && st.players < 2)
+        para("Your partner opens this menu and picks LAN / DIRECT IP, JOIN A GAME. On the same network your game is in the list. Over the "
+             "internet they need your public address, and your router must forward UDP port 1000 to this PC.");
+}
+
+// A list of friends changes by itself: the cursor stays on the same person, or on the entry below the list, which is the
+// page's last one. first: the row of the first friend.
+static void follow_person(const std::vector<SteamFriend>& friends, int first) {
+    const bool below = !g_fresh && g_sel == g_rows - 1;
+    g_rows = first + (std::max)(1, (int)friends.size()) + 1;  // 1: "nobody"
+    if (below) g_sel = g_rows - 1;
+    for (int i = 0; g_person && i < (int)friends.size(); ++i)
+        if (friends[i].id == g_person) { g_sel = first + i; return; }
+}
+static const SteamFriend* selected_person(const std::vector<SteamFriend>& friends, int first) {
+    const int i = g_sel - first;
+    const SteamFriend* f = i >= 0 && i < (int)friends.size() ? &friends[i] : nullptr;
+    g_person = f ? f->id : 0;
+    return f;
+}
+
+static void page_start(const CoopStatus& st) {
+    const std::string problem = steam_problem();
+    const bool level = st.phase == CoopPhase::Level, loading = st.phase == CoopPhase::Loading;
+    std::vector<SteamFriend> friends;
+    if (problem.empty()) friends = steam_friends();
+    std::erase_if(friends, [](const SteamFriend& f) { return !f.lobby; });
+    const int create = level, first = create + 2;  // rows above the friends: RESUME, CREATE LOBBY and the heading
+    if (problem.empty()) follow_person(friends, first);
+    begin_page("PLAY WITH A PARTNER");
+    if (level && row("RESUME")) g_open = false;
+    if (row("CREATE LOBBY", "", problem.empty() && !loading)) steam_create_lobby();
+    if (!problem.empty()) note(problem);
+    else {
+        note("FRIENDS PLAYING CO-OP", true);
+        for (auto& f : friends) if (row(f.name, "JOIN", !loading)) steam_join_lobby(f.lobby);
+        if (friends.empty()) note("Nobody right now");
     }
-    detail("CO-OP");
-    if (about == 5) para("Your partner can join you right here, in the level you are playing now.");
-    else if (about == 6) para("You play your story and your partner joins it. Go on from your last checkpoint or start any level.");
+    const bool on_lan = g_row == g_sel;
+    if (row("LAN / DIRECT IP")) go(P_LAN);
+    if (end_page("SELECT", "CLOSE")) g_open = false;
+
+    if (const SteamFriend* f = selected_person(friends, first)) {
+        detail(f->name);
+        para("Has a lobby with a free place. Join it, press ready, and the host starts the game.");
+    } else if (on_lan) {
+        detail("WITHOUT STEAM");
+        para("For two PCs on the same network. It works over the internet too, with the host's address and an open port.");
+    } else if (g_sel == create) {
+        detail("CREATE LOBBY");
+        if (!problem.empty()) para("Without Steam you can still play together over LAN / DIRECT IP.");
+        else {
+            para("A lobby for you and one friend. You choose what to play and invite your friend. When both of you are ready, you start the game.");
+            para("It runs over Steam. Nobody needs an address or an open port.");
+        }
+    } else {
+        detail("CO-OP");
+        para("Go on with your game.");
+    }
+}
+
+// Without Steam: host here, or join a game on the network or by its address.
+static void page_lan(const CoopStatus& st) {
+    const bool level = st.phase == CoopPhase::Level, loading = st.phase == CoopPhase::Loading;
+    begin_page("LAN / DIRECT IP");
+    if (level && row("HOST THIS LEVEL")) host("@host");
+    if (row(level ? "HOST ANOTHER LEVEL" : "HOST A GAME", "", !loading)) go(P_HOST);
+    if (row("JOIN A GAME", "", !loading)) go(P_JOIN);
+    if (end_page("SELECT", "BACK")) go(P_MAIN);
+
+    detail("WITHOUT STEAM");
+    if (level && g_sel == 0) para("Your partner can join you right here, in the level you are playing now.");
+    else if (g_sel == (int)level) para("You play your story and your partner joins it. Go on from your last checkpoint or start any level.");
     else para("Join your partner's story. Their game appears in a list if you are on the same network, or you type in their address.");
 }
 
-static void page_host() {
-    static Save save;
-    static uint64_t next = 0;
-    if (GetTickCount64() >= next) { save = newest_save(); next = GetTickCount64() + 2000; }
-    begin_page("HOST A GAME");
-    if (row("LAST CHECKPOINT", "", save.time != 0))
-        host("@lobby;gameload " + save.name + ";@wait_log load save bin 60;@wait 1;@finish_load;@wait 1;@unpause_all;@host_next");
-    if (row("USE THE GAME'S MENU")) host("@host_next");
-    for (auto& l : kLevels)
-        if (row(l.name, chapter_name(l.chapter)))
-            host(std::string("@lobby;disconnect;server;map 2033\\") + l.id +
-                 ";@wait_log mapstate_loaded_and_waiting 90;@wait 1;@finish_load;@wait 1;@unpause_all;@host_next");
-    if (end_page("START", "BACK")) go(P_MAIN);
+static void page_host(const CoopStatus& st) {
+    const bool lobby = has_lobby(), here = lobby && st.phase == CoopPhase::Level;
+    const Save save = checkpoint();
+    auto choose = [&](const Pick& p) {
+        if (!lobby) return host(p, true);
+        g_pick = p;
+        go(P_MAIN);
+    };
+    begin_page(lobby ? "WHAT TO PLAY" : "HOST A GAME");
+    if (here && row("THIS LEVEL")) choose({Pick::Here});
+    if (row("LAST CHECKPOINT", "", save.time != 0)) choose({Pick::Checkpoint});
+    if (row("USE THE GAME'S MENU")) choose({Pick::GameMenu});
+    for (int i = 0; i < (int)std::size(kLevels); ++i)
+        if (row(kLevels[i].name, chapter_name(kLevels[i].chapter))) choose({Pick::Level, i});
+    if (end_page(lobby ? "SELECT" : "START", "BACK")) go(lobby ? P_MAIN : P_LAN);
 
-    if (g_sel == 0) {
+    const int sel = g_sel - here;
+    if (sel < 0) {
+        detail("THIS LEVEL");
+        fact("LEVEL", level_name(st.level));
+        g_detail_y += 8;
+        para("Your partner joins you right here, in the level you are playing now.");
+    } else if (sel == 0) {
         detail("LAST CHECKPOINT");
         if (!save.time) { para("There is no saved checkpoint yet."); return; }
         char when[32] = {};
         tm t = {};
         const time_t time = (time_t)save.time;
         if (!localtime_s(&t, &time)) strftime(when, sizeof(when), "%d.%m.%Y %H:%M", &t);
+        if (!save.level.empty()) fact("LEVEL", level_name(save.level));
         fact("SAVED", when);
         g_detail_y += 8;
         para("Go on with your story where you stopped, as soon as your partner is in.");
-    } else if (g_sel == 1) {
+    } else if (sel == 1) {
         detail("NEW GAME, CHAPTERS, CONTINUE");
         para("Start the story in the game's own menu, with the difficulty you like. The level begins when your partner is in.");
     } else {
-        const int level = (std::min)(g_sel - 2, (int)std::size(kLevels) - 1);
+        const int level = (std::min)(sel - 2, (int)std::size(kLevels) - 1);
         const std::string chapter = chapter_name(kLevels[level].chapter);
         detail((chapter.empty() ? "" : chapter + ": ") + kLevels[level].name);
         metro_line(level);
@@ -606,6 +775,89 @@ static void page_host() {
         g_detail_y += 8;
         para("This level from its beginning, as soon as your partner is in.");
     }
+}
+
+// One of the two places in the lobby, null = free.
+static void place(const SteamPlayer* p) {
+    const float x = g_x + kCardW + 60, w = kCardW - 76, y = g_detail_y, h = 50;
+    box(x, y, w, h, color(kWhite, p ? .11f : .04f));
+    dirt(x, y, w, h, color(kWhite, .14f));
+    box(x, y, 5, h, p && p->ready ? color(kRed) : color(kWhite, .22f));
+    g_detail_y += h + 8;
+    if (!p) { text(x + 18, y + 14, 21.5f, color(kGrey), "Waiting for a partner" + dots()); return; }
+    const std::string state = p->ready ? "READY" : "NOT READY";
+    const float sw = text_width(18, state, g_bold), tag = p->host ? text_width(15, "HOST", g_bold) + 12 : 0;
+    text(x + w - 13 - sw, y + 16.5f, 18, color(p->ready ? kWhite : kGrey), state, g_bold);
+    const std::string name = fit(p->name, 24, w - 18 - 13 - sw - 14 - (tag ? tag + 10 : 0));
+    text(x + 18, y + 12.5f, 24, color(kWhite), name);
+    if (!tag) return;
+    const float tx = x + 18 + text_width(24, name) + 10;
+    box(tx, y + 15.5f, tag, 20, color(kText), 3);
+    text(tx + 6, y + 18, 15, color(kBlack), "HOST", g_bold);
+}
+
+static void page_lobby(const CoopStatus& st) {
+    const SteamPlayer* other = partner();
+    bool ready = false;
+    for (auto& p : g_lobby.players) if (p.me) ready = p.ready;
+    const SteamLobby::State state = g_lobby.state;
+    const bool loading = st.phase == CoopPhase::Loading;  // the host started a level in the game's own menu
+    begin_page(g_lobby.host ? "YOUR LOBBY" : "LOBBY");
+    bool out = false;
+    if (state == SteamLobby::Entering) {
+        row((g_lobby.host ? "OPENING" : "JOINING") + dots(), "", false);  // first, so that a second Enter does not cancel
+        out = row("CANCEL");
+    } else if (g_lobby.host) {
+        const Pick pick = lobby_pick(st);
+        if (row("LEVEL", pick.kind == Pick::Checkpoint ? "LAST CHECKPOINT" : pick_name(pick, st), !loading)) go(P_HOST);
+        if (row("INVITE FRIENDS", "", !other)) go(P_INVITE);
+        if (row(other ? "START GAME" : "START WITHOUT PARTNER", "", !loading && (!other || other->ready))) host(pick, other != nullptr);
+        out = row("LEAVE LOBBY");
+    } else {
+        if (row(ready ? "I AM NOT READY" : "I AM READY", "", state != SteamLobby::Running)) steam_set_ready(!ready);
+        out = row("LEAVE LOBBY");
+    }
+    if (end_page("SELECT", "CLOSE")) g_open = false;
+    const int sel = g_sel;
+    if (out) { steam_leave_lobby(); go(P_MAIN); }
+
+    detail("PLAYERS");
+    if (state == SteamLobby::Entering) { para(g_lobby.host ? "Steam opens the lobby" + dots() : "Getting into the lobby" + dots()); return; }
+    place(g_lobby.players.empty() ? nullptr : &g_lobby.players[0]);
+    place(g_lobby.players.size() < 2 ? nullptr : &g_lobby.players[1]);
+    g_detail_y += 8;
+    const float x = g_x + kCardW + 60;
+    text(x, g_detail_y, 17, color(kGrey), "TO PLAY", g_bold);
+    text(x, g_detail_y + 20, 21.5f, color(kWhite), fit(g_lobby.pick, 21.5f, kCardW - 76));
+    g_detail_y += 54;
+    for (int i = 0; i < (int)std::size(kLevels); ++i)
+        if (g_lobby.pick == kLevels[i].name || g_lobby.pick.ends_with(std::string(": ") + kLevels[i].name)) { metro_line(i); break; }
+    if (!g_lobby.host) {
+        para(state == SteamLobby::Starting ? "The host is starting the game" + dots() :
+             state == SteamLobby::Running ? "The host's level runs. Your game joins it by itself" + dots() :
+             ready ? "The host can start the game now." : "The host can start the game when you are ready.");
+    } else if (sel == 0) para("Choose your last checkpoint or any level.");
+    else if (sel == 1) para(other ? "Your partner is here. The lobby is full." : "Friends also see your lobby in their co-op menu and can join there.");
+    else if (sel == 2) para(!other ? "The level starts now. A friend can still join later." : other->ready ? "Starts the level for both of you." : "Your partner is not ready yet.");
+    else para("Closes the lobby.");
+}
+
+static void page_invite() {
+    std::vector<SteamFriend> friends = steam_friends();
+    std::stable_partition(friends.begin(), friends.end(), [](const SteamFriend& f) { return f.in_game; });
+    follow_person(friends, 0);
+    begin_page("INVITE FRIENDS");
+    if (friends.empty()) note("None of your friends is online");
+    const bool open = g_lobby.state >= SteamLobby::Open;
+    for (auto& f : friends) if (row(f.name, f.invited ? "INVITED" : f.in_game ? "IN GAME    INVITE" : "INVITE", open)) steam_invite(f.id);
+    if (row("STEAM OVERLAY", "", open)) steam_invite_overlay();
+    if (end_page("SELECT", "BACK")) go(P_MAIN);
+
+    const SteamFriend* f = selected_person(friends, 0);
+    detail(f ? f->name : "STEAM OVERLAY");
+    if (!f) { para("Opens Steam's own window to invite friends. The Steam overlay must be turned on."); return; }
+    if (f->in_game) para("Plays Metro 2033 Redux right now.");
+    para(f->invited ? "The invite is on its way. They can accept it in Steam." : "Sends an invite in Steam. Your friend needs this mod too.");
 }
 
 static bool address_ok(const std::string& a) {
@@ -650,7 +902,7 @@ static void page_join() {
     }
     const bool ok = address_ok(g_address);
     if ((row("CONNECT", "", ok) || (picked && !clicked && ok))) join(g_address, g_address);
-    if (end_page(on_keys ? "TYPE" : "JOIN", "BACK")) go(P_MAIN);
+    if (end_page(on_keys ? "TYPE" : "JOIN", "BACK")) go(P_LAN);
 
     if (about) {
         detail(about->name.empty() ? about->address : about->name);
@@ -709,6 +961,7 @@ static void page_leave(const CoopStatus& st) {
     detail("LEAVE");
     para(st.host ? "The session ends for your partner too. You go back to the main menu. What you did since the last checkpoint is lost."
                  : "You go back to the main menu. Your partner keeps playing and you can join again.");
+    if (has_lobby()) para("You also leave the lobby.");
 }
 
 // ---- without the menu: hint, waiting line, short messages ----------------------------------------------------------
@@ -717,9 +970,14 @@ struct Toast { std::string text; uint64_t until; };
 static std::vector<Toast> g_toasts;
 
 static std::string waiting_line(const CoopStatus& st) {
-    const std::string other = st.host || st.players < 2 ? "PLAYER 2" : "THE HOST";
+    const std::string name = partner() ? partner()->name : "";
+    const std::string other = !name.empty() ? fit(name, 24, 260) : st.host || st.players < 2 ? "PLAYER 2" : "THE HOST";
+    if (!g_lobby.host && (st.phase == CoopPhase::Menu || st.phase == CoopPhase::Level)) {
+        if (g_lobby.state == SteamLobby::Starting) return "THE HOST IS STARTING THE GAME";
+        if (g_lobby_joins) return "JOINING " + other;
+    }
     switch (st.phase) {
-        case CoopPhase::Connecting: return "CONNECTING TO " + (g_join_name.empty() ? "THE HOST" : g_join_name);
+        case CoopPhase::Connecting: return "CONNECTING TO " + (!name.empty() ? other : g_join_name.empty() ? "THE HOST" : fit(g_join_name, 24, 260));
         case CoopPhase::Loading:  // the game has its own loading screen; ours is only for players who share the level
             return (g_session || g_hosting || g_joining) && at<int>(g_exe, kState) != 2 ? "LOADING " + level_name(st.level) : "";
         case CoopPhase::Waiting: return st.partner_paused ? other + " PAUSED THE GAME" : "WAITING FOR " + other;
@@ -738,29 +996,63 @@ static void draw_messages(const CoopStatus& st) {
             const std::string key = pad ? "BACK + START" : g_menu_key_name;
             const float w = pad ? pad_button(77, 699, 16, key) + 5 : text_width(24, key, g_bold);
             if (!pad) text(77 + d, 688.5f + d, 24, color(shadow ? 0 : kOrange, shadow ? .7f : 1), key, g_bold);
-            text(82 + w + d, 688.5f + d, 24, color(shadow ? 0 : kWhite, shadow ? .7f : 1), "CO-OP");
+            text(82 + w + d, 688.5f + d, 24, color(shadow ? 0 : kWhite, shadow ? .7f : 1), has_lobby() ? "LOBBY" : "CO-OP");
         }
     }
     if (const std::string line = waiting_line(st); !line.empty() && !g_open) {
         const float tw = text_width(24, line + "..."), x = (g_wide - tw) / 2;
         box(x - 26, 30, tw + 52, 46, color(kBlack, .82f), 6);
         box(x - 26, 30, 5, 46, color(kRed));
-        text(x, 41, 24, color(kWhite), line + std::string(1 + now / 400 % 3, '.'));
+        text(x, 41, 24, color(kWhite), line + dots());
     }
+    const float room = g_open ? (std::max)(150.f, g_x - 60) : 440.f;  // beside the open menu
     float y = 96;
     for (auto& t : g_toasts) {
         g_alpha = (std::min)(1.f, (t.until - now) / 400.f);
-        const float w = (std::min)(440.f, text_width(21, t.text)), x = g_wide - w - 60;
-        const float h = g_medium->CalcTextSizeA(roundf(21 * g_scale), FLT_MAX, 441 * g_scale, t.text.c_str()).y / g_scale + 24;
+        const float w = (std::min)(room, text_width(21, t.text)), x = g_wide - w - (g_open ? 30 : 60);
+        const float h = g_medium->CalcTextSizeA(roundf(21 * g_scale), FLT_MAX, (room + 1) * g_scale, t.text.c_str()).y / g_scale + 24;
         box(x - 22, y, w + 44, h, color(kBlack, .82f), 6);
         box(x - 22, y, 5, h, color(kRed));
-        text(x, y + 12, 21, color(kWhite), t.text, g_medium, 441);
+        text(x, y + 12, 21, color(kWhite), t.text, g_medium, room + 1);
         y += h + 8;
     }
     g_alpha = 1;
 }
 
 // ---- one frame ----------------------------------------------------------------------------------------------------
+
+static bool session() { return g_session || g_joining || g_hosting; }
+
+// The lobby page comes up by itself, also after an invite or a finished game, and goes away when the game starts.
+static void track_lobby(const CoopStatus& st) {
+    static SteamLobby last;
+    static bool show = false;
+    g_lobby = steam_lobby();
+    for (auto& p : g_lobby.players) if (p.name.empty() || p.name == "[unknown]") p.name = p.host ? "The host" : "Player 2";  // not known yet
+    if (has_lobby() != (last.state != SteamLobby::None)) {
+        if (!g_hosting && !st.host) go(P_MAIN);  // a host in a level gets a lobby with the first invite, see page_session()
+        show = has_lobby();
+        g_pick = {};
+    }
+    if (g_lobby.state == SteamLobby::Open && last.state > SteamLobby::Open && st.phase == CoopPhase::Menu) show = true;
+    if (g_lobby.state == SteamLobby::Running) show = false;
+    if (show && !session()) { go(P_MAIN); g_open = true; show = false; }
+    if (g_open && g_lobby.host) steam_friends();  // so that the invite page has its list at once
+    if (g_page == P_INVITE && (partner() || (!has_lobby() && last.state != SteamLobby::None))) go(P_MAIN);
+    g_lobby_joins = g_lobby.state == SteamLobby::Running && !g_lobby.host;
+    if (g_lobby_joins && last.state != SteamLobby::Running && !session()) g_open = false;
+
+    static bool was_ready = false;
+    const bool ready = g_lobby.host && partner() && partner()->ready;
+    if (ready && !was_ready && !g_open && !session()) g_toasts.push_back({partner()->name + " is ready.", GetTickCount64() + 6000});
+    was_ready = ready;
+
+    // tell the lobby what we play: the pick, then the level that runs
+    static std::string told;
+    if (!g_lobby.host || g_lobby.state < SteamLobby::Open) told.clear();
+    else if (const std::string pick = session() && !st.level.empty() ? level_name(st.level) : pick_name(lobby_pick(st), st); pick != told) steam_set_pick(told = pick);
+    last = g_lobby;
+}
 
 // Follows what the player started here until it works or fails.
 static void track(const CoopStatus& st) {
@@ -771,6 +1063,7 @@ static void track(const CoopStatus& st) {
     std::erase_if(g_toasts, [&](const Toast& t) { return now >= t.until; });
     if (g_toasts.size() > 4) g_toasts.erase(g_toasts.begin(), g_toasts.end() - 4);
     if (st.phase != CoopPhase::Loading) g_session = st.phase != CoopPhase::Menu && st.phase != CoopPhase::Level;
+    track_lobby(st);
     if (g_joining) {  // phases: as before, Loading (the host answered), Connecting (until the player has a body), Playing
         if (st.phase == CoopPhase::Playing || st.phase == CoopPhase::Waiting || (g_answered && st.phase == CoopPhase::Menu)) g_joining = false;
         if (!engine_level_starts()) g_started = now;  // still at the title screen
@@ -795,13 +1088,15 @@ static void track(const CoopStatus& st) {
     }
     static int players = 1;
     if (st.phase == CoopPhase::Hosting || st.phase == CoopPhase::Playing) {
-        if (st.host && st.players != players) g_toasts.push_back({st.players > players ? "Player 2 joined." : "Player 2 left.", now + 6000});
+        if (st.host && st.players != players && (st.players > players || partner() || !has_lobby()))  // else "... left the lobby" was there already
+            g_toasts.push_back({(partner() ? partner()->name : "Player 2") + (st.players > players ? " joined." : " left."), now + 6000});
         players = st.players;
     } else if (st.phase != CoopPhase::Loading && st.phase != CoopPhase::Waiting) players = 1;
     if (g_hosting) {
         if (st.phase != CoopPhase::Level && st.phase != CoopPhase::Waiting) g_started = now;  // still loading, or the player picks a level in the game's menu
         if (st.host && st.phase != CoopPhase::Waiting) g_toasts.push_back({"You are hosting. Your partner can join now.", now + 8000});
         else if (now - g_started > 20000) g_toasts.push_back({"Hosting did not start. Does another program use UDP port 1000?", now + 8000});
+        if (g_alone && st.phase == CoopPhase::Waiting && !partner()) { coop_run("@nowait"); g_alone = false; }  // through the game's own menu
         g_hosting = !st.host && now - g_started <= 20000;
     }
 }
@@ -841,19 +1136,21 @@ static void draw(const CoopStatus& st, float width, float height) {
         if (address_ok(last)) g_address = last;
     }
     g_ev = EV_NONE;
-    if (g_joining && !engine_level_starts()) g_events.clear();
+    if (passing_title()) g_events.clear();
     if (!g_events.empty()) { g_ev = g_events.front(); g_events.pop_front(); }
     g_x = (g_wide - 2 * kCardW - 22) / 2;
-    draw_messages(st);
     g_alpha = (std::min)(1.f, (now - opened) / 150.f);
     switch (g_page) {
-        case P_MAIN: page_main(st); break;
-        case P_HOST: page_host(); break;
+        case P_MAIN: session() ? page_session(st) : has_lobby() ? page_lobby(st) : page_start(st); break;
+        case P_LAN: page_lan(st); break;
+        case P_HOST: page_host(st); break;
         case P_JOIN: page_join(); break;
         case P_CONNECT: page_connect(); break;
         case P_FAILED: page_failed(); break;
         case P_LEAVE: page_leave(st); break;
+        case P_INVITE: page_invite(); break;
     }
+    draw_messages(st);
     g_mouse_moved = false;
     if (g_device == MOUSE) {  // the game's pointer: a yellow tip on black legs
         const ImVec2 shape[] = {{0, 0}, {21, 32}, {16, 34}, {9, 24}, {9, 35}, {3, 27}, {3, 38}, {-2, 39}};
