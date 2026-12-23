@@ -288,6 +288,7 @@ static void** g_strc = nullptr;
 // u16 cap; u16 size}). A paused engine still runs its net frame; it only stops sending, see send_job_hook.
 enum : uint8_t { RUNNING = 0, LOADING = 1, PAUSED = 2 };      // MSG_STATE payload
 static std::atomic<uint8_t> g_partner{RUNNING};               // the other game's last state
+static std::atomic<bool> g_partner_died{false};              // host: a script killed the client's player (MSG_DIED)
 static std::atomic<bool> g_partner_here{false};               // host: a client is connected; client: always
 static std::atomic<uint64_t> g_expect_until{0};               // host: wait for a client that is about to (re)join
 static std::atomic<uint64_t> g_lobby_until{0};                // "@lobby": a game about to host stands still for a partner until then
@@ -323,6 +324,14 @@ static bool paused_by_player() {  // any pause reason but ours
     auto* st = (uint8_t*)g_loader + 0x16FE0;
     int n = g_loader ? *(uint16_t*)(st + 10) : 0;
     return n > (g_held ? 1 : 0);
+}
+static bool death_menu() {  // open in our game: its pause is called "ui_menu [die_in_game]". Any thread, hence the __try.
+    __try {
+        auto* st = (uint8_t*)g_loader + 0x16FE0;
+        for (int i = g_loader ? *(uint16_t*)(st + 10) - 1 : -1; i >= 0; --i)
+            if (uint8_t* h = (*(uint8_t***)st)[i]) if (strstr((const char*)h + 0x14, "die_in_game")) return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    return false;
 }
 static bool has_body() {  // our slot is linked (state 5) to the entity we control; a loading client briefly controls the map's own player
     uint8_t* e = controlled();
@@ -411,6 +420,16 @@ static const char* entity_name(uint8_t* e) {
 // Reads a u32 that may be unmapped; false if it faults. Diagnostics only.
 static bool safe_u32(const void* p, uint32_t* out) {
     __try { *out = *(const uint32_t*)p; return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+// A living creature or player (its friend-or-foe check, vtbl+0x318, is RVA 0x220CF0): the id of its current enemy, FFFF for
+// none, -1 for anything else. Diagnostics only.
+static int unit_enemy(uint8_t* e) {
+    __try {
+        if ((*(uint8_t***)e)[0x318 / 8] != (uint8_t*)GetModuleHandleA(nullptr) + 0x220CF0 || *(float*)(e + 0x308) <= 0) return -1;
+        void** h = *(void***)(*(uint8_t**)(e + 0xA38) + 0xA60);
+        return h && *h ? *(uint16_t*)((uint8_t*)*h + 0x68) : 0xFFFF;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
 }
 
 // How many script triggers wait for the player to use this entity: the cast to a usable object (RVA 0x1F6970) + 0x3BA
@@ -694,15 +713,22 @@ static void go_to_host() {
     LOG_INFO(b);
 }
 static int player_cam(bool* exclusive);
+static void to_axes(const uint8_t* vehicle, const float* point, float* out) {  // world point -> the vehicle's own axes
+    const float* m = (const float*)(vehicle + 0xC0);  // rows right, up, forward, position
+    for (int i = 0; i < 3; ++i)
+        out[i] = (point[0] - m[12]) * m[4 * i] + (point[1] - m[13]) * m[4 * i + 1] + (point[2] - m[14]) * m[4 * i + 2];
+}
+
 static void ride_follow() {
     static uint8_t* ride = nullptr;  // parent we follow
-    static float off[3] = {}, start[3] = {};
+    static float off[3] = {}, start[3] = {};  // off: our place in the vehicle's own axes, so that it turns with it
     static bool moving = false;      // the parent left its start spot (l04's bar seat only sways ~0.2 m; pinning our
                                      // body to it was the "client can't move in Riga" bug)
     static uint64_t next_check = 0;
     uint8_t* lvl = *(uint8_t**)((uint8_t*)GetModuleHandleA(nullptr) + 0xFBD820);  // shortcut: fixed RVA (as @goto)
     uint8_t* me = lvl ? *(uint8_t**)(lvl + 0x38) : nullptr;
     if (!me) { ride = nullptr; return; }
+    bool boards = false;
     uint8_t* host = nullptr;
     if (g_players && g_players->size >= 2 && *(int32_t*)((uint8_t*)g_players - 0x18 + 8) >= 1)
         host = entity_by_id(*(uint16_t*)((uint8_t*)g_players->array + 0x64));
@@ -739,32 +765,37 @@ static void ride_follow() {
         if (hp != ride) {
             ride = hp;
             moving = false;
-            if (ride) for (int i = 0; i < 3; ++i) {
-                start[i] = *(float*)(ride + 0xF0 + 4 * i);
-                off[i] = *(float*)(me + 0xF0 + 4 * i) - start[i];
+            if (ride) {
+                memcpy(start, ride + 0xF0, sizeof(start));
+                to_axes(ride, (float*)(me + 0xF0), off);
             }
             LOG_INFO(std::string("engine: ride ") + (ride ? entity_name(ride + 0xA0) : "off"));
         }
+        // On board is next to the host: whoever joined during the ride sits on the host's spot (both guns in one view) or
+        // would float along outside. Not in a scene, as above.
+        if (ride && moving && player_cam(&excl) != 5) {
+            float seat[3];
+            to_axes(ride, (float*)(host + 0xF0), seat);
+            float dx = off[0] - seat[0], dz = off[2] - seat[2], d2 = dx * dx + dz * dz;
+            if (d2 < 0.36f || d2 > 1.7f) {
+                for (int i = 0; i < 3; ++i) seat[i] = *(float*)(host + 0xF0 + 4 * i) + (i == 1 ? 0 : *(float*)(host + 0xC0 + 4 * i) * 0.9f);
+                to_axes(ride, seat, off);
+                boards = true;
+                LOG_INFO("engine: ride: on board next to the host");
+            }
+        }
     }
     if (!ride) return;
-    bool boards = false;
     if (!moving) {
         float dx = *(float*)(ride + 0xF0) - start[0], dz = *(float*)(ride + 0xF8) - start[2];
         if (dx * dx + dz * dz < 1) return;
         moving = true;
-        // On board is next to the host. Whoever joined during the ride, or stands beside the vehicle, would float along outside.
-        if (host) {
-            float seat[3];
-            for (int i = 0; i < 3; ++i) seat[i] = *(float*)(host + 0xF0 + 4 * i) - *(float*)(ride + 0xF0 + 4 * i);
-            dx = off[0] - seat[0], dz = off[2] - seat[2];
-            boards = dx * dx + dz * dz > 1.7f;
-            if (boards) for (int i = 0; i < 3; ++i) off[i] = seat[i] + (i == 1 ? 0 : *(float*)(host + 0xC0 + 4 * i) * 0.9f);
-        }
-        LOG_INFO(std::string("engine: ride moves, following") + (boards ? ", on board now" : ""));
+        LOG_INFO("engine: ride moves, following");
     }
     alignas(16) float m[16];
     memcpy(m, me + 0xC0, sizeof(m));
-    for (int i = 0; i < 3; ++i) m[12 + i] = *(float*)(ride + 0xF0 + 4 * i) + off[i];
+    const float* axes = (const float*)(ride + 0xC0);
+    for (int i = 0; i < 3; ++i) m[12 + i] = axes[12 + i] + off[0] * axes[i] + off[1] * axes[4 + i] + off[2] * axes[8 + i];
     // a jump of more than 5 m since our last set is a script teleport: stop following (re-checked every 250 ms)
     {
         float dx = *(float*)(me + 0xF0) - m[12], dz = *(float*)(me + 0xF8) - m[14];
@@ -1066,7 +1097,7 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                     continue;
                 }
                 if (c.rfind("@dump", 0) == 0) {
-                    // "@dump [name filter | net | use | near <metres from the camera>]": log id, name, position of g_server's entities (table *(g_server+0x10),
+                    // "@dump [name filter | net | use | units | near <metres from the camera>]": log id, name, position of g_server's entities (table *(g_server+0x10),
                     // 16-byte entries with the entity at +8, count u16 at +0x1A; walked like the save job RVA 0x3CD210)
                     std::string filter = c.size() > 6 ? c.substr(6) : "";
                     uint8_t* server = *(uint8_t**)((uint8_t*)GetModuleHandleA(nullptr) + 0xFBD850);  // shortcut: fixed RVA
@@ -1088,6 +1119,8 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                             if (!in) continue;
                         } else if (filter == "use") {  // only what a script waits for the player to use
                             if (!use_listeners(e)) continue;
+                        } else if (filter == "units") {  // living creatures, awake ones only
+                            if (!e[0x321] || unit_enemy(e) < 0 || (*(uint32_t*)(e + 0x10C) & 0x40)) continue;
                         } else if (!filter.empty() && !strstr(name, filter.c_str())) continue;
                         char buf[200];
                         // f = flags +0x10C (8 = networked, 0x20/0x204 checked by make-relevant RVA 0x747F60);
@@ -1102,6 +1135,7 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                                  *(uint16_t*)(e + 0x108), name, *(float*)(e + 0xF0), *(float*)(e + 0xF4),
                                  *(float*)(e + 0xF8), *(float*)(e + 0xE0), *(float*)(e + 0xE8), *(uint32_t*)(e + 0x10C),
                                  e[0xB6], e[0xB7], *(float*)(e + 0x308), pid);
+                        if (filter == "units") snprintf(buf + strlen(buf), sizeof(buf) - strlen(buf), " team=%u enemy=%X", e[0x321], unit_enemy(e));
                         LOG_INFO(buf);
                         ++shown;
                     }
@@ -1703,6 +1737,7 @@ void engine_tick() {
             id = 0xFFFF;
             continue;
         }
+        if (e && g_partner_died.exchange(false)) *(float*)(e + 0x308) = -1;  // shortcut: two players, so it is this one
         if (!e || *(float*)(e + 0x308) > 0) { dead_since[s] = 0; continue; }
         if (!dead_since[s]) dead_since[s] = GetTickCount64();
         else if (GetTickCount64() - dead_since[s] > 5000) {
@@ -2048,7 +2083,7 @@ static std::atomic<uint64_t> g_sends{0};
 // Packet = kMsgMagic (4 bytes) + u8 type + payload. Reliable. Peers = the ones the engine itself sends to.
 // shortcut: no message before the engine's first send to a peer; fine, the engine sends every net frame.
 static const uint8_t kMsgMagic[4] = {0xFE, 'M', 'C', '1'};
-enum : uint8_t { MSG_PING = 1, MSG_PONG = 2, MSG_ACT = 3, MSG_LEVEL = 4, MSG_STATE = 5, /* 6: free */ MSG_REPLAY = 7, MSG_BYE = 8 };
+enum : uint8_t { MSG_PING = 1, MSG_PONG = 2, MSG_ACT = 3, MSG_LEVEL = 4, MSG_STATE = 5, MSG_DIED = 6, MSG_REPLAY = 7, MSG_BYE = 8 };
 static std::mutex g_msg_mtx;
 static std::vector<std::vector<uint8_t>> g_msg_out;  // queued by engine_msg_send, sent from peer_send_hook
 static void* g_msg_peers[4] = {};                    // only touched on the net thread (send/service hooks)
@@ -2130,6 +2165,9 @@ static void msg_handle(void* peer, const uint8_t* p, size_t len) {
     } else if (type == MSG_BYE) {
         coop_notice("The host ended the session.");
         coop_run("@leave");
+    } else if (type == MSG_DIED) {  // from the client
+        LOG_INFO("coopmsg partner died");
+        g_partner_died = true;
     } else if (type == MSG_STATE && n >= 1) {
         if (g_partner.exchange(body[0]) != body[0]) LOG_INFO("coopmsg partner state " + std::to_string(body[0]));
     } else if (type == MSG_LEVEL) {  // host: its new level is up and hosted
@@ -2495,6 +2533,13 @@ static bool act_host_only(const std::string& n) {
         if (n.rfind(p, 0) == 0) return true;
     return false;
 }
+// What a player's own scripts do to that player's screen, sound, menus and saves only.
+static bool act_own_screen(const std::string& n) {
+    for (const char* p : {"actions/player/", "actions/hud/", "actions/ui/", "actions/music/", "actions/engine/show ", "actions/engine/disable save",
+                          "actions/engine/set background music", "actions/engine/play hud", "actions/engine/wipe hud", "actions/engine/move2camera"})
+        if (n.rfind(p, 0) == 0) return true;
+    return false;
+}
 // For how long (ms of game time) a joining client still has to be told about an action. The quick save it loads holds the
 // world, but no running animations, effects and sounds, and nothing that was done to its own body, a fresh copy of ours.
 static uint32_t act_replay_ms(const std::string& n, bool mine) {
@@ -2608,8 +2653,7 @@ static uint64_t act_slot_call(uint8_t code, uint8_t* a, uint64_t x, uint64_t y, 
     bool mine = me && *(uint16_t*)(me + 0x108) == k.owner;
     // Host: the partner's body is a copy of ours, scripts included, and to them "the player" is still ours: every effect came
     // twice. The partner's game runs them for its own player.
-    if (known && !mine && engine_hosting() && partner_body(k.owner) &&
-        (name.rfind("actions/player/", 0) == 0 || name.rfind("actions/hud/", 0) == 0 || name.rfind("actions/ui/", 0) == 0))
+    if (known && !mine && engine_hosting() && partner_body(k.owner) && act_own_screen(name))
         what = " (partner's script, not run)";
     else if (known && local_slot() < 1) {
         if (!act_host_only(name)) {
@@ -2624,6 +2668,12 @@ static uint64_t act_slot_call(uint8_t code, uint8_t* a, uint64_t x, uint64_t y, 
             }
         }
     } else if (known && a != g_act_from_host && g_client_world && !g_host_gone) {
+        // Out of air and other deaths by our own player's script leave the health alone. The host can't know: only we have
+        // the mask. A dead body on both sides gets a new one like after a shot.
+        if (mine && code == 1 && name == "actions/engine/show death menu" && *(float*)(me + 0x308) > 0) {
+            *(float*)(me + 0x308) = -1;
+            engine_msg_send(MSG_DIED, "", 0);
+        }
         if (!mine && anim_tied(a, name)) anim_act(k, code, nullptr);
         else if (act_host_only(name) || !mine) what = " (own script, not run)";
         else if (!act_first(a, slot)) what = " (repeated, not run)";
@@ -3119,7 +3169,7 @@ std::string engine_stats() {
 
 bool engine_host_dead() {
     uint8_t* e = controlled();
-    return g_mp_flag && *g_mp_flag && local_slot() == 0 && e && *(float*)(e + 0x308) <= 0;
+    return g_mp_flag && *g_mp_flag && local_slot() == 0 && e && (*(float*)(e + 0x308) <= 0 || death_menu());
 }
 bool engine_client_in_session() {
     return !g_host_gone && g_mp_flag && *g_mp_flag && local_slot() >= 1 && g_players->size >= 2 && controlled();
