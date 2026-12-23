@@ -788,7 +788,12 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
     }
     if (g_players && g_players->size >= 2) {
         if (!main_tid) main_tid = game_window_thread();
-        if (GetCurrentThreadId() == main_tid) track_host(), ride_follow();
+        if (GetCurrentThreadId() == main_tid) {
+            // A client that has no body yet gets the host's level change in a single call, and the engine clears the flag
+            // after it (see change_map_hook): "level ready" would never arrive.
+            if (g_level_follow && g_mp_flag) *g_mp_flag = 1;
+            track_host(), ride_follow();
+        }
     }
     if (g_cmd_pending) {
         if (!main_tid) main_tid = game_window_thread();
