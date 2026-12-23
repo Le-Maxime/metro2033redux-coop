@@ -1,11 +1,16 @@
 // metro_coop.dll entry point. Loads the per-install config, starts our log + the engine log capture, installs the
 // engine hooks (engine.cpp), then runs a 16 ms loop that executes `exec_on_start` and logs a heartbeat every ~10 s.
 //
-// Mod folder = the folder that holds metro_coop.dll (normally <game dir>\metro_coop\):
+// Players have this DLL as <game dir>\dinput8.dll. The game imports one function from the DirectInput DLL of that name, so
+// Windows loads ours with it, and the game starts from Steam as always (its DRM is left alone, see wait_for_code()). Two
+// copies on one PC need the launcher, which injects metro_coop.dll.
+//
+// Mod folder = <game dir>\metro_coop\ (with the launcher: the folder that holds metro_coop.dll):
 //   metro_coop.ini  config (created with defaults on first run; the launcher writes mode/join_address/engine_bind_port)
 //   metro_coop.log  our log (heartbeat, @-command results)
 //   engine.log      every line the engine logs, timestamped
 #include <windows.h>
+#include <unknwn.h>
 #include <atomic>
 #include <cstdint>
 #include <fstream>
@@ -122,7 +127,7 @@ public:
                 if (!engine_level_starts()) continue;  // still at the title screen: nothing has started yet
                 macro = "@nowait;disconnect;@follow_done;server;map 2033\\000;@wait_log : mapstate_ 30;@finish_load;@unpause_all";
                 if (c == "@leave") macro = "@bye;@wait 0.3;" + macro;
-                // The host's last checkpoint, and host again. Loading it right in the session crashes (RVA 0x3175A, FINDINGS 5.9).
+                // The host's last checkpoint, and host again. Loading it right in the session crashes (RVA 0x3175A, FINDINGS 6).
                 // With a partner in the session it stands still until they are back.
                 else macro += (coop_status().players > 1 ? ";@lobby 120;gameload " : ";gameload ") + ui_newest_save() + ";@wait_log load save bin 60;@wait 1;@finish_load;@wait 1;@unpause_all;@host";
             }
@@ -210,27 +215,56 @@ void coop_run(const std::string& commands) {
 
 static HMODULE g_module = nullptr;
 
-// Folder of metro_coop.dll, with a trailing backslash: config and logs live next to the DLL (in the game folder).
+static std::string module_path(HMODULE m) {
+    char path[MAX_PATH] = {};
+    GetModuleFileNameA(m, path, MAX_PATH);
+    return path;
+}
+
+static bool g_installed = false;  // we are <game dir>\dinput8.dll, here from the start; else the launcher injected us
+
+// The mod folder with a trailing backslash: config and logs.
 static std::string instance_dir() {
-    char dll[MAX_PATH] = {};
-    GetModuleFileNameA(g_module, dll, MAX_PATH);
-    std::string dir(dll);
-    size_t slash = dir.find_last_of("\\/");
-    return slash == std::string::npos ? ".\\" : dir.substr(0, slash + 1);
+    const std::string dll = module_path(g_module), dir = dll.substr(0, dll.find_last_of("\\/") + 1);
+    g_installed = !_stricmp(dll.c_str() + dir.size(), "dinput8.dll");
+    return g_installed ? dir + "metro_coop\\" : dir;
+}
+
+// The exe of the Next-Gen update, by its PE header: every address in this mod is for that one. Steam's copy is encrypted on
+// disk but the same in memory once its DRM has let the player in.
+static bool supported_exe() {
+    const uint8_t* exe = (uint8_t*)GetModuleHandleA(nullptr);
+    auto* nt = (IMAGE_NT_HEADERS*)(exe + ((IMAGE_DOS_HEADER*)exe)->e_lfanew);
+    return nt->FileHeader.TimeDateStamp == 0x6ADB4A67 && nt->OptionalHeader.SizeOfImage == 0x15A9000;
+}
+
+// Until the game's code is readable (the first bytes of its real entry point, RVA 0x615F28), which Steam's DRM can delay by
+// starting Steam first; then as long as in the tested builds, so that the game has finished starting before we hook it.
+static void wait_for_code() {
+    static const uint8_t entry[] = {0x48, 0x83, 0xEC, 0x28, 0xE8, 0x4F, 0x04, 0x00, 0x00};
+    while (memcmp((uint8_t*)GetModuleHandleA(nullptr) + 0x615F28, entry, sizeof(entry))) Sleep(50);
+    Sleep(g_installed ? 5000 : 2000);
 }
 
 static DWORD WINAPI main_thread(LPVOID) {
-    std::string dir = instance_dir();
+    const std::string dir = instance_dir(), exe = module_path(nullptr);
+    if (_stricmp(exe.c_str() + exe.find_last_of("\\/") + 1, "metro.exe")) return 0;  // some other program of that folder
+    CreateDirectoryA(dir.c_str(), nullptr);
     Logger::instance().init(dir + "metro_coop.log");
-    char exe[MAX_PATH] = {};
-    GetModuleFileNameA(nullptr, exe, MAX_PATH);
-    LOG_INFO(std::string("metro_coop starting in ") + exe);
+    LOG_INFO("metro_coop starting in " + exe);
+    if (!supported_exe()) {
+        LOG_ERROR("this metro.exe is not the supported build");
+        MessageBoxA(nullptr, "The co-op mod does not know this version of the game, so it stays off. It needs the Next-Gen update of "
+                             "Metro 2033 Redux.\n\nTo play without the mod, delete dinput8.dll from the game folder.",
+                    "Metro 2033 Redux co-op", MB_ICONWARNING | MB_SETFOREGROUND);
+        return 0;
+    }
     Config cfg = load_config(dir + "metro_coop.ini");
     LOG_INFO("exec_on_start: '" + cfg.exec_on_start + "' after " + std::to_string(cfg.exec_delay_s) + " s");
 
-    Sleep(2000);  // as in the tested builds: let the game finish starting before hooking
+    wait_for_code();
     if (!engine_init(dir + "engine.log")) {
-        LOG_ERROR("engine_init failed - wrong metro.exe build? (expects SHA-256 097df1a2...)");
+        LOG_ERROR("engine_init failed");
         return 0;
     }
     engine_set_bind_port(cfg.engine_bind_port);
@@ -300,7 +334,7 @@ static DWORD WINAPI main_thread(LPVOID) {
             }
         }
         // Host died: load the newest save, a checkpoint this game wrote while hosting ("coop_auto_save", written loadable
-        // since FINDINGS 5.10) or "coop_session" (written by @host). The client loses the host and joins again (below).
+        // since FINDINGS 6) or "coop_session" (written by @host). The client loses the host and joins again (below).
         // shortcut: a down/revive system may replace this later.
         if (engine_host_dead()) {
             if (!dead_since) dead_since = now;
@@ -392,6 +426,16 @@ static DWORD WINAPI main_thread(LPVOID) {
 }
 
 }  // namespace metro_coop
+
+// What the game wants from dinput8.dll: passed on to the one from Windows.
+extern "C" __declspec(dllexport) HRESULT WINAPI DirectInput8Create(HINSTANCE inst, DWORD version, REFIID iid, void** out, IUnknown* outer) {
+    static const auto real = [] {
+        char path[MAX_PATH] = {};
+        GetSystemDirectoryA(path, MAX_PATH);
+        return (decltype(&DirectInput8Create))GetProcAddress(LoadLibraryA((std::string(path) + "\\dinput8.dll").c_str()), "DirectInput8Create");
+    }();
+    return real ? real(inst, version, iid, out, outer) : E_FAIL;
+}
 
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {

@@ -5,7 +5,7 @@
 // goes on doing what it does on UDP: connecting, order, repeats and timeouts. Steam finds the way (its relays, or a
 // direct connection when both players' Steam settings allow it) and encrypts.
 //
-// All calls into Steam happen inside the game's own SteamAPI_RunCallbacks, so on one thread; only sending and receiving
+// All calls into Steam happen inside the game's own SteamAPI_RunCallbacks, one after the other; only sending and receiving
 // messages happens on the network thread, which Steam allows.
 #include "steam.h"
 
@@ -353,7 +353,8 @@ static void await(int event, uint64_t call) {
 static void (*g_run_orig)() = nullptr;
 static bool g_mock = false;
 
-static void frame() {
+// False when it cannot work in this game.
+static bool frame() {
     static uint64_t next = 0, next_friends = 0;
     if (g_mock) SteamAPI_RunCallbacks();
     if (!g_started) {  // the game has called SteamAPI_Init before it runs callbacks
@@ -362,13 +363,11 @@ static void frame() {
         g_match = SteamAPI_SteamMatchmaking_v009();
         g_net = SteamAPI_SteamNetworkingMessages_SteamAPI_v002();
         void* utils = SteamAPI_SteamUtils_v010();
-        if (!g_user || !g_friends || !g_match || !g_net || !utils) return;
+        if (!g_user || !g_friends || !g_match || !g_net || !utils) return true;
         g_app = SteamAPI_ISteamUtils_GetAppID(utils);
         g_me = SteamAPI_ISteamUser_GetSteamID(g_user);
-        if (!patch_import("WS2_32.dll", "WSASendTo", &send_hook, &g_send_orig) || !patch_import("WS2_32.dll", "WSARecvFrom", &recv_hook, &g_recv_orig)) {
-            g_run_orig = nullptr;  // keeps this function from running again, see run_hook()
-            return;
-        }
+        if (!patch_import("WS2_32.dll", "WSASendTo", &send_hook, &g_send_orig) || !patch_import("WS2_32.dll", "WSARecvFrom", &recv_hook, &g_recv_orig))
+            return false;
         for (Callback& c : g_callbacks) SteamAPI_RegisterCallback(&c, c.id);
         g_started = true;
         LOG_INFO("steam: ready");
@@ -398,15 +397,16 @@ static void frame() {
         std::lock_guard<std::mutex> lk(g_mtx);
         g_friend_list = std::move(list);
     }
+    return true;
 }
 
 static void run_hook() {
-    static bool broken = false;
-    void (*orig)() = g_run_orig;
-    orig();
-    if (broken) return;
-    frame();
-    if (!g_run_orig) broken = true, g_run_orig = orig;
+    static std::atomic_flag busy = ATOMIC_FLAG_INIT;  // the game calls this from its main loop and from its loader
+    static bool works = true;
+    if (busy.test_and_set()) return;
+    g_run_orig();
+    if (works) works = frame();
+    busy.clear();
 }
 
 void steam_tick() {

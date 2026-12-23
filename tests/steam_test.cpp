@@ -29,6 +29,11 @@ template <class F> static void wait(const char* what, F f) {
     exit(1);
 }
 
+// The host tells the partner what it has seen, so that nothing here depends on how busy the PC is.
+static const HANDLE g_saw_leave = CreateEventA(nullptr, FALSE, FALSE, "steam_test_saw_leave");
+static const HANDLE g_saw_back = CreateEventA(nullptr, FALSE, FALSE, "steam_test_saw_back");
+static bool told(HANDLE e) { return WaitForSingleObject(e, 0) == WAIT_OBJECT_0; }
+
 static sockaddr_in address(uint32_t ip, uint16_t port) {
     sockaddr_in a = {};
     a.sin_family = AF_INET;
@@ -96,7 +101,9 @@ static void play(bool host) {
         g_status.host = true;
         talk(s, 0xF0000002);
         wait("the partner to leave", [] { return steam_lobby().players.size() == 1; });
+        SetEvent(g_saw_leave);
         wait("the partner to come back", [] { return steam_lobby().players.size() == 2; });
+        SetEvent(g_saw_back);
         wait("the partner to leave again", [] { return steam_lobby().players.size() == 1; });
         steam_leave_lobby();
         wait("no lobby", [] { return steam_lobby().state == SteamLobby::None; });
@@ -115,10 +122,11 @@ static void play(bool host) {
         wait("the end of the session", [] { return g_left == 1 && !steam_in_lobby(); });
         for (int i = 0; i < 40; ++i) { frame(); Sleep(10); }
         assert(g_left == 1 && !steam_in_lobby());
-        g_status.phase = CoopPhase::Menu;
         SteamAPI_ISteamMatchmaking_LeaveLobby(g_match, lobby);
+        wait("the host to see that", [] { return told(g_saw_leave); });
+        g_status.phase = CoopPhase::Menu;
         wait("the lobby again", [] { return steam_in_lobby(); });
-        for (int i = 0; i < 60; ++i) { frame(); Sleep(10); }  // the host looks every 250 ms
+        wait("the host to see us again", [] { return told(g_saw_back); });
         // a lobby that is ready only after we gave up on it must not keep us in
         steam_leave_lobby();
         steam_create_lobby();
@@ -134,12 +142,12 @@ int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     if (argc > 1) return metro_coop::play(false), 0;
     SetEnvironmentVariableA("METRO_COOP_MOCK_NET", "30 5");
-    SetEnvironmentVariableA("METRO_COOP_MOCK_SLOT", "2");
+    SetEnvironmentVariableA("METRO_COOP_MOCK_SLOT", "6");
     STARTUPINFOA si = {sizeof(si)};
     PROCESS_INFORMATION pi = {};
     std::string cmd = std::string("\"") + argv[0] + "\" partner";
     assert(CreateProcessA(nullptr, cmd.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi));
-    SetEnvironmentVariableA("METRO_COOP_MOCK_SLOT", "1");
+    SetEnvironmentVariableA("METRO_COOP_MOCK_SLOT", "5");
     metro_coop::play(true);
     DWORD code = 1;
     WaitForSingleObject(pi.hProcess, 20000);

@@ -1,8 +1,9 @@
-// MetroCoopLauncher.exe: starts metro.exe (single-instance check patched, so two copies can run on one PC) with the
-// co-op DLL. Lives in <game dir>\metro_coop\ next to metro_coop.dll. Hosting and joining happen in the game (src/ui.cpp).
-// Command line (tests): --host | --join <address>  [--second]: host at the first level start, or
-// join from the menu, without the player doing anything; --second = second copy on one PC, uses UDP port 1001 unless the
-// ini names one. Exit code 0 = started.
+// MetroCoopLauncher.exe, for tests: starts metro.exe (unpacked, without Steam's DRM) with the single-instance check patched, so
+// that two copies can run on one PC, and injects the co-op DLL unless it is installed as dinput8.dll. Lives in
+// <game dir>\metro_coop\ next to metro_coop.dll.
+// Command line: --host | --join <address>  [--second]  [+<game option> ...]: host at the first level start, or join from the
+// menu, without anybody doing anything; --second = second copy on one PC, uses UDP port 1001 unless the ini names one; what
+// starts with "+" goes to the game, with all that follows. Exit code 0 = started.
 #include <windows.h>
 #include <bcrypt.h>
 #include <filesystem>
@@ -45,13 +46,14 @@ static bool valid_address(const std::wstring& a) {
 }
 
 // Returns an error message, or empty on success. mode: "host", "join" or "" (the player uses the in-game menu).
-static std::wstring start(const std::wstring& mode, const std::wstring& address, bool second) {
+static std::wstring start(const std::wstring& mode, const std::wstring& address, bool second, const std::wstring& options) {
     fs::path exe = find_game(), dll = g_dir / L"metro_coop.dll", ini = g_dir / L"metro_coop.ini";
     if (exe.empty()) return L"metro.exe not found. Put the metro_coop folder into the game folder.";
     if (!supported_game(exe))
         return L"This metro.exe is not the build the mod supports (Next-Gen update, without SteamStub).\n"
                L"See \"Game identity\" in the README.";
-    if (!fs::exists(dll)) return L"metro_coop.dll not found next to the launcher.";
+    const bool installed = fs::exists(exe.parent_path() / L"dinput8.dll");  // then the game loads the mod by itself
+    if (!installed && !fs::exists(dll)) return L"metro_coop.dll not found next to the launcher.";
     if (mode == L"join" && !valid_address(address)) return L"--join needs the host's IP address.";
     const wchar_t* s = L"coop";
     if (!WritePrivateProfileStringW(s, L"mode", mode.c_str(), ini.c_str()) ||
@@ -59,8 +61,9 @@ static std::wstring start(const std::wstring& mode, const std::wstring& address,
         (second && !GetPrivateProfileIntW(s, L"engine_bind_port", 0, ini.c_str()) &&
          !WritePrivateProfileStringW(s, L"engine_bind_port", L"1001", ini.c_str())))
         return L"Cannot write " + ini.wstring() + L" (is the game folder read-only?)";
-    DWORD pid = launch_patched(exe.wstring(), L"");
+    DWORD pid = launch_patched(exe.wstring(), options);
     if (!pid) return L"Could not start " + exe.wstring();
+    if (installed) return L"";
     Sleep(3000);  // as run_test.ps1: let the process initialise before LoadLibrary
     if (!inject_dll(pid, dll.wstring())) return L"Game started, but loading metro_coop.dll failed.";
     return L"";
@@ -71,15 +74,16 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     GetModuleFileNameW(nullptr, self, MAX_PATH);
     g_dir = fs::path(self).parent_path();
 
-    std::wstring mode, addr;
+    std::wstring mode, addr, options;
     bool second = false;
     for (int i = 1; i < __argc; ++i) {
         std::wstring a = __wargv[i];
-        if (a == L"--second") second = true;
+        if (a[0] == L'+' || !options.empty()) options += a + L" ";
+        else if (a == L"--second") second = true;
         else if (a == L"--host" || a == L"--join") mode = a.substr(2);
         else addr = a;
     }
-    std::wstring err = start(mode, addr, second);
+    std::wstring err = start(mode, addr, second, options);
     if (!err.empty() && mode.empty()) MessageBoxW(nullptr, err.c_str(), L"Metro co-op", MB_ICONERROR);
     return err.empty() ? 0 : 1;
 }
