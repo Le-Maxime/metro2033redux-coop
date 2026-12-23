@@ -186,9 +186,12 @@ void ui_move_mouse(float x, float y) { g_receiver.mouse_move((x - g_mx) / (std::
 
 using key_down_t = void(__fastcall*)(uint8_t*, uint32_t, uint32_t);
 static key_down_t g_key_down_orig = nullptr;
+static bool g_start = false;  // START went down in this update. BACK is reported after it, so only the end of the update tells if they came together
 static void __fastcall key_down_hook(uint8_t* input, uint32_t key, uint32_t extra) {
     const uint8_t* held = input + kKeyTable;
-    if (key == g_menu_key || (key == K_PAD_START && held[K_PAD_BACK]) || (key == K_PAD_BACK && held[K_PAD_START])) {
+    if (key == K_PAD_START && !held[K_PAD_BACK]) { g_start = true; return; }
+    if (key == g_menu_key || key == K_PAD_START || (key == K_PAD_BACK && held[K_PAD_START])) {
+        g_start = false;
         g_device = key == g_menu_key ? KEYBOARD : PAD;
         g_open = !g_open;
         return;  // the game never sees it
@@ -201,6 +204,7 @@ static update_t g_update_orig = nullptr;
 static uint64_t __fastcall update_hook(uint8_t* input, uint8_t* idle) {
     const uint64_t result = g_update_orig(input, idle);
     g_input = input;
+    if (std::exchange(g_start, false)) g_key_down_orig(input, K_PAD_START, 0);
     std::vector<std::pair<uint32_t, uint32_t>> changes;  // ui_press_key: key, down
     bool menu;
     {
