@@ -17,8 +17,8 @@ $kill = if ($Respawn) { ";@wait 20;@aim s1 3000;@wait 4;@pad 0 0 0 3000 0 0 0 25
 if ($Respawn -and $Wait -lt 150) { $Wait = 150 }
 if ($Steam) {
     $env:METRO_COOP_MOCK_NET = '40 1'
-    & "$PSScriptRoot\set_ini.ps1" host "exec_on_start=@wait_log playing video 30;@steam create;$($boot -replace '^[^;]*;')$(';@wait 55;@pad 0 -32000 0 2000')$kill;@wait 60" exec_delay_s=0 | Out-Null
-    & "$PSScriptRoot\set_ini.ps1" client "exec_on_start=@wait_log playing video 30;@steam join;@wait 3;@steam join" exec_delay_s=0 | Out-Null
+    & "$PSScriptRoot\set_ini.ps1" host "exec_on_start=$($boot -replace 'gameload', '@steam create;@wait 15;gameload');@wait 55;@pad 0 -32000 0 2000$kill;@wait 60" exec_delay_s=0 | Out-Null
+    & "$PSScriptRoot\set_ini.ps1" client "exec_on_start=" exec_delay_s=0 | Out-Null
 } elseif ($Launcher) {  # the launcher sets mode / join_address / engine_bind_port; the DLL inserts @host after the load
     & "$PSScriptRoot\set_ini.ps1" host "exec_on_start=$boot;@wait 55;@pad 0 -32000 0 2000$kill;@wait 60" exec_delay_s=0 | Out-Null
     # client presses A / START / A at the title screen like a player; the menu then starts and the DLL joins

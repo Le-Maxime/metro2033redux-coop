@@ -56,7 +56,7 @@ static uint8_t* g_mp_flag = nullptr;
 static std::atomic<bool> g_host_gone{false};  // client: the host left (ENet disconnect) or changed the level
 // Client: the host changed the level (change_map_cl). Until the host says its new level is ready (MSG_LEVEL), the
 // ENet link stays up for our channel but engine packets are dropped both ways, so neither side applies the other
-// level's state. Then dllmain runs "disconnect; @join" in this process (FINDINGS 5.13).
+// level's state. Then dllmain runs "disconnect; @join" in this process (FINDINGS 5).
 static std::atomic<bool> g_level_follow{false};
 static std::atomic<bool> g_level_ready{false};
 // net_core global (RVA 0xFD5020): +0 ENetHost* host (1 = local-only marker), +8 local player index, +0x18 players.
@@ -66,7 +66,7 @@ using resize_t = bool(__fastcall*)(PlayersVec*, uint32_t);
 static resize_t g_resize = nullptr;  // RVA 0x4E8B0, constructs/destroys entries
 // Every game save (console "gamesave [name]" = RVA 0x53D70, checkpoints from RVA 0x519C0) is
 // (*g_savemgr)->vtbl[0x110](g_savemgr, name), g_savemgr at RVA 0xFBD7A8. A save written with the MP flag set
-// can't be loaded (crash RVA 0x3174B/0x3175A); one written with the flag cleared loads (FINDINGS 5.10). The call
+// can't be loaded (crash RVA 0x3174B/0x3175A); one written with the flag cleared loads (FINDINGS 6). The call
 // only queues the save (RVA 0x672130: name at +0x1D98, state +0x1D90 = 1); a later frame serializes it (RVA 0x6756D0),
 // see serialize_hook.
 using save_t = uintptr_t(__fastcall*)(void*, const char*);
@@ -121,7 +121,7 @@ static void install_save_skip(uint8_t* exe) {
 // Level change worker RVA 0x540C0 ("disconnect 1; [server 1;] map <level>"): story transitions run console
 // "change_map <level>"; a host keeps its ENet session through it, and its net code then sends clients
 // "change_map_cl <level>". A client that follows loads the level itself and crashed applying the level's
-// .player data (AV RVA 0x3CA468, FINDINGS 5.11). So a client in a session skips it and counts the host as gone:
+// .player data (AV RVA 0x3CA468, FINDINGS 5). So a client in a session skips it and counts the host as gone:
 // dllmain restarts it and it joins the host's new level like after a host death.
 // Session 13: instead it follows in this process (g_level_follow above); the restart is the fallback.
 static void tracks_dump(bool raw);
@@ -157,7 +157,7 @@ static uintptr_t __fastcall player_data_hook(void* a, void* data, int flag) {
     }
     // Host on a story level change: the record creator RVA 0x6A5B90 gives the carried-over items low ids
     // (0x0..0x23: record ids < 0x100 kept, children from the low pool RVA 0x4B170), and a client joining that
-    // world crashed in the qsave load (FINDINGS 5.11). While hosting, three patches send every record through the
+    // world crashed in the qsave load (FINDINGS 5). While hosting, three patches send every record through the
     // normal allocator RVA 0x4BBE0 (ids >= 0x100, old->new pair in the remap map) and remap low parent ids too.
     struct { uint32_t rva; const char* orig; const char* patch; int n; } p[] = {
         {0x6A5DA3, "\x0F\x86\x9D\x01\x00\x00", "\x90\x90\x90\x90\x90\x90", 6},  // id < 0x100: no keep-as-is branch
@@ -283,7 +283,7 @@ static pause_pop_t g_pause_pop = nullptr;  // RVA 0x664380 POP PAUSE(engine, &re
 using str_shared_t = void*(__fastcall*)(void*, const char*, uint32_t, uint64_t);
 static str_shared_t g_str_shared = nullptr;
 static void** g_strc = nullptr;
-// Hold: both games stand still until both have loaded, so scripts and cutscenes start together (FINDINGS 5.14), and
+// Hold: both games stand still until both have loaded, so scripts and cutscenes start together (FINDINGS 4.1), and
 // when one player pauses. It is a pause with our own reason on the engine's pause stack (g_loader+0x16FE0 {void** handles;
 // u16 cap; u16 size}). A paused engine still runs its net frame; it only stops sending, see send_job_hook.
 enum : uint8_t { RUNNING = 0, LOADING = 1, PAUSED = 2 };      // MSG_STATE payload
@@ -1038,7 +1038,7 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                         for (uint16_t i = 0; is_player && i < n; ++i) g_bodies[((uint16_t*)list.data)[i * 3 + 1]] = nullptr;
                         snprintf(buf, sizeof(buf), "engine: spawn_player %u entities, root new id 0x%X", n, root);
                         LOG_INFO(buf);
-                        std::string names = "engine: spawn_player sources:";  // diagnostics (FINDINGS 5.11)
+                        std::string names = "engine: spawn_player sources:";  // diagnostics (FINDINGS 3.1)
                         for (uint16_t i = 0; i < n; ++i) {
                             uint16_t sid = ((uint16_t*)list.data)[i * 3];
                             uint8_t* se = entity_by_id(sid);
@@ -1113,7 +1113,7 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                 }
                 if (c.rfind("@hook_item ", 0) == 0) {
                     // "@hook_item <id hex>": log calls of this item's virtuals (draw +0xD0/+0xD8, holster +0xE8,
-                    // +0x178/+0x180, hide +0x240) with time and caller (FINDINGS 5.7, weapon switch)
+                    // +0x178/+0x180, hide +0x240) with time and caller (FINDINGS 9, weapon switch)
                     uint8_t* e = entity_by_id(strtoul(c.c_str() + 11, nullptr, 16));
                     using cast_t = uint8_t*(__fastcall*)(uint8_t*);
                     uint8_t* item = e ? ((cast_t)(*(void***)e)[0x6F0 / 8])(e) : nullptr;
@@ -1133,7 +1133,7 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                 if (c.rfind("@resolve_links ", 0) == 0) {
                     // "@resolve_links <id hex|ctl>": run the engine's lazy link resolver (RVA 0x34B50, link* -> 1 if
                     // resolved) on the player's six entity links (+0x1740.. hands, knife, torch, heap, timer,
-                    // timer_2033). A cloned body has null handles there (FINDINGS 5.7).
+                    // timer_2033). A cloned body has null handles there (FINDINGS 9).
                     uint8_t* e = c.compare(15, 3, "ctl") == 0 ? controlled() : entity_by_id(strtoul(c.c_str() + 15, nullptr, 16));
                     uint8_t* exe = (uint8_t*)GetModuleHandleA(nullptr);
                     if (!e || exe[0x34B50] != 0x40 || exe[0x34B56] != 0x48) { LOG_WARN("engine: resolve_links: no entity / bad build"); continue; }
@@ -1200,7 +1200,7 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                     continue;
                 }
                 if (c.rfind("@invst ", 0) == 0) {
-                    // diagnostics: "@invst <id hex|ctl>": single-player inventory state stack (FINDINGS 5.7): up to 3
+                    // diagnostics: "@invst <id hex|ctl>": single-player inventory state stack (FINDINGS 9): up to 3
                     // states of 0x1E0 bytes at inv+0x100, count u16 at inv+0x6A0; state u16 +0 = weapon index (0..3 ->
                     // slot 1/2/16/6, else 22 = none, RVA 0x4EBE00); plus inv+0x8A8/0x8A9 and the vtbl+0x300 state byte
                     uint8_t* e = c.compare(7, 3, "ctl") == 0 ? controlled() : entity_by_id(strtoul(c.c_str() + 7, nullptr, 16));
@@ -1406,7 +1406,7 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                 if (c.rfind("@respawn", 0) == 0) {
                     // "@respawn [slot]" (host): spawn a new body onto the still-linked slot (link_actor in the spawn
                     // event re-links it). Not the engine's slot reset (RVA 0x6B8E30): that makes the client reload
-                    // the level (change_map_cl) and the reload crashed in a heap free (FINDINGS 5.6).
+                    // the level (change_map_cl) and the reload crashed in a heap free (FINDINGS 3.3).
                     int slot = 1;
                     sscanf_s(c.c_str() + 8, "%d", &slot);
                     g_spawn_force = true;  // engine_tick spawns (skipping the "slot has an actor" check) and fixes its ammo
@@ -1558,7 +1558,7 @@ using spp_t = uint64_t(__fastcall*)(uint32_t, void*);
 static spp_t g_spp_orig = nullptr;
 
 // A new (cloned) client body starts with two weapons drawn: its current one plus another (l19: AK + revolver, both play
-// the idle inspect) until the first weapon switch (FINDINGS 5.7). A stray is a firearm (weapon-index slot 1/2/6/16,
+// the idle inspect) until the first weapon switch (FINDINGS 3.2). A stray is a firearm (weapon-index slot 1/2/6/16,
 // RVA 0x4EBE00) that is not the inventory's current item (inv vtbl+0x68, as the select path RVA 0x4EB9F7 asks) but
 // still holds the drawn marker at entity+0x5B8 (null on holstered weapons). mode 0 logs; mode 2 does what switching
 // away does to the old weapon: item vtbl+0xE8 (holster, select 0x4EBB85), then +0x240 (hide, 0x4EBA0F).
@@ -1737,7 +1737,7 @@ static void* __fastcall block_player_hook(void* block, int mp) {
 
 // Triggers "use", "on use", "hit" and "die" ask RVA 0x40EDF0 / 0x732BC0 (bool f(trigger, handle* who)) whether this one
 // sets them off. A script that wants "the player" means the host's, so on the host another player's body passes for it:
-// doors and levers then work for the client too (its use key already arrives here, FINDINGS 5.16).
+// doors and levers then work for the client too (its use key already arrives here, FINDINGS 7.6).
 using who_t = bool(__fastcall*)(void*, void**);
 static who_t g_use_who_orig = nullptr, g_who_orig = nullptr;
 static void** who_player(void** who, void** self) {
@@ -2030,7 +2030,7 @@ static peer_send_t g_peer_send_orig = nullptr;
 static std::atomic<int> g_sends_logged{0};
 static std::atomic<uint64_t> g_sends{0};
 
-// Our own message channel on the engine's ENet connection (hybrid netcode, FINDINGS 5.12). The engine only uses
+// Our own message channel on the engine's ENet connection (hybrid netcode, FINDINGS 1.4). The engine only uses
 // channel 0 and queues every received packet without looking at the channel (RVA 0x6B5D00), so our packets go on
 // channel 0 with a magic prefix and service_hook removes them before the engine sees them.
 // Packet = kMsgMagic (4 bytes) + u8 type + payload. Reliable. Peers = the ones the engine itself sends to.
@@ -2413,7 +2413,7 @@ void engine_watch_write(uintptr_t addr) {
 
 static void engine_watch_net_time() { if (g_net_time) engine_watch_write((uintptr_t)g_net_time); }
 
-// Script actions (FINDINGS 5.12). An entity's script is one or more graphs (vtable RVA 0xE2EA28): +8 blocks[],
+// Script actions (FINDINGS 7.1). An entity's script is one or more graphs (vtable RVA 0xE2EA28): +8 blocks[],
 // +0x12 count (u16), +0x58 owner entity; block+0x10 = its graph. The factory RVA 0x752D50(graph, stream, version) creates a
 // block: it reads a u32 clsid, finds the class in the sorted registry (RVA 0x6C8BF0: {u32 clsid; pad; factory*} x count u16
 // @+10) and calls factory->vtbl[0]. Factory: +8 clsid, +0x10 interned name ("actions/player/hide subj"). Graphs are also
@@ -2805,7 +2805,7 @@ static void act_run_local(const std::string& args) {
 }
 
 // Diagnostics: movement action's per-target apply/restore (RVA 0x3EF4C4 / 0x3EF500(action, target)): which entity
-// does a client's forwarded `actions/player/movement` reach? (FINDINGS 5.12)
+// does a client's forwarded `actions/player/movement` reach? (FINDINGS 7.1)
 static act_slot_t g_mv_on_orig = nullptr, g_mv_off_orig = nullptr;
 static void mv_log(const char* what, uint8_t* a, uint8_t* t) {
     static int logged = 0;
@@ -2823,7 +2823,7 @@ static void mv_log(const char* what, uint8_t* a, uint8_t* t) {
 static uint64_t __fastcall mv_on_hook(uint8_t* a, uint64_t t, uint64_t y, uint64_t z) { mv_log("apply", a, (uint8_t*)t); return g_mv_on_orig(a, t, y, z); }
 static uint64_t __fastcall mv_off_hook(uint8_t* a, uint64_t t, uint64_t y, uint64_t z) { mv_log("restore", a, (uint8_t*)t); return g_mv_off_orig(a, t, y, z); }
 
-// Diagnostics (FINDINGS 5.7, session 14): when does a weapon switch reach the game's select path RVA 0x4EB890(inv,
+// Diagnostics (FINDINGS 9, session 14): when does a weapon switch reach the game's select path RVA 0x4EB890(inv,
 // state, draw, force, hide_current) and the network inventory apply RVA 0x25DB20(inv, state byte)? Capped logs.
 // File `metro_coop/skip_net_inv` in the game folder makes the network apply a no-op (probe for host interference).
 typedef uint64_t(__fastcall* sel5_t)(uint8_t*, uint8_t*, uint64_t, uint64_t, uint64_t);
@@ -2933,7 +2933,7 @@ static uint64_t __fastcall cam_update_hook(uint8_t* mgr) {
     return r;
 }
 
-// Camera tracks (FINDINGS 5.15). Manager = *(0xFBD7A8 + 0x10): +0x18 track*[], +0x22 count (u16). Track: +8 definition
+// Camera tracks (FINDINGS 7.4). Manager = *(0xFBD7A8 + 0x10): +0x18 track*[], +0x22 count (u16). Track: +8 definition
 // (flags u16 at +8: 0x40 = HUD off, 0x10 = hands off: a scene, not a small effect such as a step), +0x10 name (chars at
 // +0x14).
 using track_create_t = uint8_t*(__fastcall*)(uint8_t*, void*, uint8_t, float, void*, uint32_t, float);

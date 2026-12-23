@@ -134,12 +134,12 @@ int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     if (argc > 1) return metro_coop::play(false), 0;
     SetEnvironmentVariableA("METRO_COOP_MOCK_NET", "30 5");
-    SetEnvironmentVariableA("METRO_COOP_MOCK_SLOT", "2");
+    SetEnvironmentVariableA("METRO_COOP_MOCK_SLOT", "6");
     STARTUPINFOA si = {sizeof(si)};
     PROCESS_INFORMATION pi = {};
     std::string cmd = std::string("\"") + argv[0] + "\" partner";
     assert(CreateProcessA(nullptr, cmd.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi));
-    SetEnvironmentVariableA("METRO_COOP_MOCK_SLOT", "1");
+    SetEnvironmentVariableA("METRO_COOP_MOCK_SLOT", "5");
     metro_coop::play(true);
     DWORD code = 1;
     WaitForSingleObject(pi.hProcess, 20000);

@@ -1,5 +1,6 @@
 // A stand-in for steam_api64.dll with the functions steam.cpp uses, so that two copies of the game on one PC are two Steam
-// players. Set METRO_COOP_STEAM_MOCK to this DLL's path and METRO_COOP_MOCK_SLOT to 1 or 2. Lobbies live in shared
+// players. Set METRO_COOP_STEAM_MOCK to this DLL's path and METRO_COOP_MOCK_SLOT to 1 or 2 (3 and 4 are a second pair for
+// tests that run at the same time, 5 and 6 are for steam_test; only the two of a pair are friends). Lobbies live in shared
 // memory, messages go over UDP inside this PC. METRO_COOP_MOCK_NET="<ms one way> <loss in percent>" makes the way as bad
 // as a real one. It keeps to what Steam's documentation promises and no more: the answer to a call comes only to who waits
 // for that call, a player who left has no data (null), a stranger's messages wait until they are accepted. An invite counts
@@ -18,7 +19,7 @@
 
 #define API extern "C" __declspec(dllexport)
 
-constexpr int kUsers = 4, kKeys = 8;
+constexpr int kUsers = 6, kKeys = 8;
 constexpr uint64_t kFirstUser = 1001, kFirstLobby = 5001;
 constexpr uint16_t kPort = 47900;
 
@@ -29,7 +30,7 @@ struct Shared { volatile LONG lock; User users[kUsers]; Lobby lobbies[kUsers]; }
 struct Lock {
     static Shared& mem() {
         static Shared* m = [] {
-            HANDLE map = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(Shared), "metro_coop_steam_mock");
+            HANDLE map = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(Shared), "metro_coop_steam_mock6");
             return (Shared*)MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(Shared));
         }();
         return *m;
@@ -156,15 +157,15 @@ API uint32_t SteamAPI_ISteamUtils_GetAppID(void*) { return 480; }
 API bool SteamAPI_ISteamUser_BLoggedOn(void*) { return true; }
 API uint64_t SteamAPI_ISteamUser_GetSteamID(void*) { return g_me; }
 
-API int SteamAPI_ISteamFriends_GetFriendCount(void*, int) { return kUsers - 1; }
-API uint64_t SteamAPI_ISteamFriends_GetFriendByIndex(void*, int i, int) { return kFirstUser + (i < g_slot ? i : i + 1); }
+API int SteamAPI_ISteamFriends_GetFriendCount(void*, int) { return 1; }
+API uint64_t SteamAPI_ISteamFriends_GetFriendByIndex(void*, int, int) { return kFirstUser + (g_slot ^ 1); }
 API int SteamAPI_ISteamFriends_GetFriendPersonaState(void*, uint64_t id) {
     Lock l;
     const uint64_t seen = l.mem().users[id - kFirstUser].seen;
     return seen && GetTickCount64() - seen < 60000;
 }
 API const char* SteamAPI_ISteamFriends_GetFriendPersonaName(void*, uint64_t id) {
-    static const char* names[kUsers] = {"Artyom", "Bourbon", "Khan", "Ulman"};
+    static const char* names[kUsers] = {"Artyom", "Bourbon", "Khan", "Ulman", "Artyom", "Bourbon"};
     return id - kFirstUser < kUsers ? names[id - kFirstUser] : "[unknown]";
 }
 API bool SteamAPI_ISteamFriends_GetFriendGamePlayed(void*, uint64_t id, uint8_t* info) {
