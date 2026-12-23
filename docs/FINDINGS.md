@@ -918,3 +918,50 @@ Goal: when the host runs `change_map`, the client follows in its own process ins
 `strs.py <exe> <regex>` strings, `xref.py <exe> <string>...` code references to strings, `callers.py <exe> <rva>...`
 direct callers, `memwrite.py <exe> <disp> <size> [lo hi]` functions writing `[reg+disp]` (optionally also touching a
 global range). A Ghidra project with GhidraMCP was used for decompilation.
+
+## 8. The in-game menu (2026-12-23)
+
+RVAs as above. Everything here is used by `src/ui.cpp` and `src/dllmain.cpp`.
+
+### 8.1 Drawing (verified)
+- The game presents through D3D11. Renderer object RVA 0xFD6D30 (pointer at RVA 0xFBD748): swap chain +0x330, device
+  +0x338, immediate context +0x340. Its present function is RVA 0x825910. `int` at RVA 0xFBD89C > 0: no frames are shown.
+  The CRITICAL_SECTION at RVA 0xFD7D70 guards the immediate context.
+- The back buffer is 1024x768 during the intro video and changes to the window size after it. A render target view that is
+  released every frame does not get in the way of that resize.
+- Without a loaded level (pointer at RVA 0xFBD820 is null) the game shows its developer console, except while a level
+  loads (`int` at RVA 0xFBDFC0 is 1 then, 2 = loaded and waiting, 8 = running). That is what a player would see while a
+  `connect` waits for its answer.
+
+### 8.2 Input (verified unless marked)
+- Input object, pointer at RVA 0xFBD7B0: one byte per key at +0x4AC (0x120 keys: DirectInput codes, mouse buttons from
+  0xF0, gamepad from 0x101), receiver stack at +0x5D0, +0x5E6 = 1 when the last input came from a gamepad.
+- The receiver on top of the stack gets all keys, mouse moves and sticks. Vtable +0x40 pushes one (receiver, priority),
+  +0x48 removes it. A receiver has eight virtual functions and no destructor. With our own on top the game reacts to
+  nothing, on any device: checked with keys and stick in `l19_defence`.
+- RVA 0x948CB0 polls the devices once per frame, 0x94B1E0 (input, key, 0 or 0x80, extra) is one key change, 0x94AAD0 gives
+  a pressed key to the top receiver (Alt+F4 becomes the command `quit` there).
+- Derived: the keyboard hook RVA 0x6629A0 swallows keys in fullscreen, so `GetAsyncKeyState` may miss F8 there.
+
+### 8.3 Title screen (verified)
+- The first key at the title screen loads the player's profile (`^config_load user.cfg`: key bindings, settings, saves).
+  Before that `gameload` is echoed and dropped, and a level runs without the player's key bindings.
+- Only "use" (E, or pad A) skips the intro video.
+
+### 8.4 Leaving, loading and joining again in one process (verified)
+- `disconnect;server;map 2033\000` brings the main menu back from a session, from a level and from a failed `connect`; then
+  `@finish_load;@unpause_all` passes "press start". A bare `disconnect` leaves the console, and `change_map 2033\000` after a
+  failed `connect` crashes (RVA 0x6B8032).
+- After that way through the main menu a second `gameload` and a second `connect` work, also after hosting with a client.
+  The crashes in 5.9 belong to a `gameload` without it. Tested in `l04_riga`: seven host deaths in a row, each time both
+  players were back with a body, in the same two processes.
+- `connect` without an answer gives up after 6.4 s and says nothing.
+- ENet drops a peer that has not answered for 5 s (`cmp edx,5000` at RVA 0x93E96E). A client does not service the network
+  while it loads: a first join with an 8.3 s load was dropped by the host after 6.3 s.
+
+### 8.5 The game's own menus in a session (verified)
+- The pause menu command is `mainmenu`, in a session `mainmenu default_mp` (string RVA 0xB236F0, used by RVA 0x1FD850 and
+  0x3D3470): a placeholder menu with "Suicide" and "Invite" whose "Quit to main menu" does nothing. The normal menu works in
+  a session too; unlike the old one it pauses this side.
+- What players pick there ends in console commands with the signature (command object, arguments): `change_map` RVA 0x54130,
+  `gameload` RVA 0x53DA0, `quit` RVA 0x51C10. `quit` also covers Alt+F4 and closing the window.

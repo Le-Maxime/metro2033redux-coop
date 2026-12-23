@@ -12,9 +12,9 @@ coop-anything directory. Game files are not included and never will be.
 What works:
 
 - Two game instances run on one PC. The second instance is allowed by `injector --launch` (the launcher does the same).
-- `MetroCoopLauncher.exe` (in `<game dir>\metro_coop\`) has **Host** and **Join <IP>** buttons. Host: load a save or
-  start a new game, and the game hosts by itself once the level is loaded. Join: the game joins from the main menu by
-  itself. Verified on one PC with `scripts\smoke_test.ps1 -Launcher` (PASS, 8 checks).
+- Co-op menu inside the game (**F7**, or BACK + START on a gamepad), in the look of the game's own menus: host the last
+  checkpoint, any level or the level you are in, join from a list of games on the local network or by address, session
+  page, leave. `MetroCoopLauncher.exe` (in `<game dir>\metro_coop\`) only starts the game with the mod.
 - All mod files (DLL, launcher, `metro_coop.ini`, logs) live in `<game dir>\metro_coop\`, nothing in AppData.
 - The host turns a running single-player level into a network game. The client connects, loads the host's level
   from the host's quick save, and both stay in gameplay.
@@ -29,11 +29,11 @@ What works:
 - Handcar ride on `l03_chase` (early story): the client's body rides along with the host's handcar
   (FINDINGS 5.8). `scripts\smoke_test.ps1 -Save coop_ch3` passes. The nosalis attack on the handcar kills the host
   with the single-player death screen; the client rides on (host death handling is not done).
-- Host death: both games restart and load the host's last checkpoint (`coop_auto_save`, or `coop_session` = the save
-  made when hosting started if no checkpoint came since), then the host hosts and the client joins again by
-  themselves (about 65 s; FINDINGS 5.9, 5.10).
+- Host death, or the host loads the last checkpoint: the host's game loads the newest save (`coop_auto_save`, or
+  `coop_session` = the save made when hosting started if no checkpoint came since) and hosts again, the client joins again
+  by itself. Both in the same process, about 20 s (FINDINGS 5.10, 8.4).
 - Story level changes: the host goes on to the next level and hosts again there; the client disconnects and joins
-  the new level by itself in the same game process, without a restart (FINDINGS 5.13; a restart is the fallback). The host keeps the inventory carried over from the last level, and the
+  the new level by itself in the same game process (FINDINGS 5.13). The host keeps the inventory carried over from the last level, and the
   joiner's new body is a copy of it (FINDINGS 5.11). Tested with the console commands a level's end runs
   (`save_player <level>`, then `change_map <level>`), not yet by playing a level to its end.
 - Checkpoint saves written while hosting load again (FINDINGS 5.10). They go to `coop_auto_save`, so the host's
@@ -124,13 +124,12 @@ Output: `build\Release\metro_coop.dll`, `build\Release\MetroCoopLauncher.exe` an
 1. Make a folder `metro_coop` inside the game folder (the one with `metro.exe`). Copy `metro_coop.dll` and
    `MetroCoopLauncher.exe` into it. The game folder must be writable: the mod keeps `metro_coop.ini` and its logs
    there.
-2. Host: run `MetroCoopLauncher.exe`, click **Host a game**, then load a save or start a new game. About 2 s after the
-   level has loaded, the window title changes to `Metro Redux [host]`. Allow `metro.exe` in Windows Firewall
-   (UDP port 1000) when Windows asks.
-3. Friend: run `MetroCoopLauncher.exe`, type the host's IP address, click **Join**. Press a key at the title screen.
-   The game joins once the menu is up (or 25 s after start), loads the host's level and gets its own body about
-   15 s later. If joining fails, press **F11** in the menu to retry.
-4. Two copies on one PC (testing): tick **Second copy on this PC** for the joining copy, and join `127.0.0.1`.
+2. Both players start the game with `MetroCoopLauncher.exe` and open the co-op menu with **F7**.
+3. Host: **HOST A GAME**, then the last checkpoint, a level, or the game's own menu. Allow `metro.exe` in Windows Firewall
+   when Windows asks (UDP port 1000 for the game, UDP port 2033 for the game list).
+4. Friend: **JOIN A GAME**, pick the game from the list or type the host's address.
+
+[docs/PLAYING.md](docs/PLAYING.md) is the player guide that goes into the package.
 
 The launcher needs the unpacked `metro.exe` described under "Game identity". LAN and Internet play are **not tested
 yet**; only two copies on one PC are. Older builds kept their files in `%LOCALAPPDATA%\MetroCoop\`; that folder is
@@ -169,19 +168,10 @@ allowing it. LAN play will need it allowed.
 
 ## Try it by hand (two copies on one PC)
 
-1. Start both copies with `injector --launch` and inject the DLL (as `scripts\run_test.ps1` does), or use the
-   launcher. Set `engine_bind_port = 1001` in the second copy's `metro_coop.ini`.
-2. Copy 1: load a save (or start a new game) and wait until you are in gameplay. Press **F9**: it becomes the host.
-3. Copy 2: at the main menu press **F11**: it joins `join_address` (default `127.0.0.1`), loads the host's level and
-   gets its own body about 15 s later.
+Start the first copy with `MetroCoopLauncher.exe`. Set `engine_bind_port = 1001` in the second copy's `metro_coop.ini` and
+start it the same way. Host in one, join from the list in the other. The list also finds a host on the same PC.
 
-Verified 10:30 with key presses sent by a script (F9 on the host, F11 on the client). The hotkeys only react while
-that copy's window is in front. F10 is not usable: the game itself reacts to it, and a join started with F10 hung the
-client.
-
-Two PCs on a LAN (**not tested yet**): both PCs need the game, the DLL and the injector. On the host PC allow
-`metro.exe` in Windows Firewall (UDP port 1000). On the client PC set `join_address = <host's LAN IP>` and leave
-`engine_bind_port = 0` (the 1001 trick is only for two copies on one PC). Then F9 on the host, F11 on the client.
+Two PCs (**not tested yet**): leave `engine_bind_port = 0` on both, the 1001 trick is only for two copies on one PC.
 
 ## Config: `metro_coop.ini`
 
@@ -193,8 +183,10 @@ In `<game dir>\metro_coop\`, next to the DLL. Created with defaults on first run
 | `exec_delay_s` | 5 | seconds after injection before `exec_on_start` starts |
 | `keep_active` | true | keep running while the window is unfocused |
 | `engine_bind_port` | 0 | engine UDP port (0 = 1000); use 1001 for a second instance on the same PC |
-| `join_address` | 127.0.0.1 | host address for F11 and the launcher's Join |
-| `mode` | empty | written by the launcher: `host` = host at the first level start after the menu; `join` = join `join_address` once the menu is up or 25 s after start; empty = only `exec_on_start` and F9/F11 |
+| `join_address` | empty | the host joined last, shown in the join page |
+| `player_name` | empty | your name in the game list of others; empty = your Steam name, else "Host" |
+| `menu_key` | F7 | key for the co-op menu, F1 to F12 except F10 (the game uses it) |
+| `mode` | empty | written by the launcher: `host` = host at the first level start after the menu; `join` = join `join_address` after the title screen; empty = the player uses the menu |
 | `auto_spawn_s` | 15 | host: spawn a body for a joining player this many seconds after it connects (0 = off) |
 
 `@`-commands:
@@ -203,10 +195,16 @@ In `<game dir>\metro_coop\`, next to the DLL. Created with defaults on first run
 |---|---|
 | `@host` | on a loaded single-player level: become the network host (= `@net_host;@wait 1;@players 1;@link_actor`) |
 | `@join <ip>` | connect to a host and enter its level (= `connect <ip>;@wait_log mapstate_loaded_and_waiting 60;@mp 1;@wait 1;@finish_load;@wait 1;@unpause_all`) |
+| `@leave` | drop everything queued, say goodbye to the clients, back to the main menu |
+| `@reload` | host: load the newest save and host again |
+| `@host_next` | run `@host` as soon as a story level runs |
+| `@pass_title` | past the intro video and the title screen, if we are not already |
+| `@connect <ip>[:port]` / `@bye` | parts of `@join` and `@leave` |
 | `@wait <s>` | pause the list |
 | `@wait_log <text> [timeout_s]` | pause until an engine log line contains `<text>` (default 120 s) |
 | `@skip_video [timeout_s]` | press pad A every second until a video is skipped |
 | `@pad <buttons hex> <lx> <ly> <ms> [rx ry lt rt]` | fake XInput pad 0 (A=1000 B=2000 X=4000 Y=8000 START=0010); right stick turns the camera; triggers 0..255 (RT = fire) |
+| `@key <code hex> <ms>` / `@mouse <x> <y>` | tests: press a key (DirectInput code), point at a pixel in the co-op menu |
 | `@mp <0/1>` | set the engine's multiplayer flag |
 | `@finish_load` | finish a level load (same as the "press any key" after loading) |
 | `@unpause_all` | pop every engine pause (a pause left from startup freezes the game clock) |
@@ -228,6 +226,8 @@ In `<game dir>\metro_coop\`, next to the DLL. Created with defaults on first run
 | `@signal <name>` | raise a level signal |
 | `@watch <rva hex>` / `@watch_slot <n>` / `@watch_net_time` | hardware write-watchpoints (diagnostics) |
 
+Commands also run live: write them into a file and rename it to `cmd.txt` next to the DLL.
+
 Useful engine console commands: `disconnect`, `server`, `map 2033\l01_hunter`, `connect <ip>`, `gameload <save>`.
 
 ## Layout
@@ -235,12 +235,17 @@ Useful engine console commands: `disconnect`, `server`, `map 2033\l01_hunter`, `
 | path | what |
 |---|---|
 | `src/engine.cpp` | all engine hooks and `@`-commands, with the RVAs and offsets they rely on |
-| `src/dllmain.cpp` | config, logs, the `exec_on_start` runner, the heartbeat |
-| `injector/` | `injector --launch <metro.exe>` (single-instance patch), `injector <exe> <dll>` (inject), and `launcher.cpp` = `MetroCoopLauncher.exe` (Host / Join window; `--host`, `--join <ip> [--second]` for scripts) |
+| `src/dllmain.cpp` | config, logs, the command runner, what brings a session back after a death or a lost host |
+| `src/ui.cpp` | the co-op menu: drawing, input, pages, and the game's own menus during a session |
+| `src/lan.cpp` | the search for games on the local network (UDP 2033) |
+| `src/status.h` | what engine code and menu share: session state, short messages, commands |
+| `tests/lan_test.cpp` | self-check of the network packet parser |
+| `injector/` | `injector --launch <metro.exe>` (single-instance patch), `injector <exe> <dll>` (inject), and `launcher.cpp` = `MetroCoopLauncher.exe` (starts the game with the mod; `--host`, `--join <ip> [--second]` for scripts) |
 | `scripts/` | test runner, ini helper, screenshots |
 | `tools/re/` | static analysis helpers for the exe (Python + capstone): disassembly, strings, xrefs, callers, memory writers |
 | `docs/FINDINGS.md` | everything learned about the engine, with RVAs, verified results and next steps |
 | `third_party/minhook` | MinHook (BSD-2-Clause) |
+| `third_party/imgui` | Dear ImGui (MIT), draws the menu |
 
 ## Working on this project
 
@@ -252,10 +257,11 @@ Useful engine console commands: `disconnect`, `server`, `map 2033\l01_hunter`, `
 ## Credits
 
 - [MinHook](https://github.com/TsudaKageyu/minhook) by Tsuda Kageyu (BSD-2-Clause), vendored copy from MetroDeveloper.
+- [Dear ImGui](https://github.com/ocornut/imgui) by Omar Cornut and contributors (MIT).
 - [MetroDeveloper](https://github.com/tsnest/MetroDeveloper) by its authors: its notes and its pre-Next-Gen
   `multiplayer_fix` pointed at the engine's leftover multiplayer.
 
 ## License
 
 MIT, see [LICENSE](LICENSE). Third-party code keeps its own license (MinHook: BSD-2-Clause,
-`third_party/minhook/LICENSE.txt`). Game files are not covered and are not part of this repo.
+`third_party/minhook/LICENSE.txt`; Dear ImGui: MIT, `third_party/imgui/LICENSE.txt`). Game files are not covered and are not part of this repo.

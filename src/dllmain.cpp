@@ -248,6 +248,7 @@ static DWORD WINAPI main_thread(LPVOID) {
     bool in_session = false;    // client: in a session that nobody ended, so join again when the host is gone
     uint64_t join_until = 0;    // client: keep asking the host until then
     uint64_t asked = 0;         // client: when it asked last
+    bool answered = false;      // client: the host answered that and its level loads
     uint64_t follow_since = 0;  // client: waits for the host's next level
     bool leaving = false;       // "@leave" or "@reload" runs, the session it ends is still there
     // What the player, the menu or a test asks for. What ends the session also drops all that is queued or would bring it back.
@@ -321,7 +322,7 @@ static DWORD WINAPI main_thread(LPVOID) {
         } else if (engine_client_in_session()) in_session = !leaving, join_until = 0;
         else if (in_session) {  // the host is gone without a goodbye: it loads its last checkpoint, or it crashed
             coop_notice("The host's game is gone. You join again as soon as it is back.");
-            in_session = false;
+            in_session = answered = false;
             join_until = now + 180000;
             asked = now;
         }
@@ -330,7 +331,6 @@ static DWORD WINAPI main_thread(LPVOID) {
             run("@leave");
         } else if (join_until) {
             // an unanswered "connect" gives up after 6.4 s; after an answer the level loads and then our body has to arrive
-            static bool answered = false;
             if (coop_status().phase == CoopPhase::Loading && asked) answered = true, asked = now;
             if (!engine_level_starts() && asked) asked = now;  // "@pass_title" still runs
             if (now - asked > (answered ? 30000 : 8000)) {

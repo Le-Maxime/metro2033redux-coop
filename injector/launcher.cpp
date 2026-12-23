@@ -1,6 +1,6 @@
 // MetroCoopLauncher.exe: starts metro.exe (single-instance check patched, so two copies can run on one PC) with the
 // co-op DLL. Lives in <game dir>\metro_coop\ next to metro_coop.dll. Hosting and joining happen in the game (src/ui.cpp).
-// Command line (restarts by the DLL, tests): --host | --join <address>  [--second]: host at the first level start, or
+// Command line (tests): --host | --join <address>  [--second]: host at the first level start, or
 // join from the menu, without the player doing anything; --second = second copy on one PC, uses UDP port 1001 unless the
 // ini names one. Exit code 0 = started.
 #include <windows.h>

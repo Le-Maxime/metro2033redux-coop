@@ -32,7 +32,7 @@
 
 namespace metro_coop {
 
-// RVAs in metro.exe (FINDINGS 6)
+// RVAs in metro.exe (FINDINGS 8)
 constexpr uintptr_t kPresent = 0x825910;      // uint64 (renderer): shows the finished frame
 constexpr uintptr_t kNoPresent = 0xFBD89C;    // int, > 0 while the renderer shows no frames
 constexpr uintptr_t kContextLock = 0xFD7D70;  // CRITICAL_SECTION around the immediate context
@@ -768,7 +768,7 @@ static void track(const CoopStatus& st) {
             if (!g_answered && g_page == P_CONNECT) g_open = false;
             g_answered = true;
         }
-        // without an answer the engine gives up after about 6.4 s and says nothing (FINDINGS 6)
+        // without an answer the engine gives up after about 6.4 s and says nothing
         if (g_joining && now - g_started > (g_answered ? 30000 : 10000)) {
             leave();
             go(P_FAILED);

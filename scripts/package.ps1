@@ -13,6 +13,7 @@ New-Item -ItemType Directory -Force $stage | Out-Null
 Copy-Item "$root\build\Release\metro_coop.dll", "$root\build\Release\MetroCoopLauncher.exe", "$root\LICENSE" $stage
 Copy-Item "$root\docs\PLAYING.md" "$stage\README.txt"
 Copy-Item "$root\third_party\minhook\LICENSE.txt" "$stage\LICENSE-MinHook.txt"
+Copy-Item "$root\third_party\imgui\LICENSE.txt" "$stage\LICENSE-DearImGui.txt"
 $zip = "$root\build\metro2033redux-coop-$rev.zip"
 Compress-Archive -Path $stage -DestinationPath $zip -Force
 "$zip"
