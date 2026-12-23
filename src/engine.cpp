@@ -3071,7 +3071,8 @@ CoopStatus coop_status() {
         st.level = g_level_name;
     }
     st.host = engine_hosting();
-    st.players = g_partner_here ? 2 : 1;  // not the engine's player list: it keeps the slots of players who left
+    // Not the engine's player list: it keeps the slots of players who left. A client has the host as long as it has a slot.
+    st.players = g_partner_here || (local_slot() >= 1 && !g_host_gone) ? 2 : 1;
     st.ping_ms = g_ping_ms;
     if (g_level_follow || (!g_level_running && !st.level.empty())) st.phase = CoopPhase::Loading;
     else if (g_held) st.phase = CoopPhase::Waiting, st.partner_paused = g_partner == PAUSED;
