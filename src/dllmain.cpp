@@ -388,7 +388,8 @@ static DWORD WINAPI main_thread(LPVOID) {
             const CoopPhase phase = coop_status().phase;
             if ((phase == CoopPhase::Loading || phase == CoopPhase::Waiting) && asked) answered = true, asked = now;
             if (!engine_level_starts() && asked) asked = now;  // "@pass_title" still runs
-            if (now - asked > (answered ? 30000 : 8000)) {
+            // in a lobby we know when the host is back; connects sent before would wait in Steam's queue and disturb the next one
+            if (now - asked > (answered ? 30000 : 8000) && (cfg.join_address != kSteamHost || steam_host_runs())) {
                 LOG_INFO("asking the host: " + cfg.join_address);
                 asked = now;
                 answered = false;
