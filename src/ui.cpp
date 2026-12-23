@@ -547,7 +547,7 @@ static void page_main(const CoopStatus& st) {
         fact("STATUS", phase_text(st));
         fact("LEVEL", level_name(st.level));
         fact("PLAYERS", std::to_string(st.players) + " OF 2");
-        if (st.ping_ms >= 0) fact("PING", std::to_string(st.ping_ms) + " MS");
+        if (st.players > 1 && st.ping_ms >= 0) fact("PING", std::to_string(st.ping_ms) + " MS");
         static std::string own;
         static uint64_t next = 0;
         if (GetTickCount64() >= next) { own = lan_own_address(); next = GetTickCount64() + 5000; }
@@ -816,7 +816,9 @@ static void draw(const CoopStatus& st, float width, float height) {
     g_wide = width / g_scale;
     g_dl = ImGui::GetBackgroundDrawList();
     g_alpha = 1;
-    if (g_open || no_level()) g_dl->AddRectFilled(ImVec2(0, 0), ImVec2(width, height), IM_COL32(0, 0, 0, no_level() ? 255 : 150));
+    // held: all black, or the game's own "GAME PAUSED" would show between the cards
+    const bool black = no_level() || (g_open && st.phase == CoopPhase::Waiting);
+    if (g_open || black) g_dl->AddRectFilled(ImVec2(0, 0), ImVec2(width, height), IM_COL32(0, 0, 0, black ? 255 : 150));
     if (!g_open) {
         was_open = false;
         go(P_MAIN);
