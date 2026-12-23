@@ -92,6 +92,7 @@ on `enet_host_service` (RVA 0x9410E0) takes them out before the engine sees them
 | 7 | script actions for a client that joins late, with their age (7.2) |
 | 8 | goodbye: the player leaves on purpose |
 | 9 | a key that a script waited for (7.7) |
+| 10 | the guns a player carries, with their slots (9.3) |
 
 ### 1.5 Steam (verified with a stand-in for Steam, not with real accounts)
 - The game loads `steam_api64.dll` itself and takes its functions by name. Its object at RVA 0xFBD768 holds them: +8 type
@@ -185,11 +186,16 @@ is already gone (crash RVA 0x74C6CB); a hook checks the table first.
 - The partner's body is not drawn when it is closer than 0.9 m or while a script holds the camera.
 
 ### 3.2 What the copy lacks (verified)
-- Its ammo has no parent, so the inventory finds none (`!No ammo item`). `@fix_ammo` attaches it 3 s after the spawn.
-- Both firearms come out drawn: the weapon the host does not hold hangs in the view until the first weapon switch.
-  `holster_stray` puts it away (an item that is not the current one but has entity+0x5B8 set gets vtbl+0xE8 and +0x240).
 - The two games use different inventory classes. The controlled body has the single-player one (vtable RVA 0xB2D218), the
-  copy of the other player's body the network one, which draws and holsters by a state byte.
+  copy of the other player's body the network one (0xB2CF10), which draws and holsters by a state byte and has no list of
+  items: it walks the body's children. A joiner's own new body starts with the network class too, takes in its equipment
+  that way and only then changes to the other one. Code that reads a list at inv+0xF0 must know which class it has: a
+  leftover log line of the mod did not and crashed the client after a respawn.
+- The network class draws every gun it takes in, so a new body holds all of them at once: the "two weapons" picture.
+  `holster_stray` puts them away 0.3 s after the body has come (an item that is not the current one but has entity+0x5B8 set
+  gets vtbl+0xE8 and +0x240).
+- Its guns have the slot of their type, not the one they had on the host: two rifles share slot 2, and a key finds only the
+  first. The mod deals the slots anew (9.3).
 
 ### 3.3 Death and respawn (verified)
 - A dead client stays dead in the engine. The host gives the slot a new body 5 s later (`@respawn`); the client's game
@@ -347,20 +353,59 @@ walking), then the displacement (0x276F00) and the capsule's move (0x79FAB0). Sp
 - The game pauses without the focus. `keep_active` answers `GetForegroundWindow` for calls from `metro.exe` only; other
   modules in the process (DirectInput, the graphics driver) must get the true answer.
 
-## 9. Weapons and inventory
+## 9. Weapons, inventory and damage
 
-- Verified: inventory `*(entity+0xB70)`. The items hang on `*(*(inv+0x28)+8)` as children; the item interface of an entity
-  is vtbl+0x6F0, its slot is the byte at item+0xAA.
-- Verified: the single-player class (vtable RVA 0xB2D218) keeps a stack of up to three weapon states, 0x1E0 bytes each, at
-  inv+0x100 (count +0x6A0). A state's first u16 is the weapon index; RVA 0x4EBE00 maps it to a slot: 0 to slot 1, 1 to 2,
-  2 to 16, 3 to 6, anything else to 22 = empty hands. RVA 0x4EB890 is the game's own select path.
-- Verified: item vtbl+0xD0 draws, +0xE8 holsters, +0x240 hides. An item that is holstered but not hidden stays in the
-  view, lit like a world object: the "two weapons" picture.
-- Verified: ammo lookup is inventory vtbl+0xD0 (RVA 0x4E3CE0) over the array at inv+0xF0. The copied body misses 6 of the
-  11 ammo types of the weapon HUD in `l19_defence`; only the display suffers.
-- Unknown: what adds an item to that array, and what draws both weapons of a copied body.
+### 9.1 Items and slots (verified)
+- The inventory is `*(entity+0xB70)`. The items hang on `*(*(inv+0x28)+8)`, the body, as children; the item interface of an
+  entity is vtbl+0x6F0 (entity+0x430), its slot is the byte at item+0xAA.
+- Slots 1, 2 and 16 hold guns, 22 holds all ammo. The type gives a revolver slot 1 and every other gun slot 2; RVA 0x25CAB0
+  picks the slot of a new item. An item with item+0xB0 other than 0 keeps the slot it has. A save keeps the slots.
+- The single-player class (vtable RVA 0xB2D218) lists its items at inv+0xF0 (count +0xFA), filled by RVA 0x4EBFD0, and keeps
+  a stack of up to three weapon states, 0x1E0 bytes each, at inv+0x100 (count +0x6A0). A state's first u16 is the weapon index;
+  RVA 0x4EBE00 maps it to a slot: 0 to slot 1, 1 to 2, 2 to 16, 3 to 6, anything else to 22 = empty hands. RVA 0x4EB890 is
+  the game's own select path, 0x4E95F0 takes an item.
+- Item vtbl+0xD0 draws, +0xE8 holsters, +0x240 hides. An item that is holstered but not hidden stays in the view, lit like a
+  world object. The item in hand is inventory vtbl+0x68, the ammo of a type vtbl+0xD0.
+- In the game: tapping E on a loose gun takes its ammo, holding E for 1.5 s takes the gun, into a free slot or in place of
+  the one in hand.
+- The rounds in the magazine are the u32 at entity+0x448. The other game's copy of the gun counts on its own and drifts; the
+  damage does not depend on it (a copy with an empty magazine still hurt).
 - Judge held weapons from full-size, brightened frames. In small thumbnails of dark scenes a held revolver looks like empty
   hands.
+
+### 9.2 Deathmatch rules (verified unless marked)
+With the MP flag on the engine plays deathmatch; 187 functions read the flag. The mod lets single checks read a byte that is
+always 0 (`story_rules` has the list), so that these follow the story again:
+- A player's own inventory gave each type of gun a fixed slot, threw out what was in it, and could not draw a third gun.
+- The network class (take = RVA 0x25C410) throws out an item when another one comes with the same slot (0x25C571). The
+  partner's body kept one gun and one of 12 kinds of ammo.
+- What a player drops was deleted after 10 s (RVA 0x748B60).
+- What a hit does to a player (RVA 0x1E3110, bullets that miss 0x1E3860). The difficulty (byte at RVA 0xFD51EB) picks a
+  record of 0x34 bytes from `*(*(type+0xC68))`; its numbers are u16 / 128:
+
+  | offset | meaning | difficulty 0 | difficulty 1 |
+  |---|---|---|---|
+  | +0x10 | damage by people | 0.40 | 0.50 |
+  | +0x14 | damage by creatures | 0.30 | 0.50 |
+  | +0x16 | chance that a bullet misses; 0 from difficulty 2 on (derived, misses were not counted in a game) | 0.59 | 0.20 |
+  | +0x2A | how fast the full damage is back after a hit, x 1000 per ms; at least 0.8 of it, for some body parts 0.1 | 100 | 150 |
+
+  The first two count in both modes, the others did not count in co-op. The last one is about the pellets of one shot. It
+  still has no effect: the host only queues a hit and applies it with the next network frame, so the time of the last hit
+  (`*(player+0xA38)`+0x1174) comes too late for the next pellet. Set at once, the pellets after the first did 0.8 of their
+  damage, which was not worth a hook.
+- Derived: the gas mask cracked with every hit, in the story by chance (RVA 0x1E3C10).
+
+Left as they are, all derived: the filter's time stops above 0 (3.3); the slots in the weapon HUD (0x528DA0, 0x528EA0), the
+closing of gaps between slots (0x4F7ED0) and the visible rounds on some guns (0x2AAEF0, 0x2D04B0) are not updated; creatures
+get other states (0xD3, 0xD4) where the story has 1, 7 or 0x10 (0x587450, 0x5876F0, 0x587BF0, 0x587DC0). What the states do is
+unknown.
+
+### 9.3 The guns in both games (verified)
+The engine tells the other game which items a player takes, and the slot number in hand. It does not tell which slot a gun
+has, or that one was dropped for another. Each game sends the list of its own player's guns with their slots when it
+changes (message 10). The other game sets the slots on its copy of the body, and a gun that is no longer on the list is let go
+(queued detach, RVA 0x6D3790).
 
 ## 10. The in-game menu
 

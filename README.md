@@ -20,6 +20,7 @@ What works:
   what happens to the player are sent to the partner. Who joins late gets the scene that is running.
 - **Both can act**: doors, levers, cases and lockers work for both players, and so does picking things up. Enemies see and
   attack both. Damage counts on both sides, also between the players.
+- **Guns**: each player has three slots and swaps, drops and picks up guns of their own, by the story's rules.
 - **Level changes**: the partner follows into the next level without doing anything. The host's belongings are kept, and
   the partner gets a copy.
 - **Death**: the partner is back after 5 seconds. When the host dies, both go back to the last checkpoint, which takes about
@@ -33,7 +34,6 @@ Known limits:
 - Wheels, seats and other places where the game takes over the player's hands and camera work for the host only.
 - Vehicles are not shared: each game moves its own.
 - Gas mask filters do not run out in co-op.
-- Part of the ammo display is missing for the partner in some levels. The weapons work.
 - All 27 story levels start for both players, but none has been played from start to end yet. Expect scripts in the middle of a
   level that treat the partner badly.
 

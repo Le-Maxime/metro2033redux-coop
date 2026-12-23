@@ -40,6 +40,7 @@ static void install_netframe_counter();
 static bool g_minimal = false;  // `metro_coop/minimal`: automation hooks only (see engine_init)
 static int holster_stray(uint8_t* e, int mode);
 static int local_slot();
+static void guns_received(std::vector<std::vector<uint8_t>>& out);
 static uint8_t* controlled();
 static void engine_watch_net_time();
 void engine_watch_write(uintptr_t addr);
@@ -75,11 +76,12 @@ static save_t g_save_orig = nullptr;
 static bool g_saving = false;                        // game thread: a game save is being serialized right now
 static std::atomic<bool> g_checkpoint_saved{false};  // a loadable auto_save was written while networked
 // Every body a joiner had in this level, dead ones too (root + children, from @spawn_player): id -> entity, null until
-// @fix_ammo runs 3 s later. The engine reuses ids, so the entity has to match too. The save loop (RVA 0x3CD210) leaves them out: a
+// game_tick looks it up. The engine reuses ids, so the entity has to match too. The save loop (RVA 0x3CD210) leaves them out: a
 // hosted save that held the body crashed on load (AV at RVA 0x108BE89). Patch: at RVA 0x3CD59C (per-entity
 // "save or skip" decision, entity in rsi) a stub asks save_skip_body and jumps to the loop's next entity
 // (RVA 0x3CD9AD) for body entities, else runs the two replaced instructions and continues.
 static std::unordered_map<uint16_t, uint8_t*> g_bodies;  // game thread
+static uint64_t g_bodies_at = 0;                         // game thread: when to look up the new ones, 0 = nothing to do
 static bool __fastcall save_skip_body(uint8_t* ent) {
     // only game saves: the same loop writes the qsave a joining client loads, which must hold the body
     auto b = g_saving ? g_bodies.find(*(uint16_t*)(ent + 0x108)) : g_bodies.end();
@@ -129,6 +131,7 @@ static void tracks_dump(bool raw);
 static void key_run_remote(const std::string& args);  // "@key_press <owner id hex> <count> <index> <class rva hex> <action hex> <1|2>"
 static void act_run_local(const std::string& args);  // "@act <slot code> <owner id hex> <count> <index> <class rva hex> <age ms> [1 = don't wait for the animation]"
 static void act_pending_run();
+static void game_tick();
 static void msg_forget_peers();
 using change_map_t = void(__fastcall*)(const char*);
 static change_map_t g_change_map_orig = nullptr;
@@ -277,6 +280,36 @@ static uintptr_t __fastcall save_hook(void* mgr, const char* name) {
         g_checkpoint_saved = true;
     return r;
 }
+// With the MP flag on (byte at RVA 0xFBDF2A) the players live by deathmatch rules (FINDINGS 9). The checks for that
+// (byte ptr [rip+disp]) read a byte that is always 0 instead, the lowest one of the constant 1.0f:
+// - A player's own inventory gives every type of gun a fixed slot, swaps whatever is in that slot and can't draw a third gun.
+// - Every bullet that reaches a player hurts, and cracks the gas mask. In the story chance decides about both, and on the
+//   lowest difficulty more than half of the bullets miss.
+// One more rule has no check of its own: the other player's body throws out an item when another one takes its slot. All ammo
+// shares one slot and most guns another, so the partner's body kept one gun and one kind of ammo. What a player drops comes
+// with MSG_GUNS, see guns_sync.
+static void story_rules(uint8_t* exe) {
+    static const struct { uint32_t disp; int tail; } check[] = {  // disp: RVA of the displacement, tail: from there to the next instruction
+        {0x1E312D, 4}, {0x1E317C, 4}, {0x1E31BD, 4}, {0x1E3274, 5},                                // what a hit does to a player
+        {0x1E3CF2, 4}, {0x1E3DCD, 4},                                                              // ... and to the gas mask
+        {0x25CBBF, 4}, {0x25CD58, 5},                                                              // the slot for a new item
+        {0x4E637E, 5}, {0x4E67F2, 5}, {0x4E69D1, 5}, {0x4E6EDD, 5}, {0x4E73F1, 5}, {0x4E8625, 4},  // the weapon keys
+        {0x4E96E0, 5}, {0x4E9901, 4},                                                              // taking a gun
+        {0x748B69, 4}};                                                                            // what a player drops is deleted after 10 s
+    const uint32_t mp_flag = 0xFBDF2A, zero = 0xE69124, rule = 0x25C571;
+    bool ok = *(uint32_t*)(exe + zero) == 0x3F800000 && memcmp(exe + rule, "\x75\x1A\x49\x8B\x3F", 5) == 0;
+    for (auto& c : check) ok = ok && *(int32_t*)(exe + c.disp) == (int32_t)(mp_flag - c.disp - c.tail);
+    if (!ok) { LOG_ERROR("engine: story rules: bytes differ"); return; }
+    auto put = [&](uint32_t rva, const void* bytes, size_t n) {
+        DWORD old;
+        if (!VirtualProtect(exe + rva, n, PAGE_EXECUTE_READWRITE, &old)) return;
+        memcpy(exe + rva, bytes, n);
+        VirtualProtect(exe + rva, n, old, &old);
+    };
+    for (auto& c : check) { int32_t disp = zero - c.disp - c.tail; put(c.disp, &disp, 4); }
+    put(rule, "\xEB", 1);  // jne -> jmp
+}
+
 static void install_save_hook() {
     static bool done = false;
     uint8_t* exe = (uint8_t*)GetModuleHandleA(nullptr);
@@ -305,6 +338,7 @@ static void install_save_hook() {
         MH_CreateHook(exe + 0x4E1FE0, (LPVOID)&inv_save_hook, (LPVOID*)&g_inv_save_orig) != MH_OK ||
         MH_EnableHook(exe + 0x4E1FE0) != MH_OK)
         LOG_ERROR("engine: inventory save hook failed");
+    story_rules(exe);
     if (memcmp(exe + 0x7531B0, "\x40\x56\x57\x41\x57\xB8\x10\x11\x00\x00", 10) != 0 ||
         MH_CreateHook(exe + 0x7531B0, (LPVOID)&script_block_hook, (LPVOID*)&g_script_block_orig) != MH_OK ||
         MH_EnableHook(exe + 0x7531B0) != MH_OK)
@@ -918,6 +952,10 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
             LOG_INFO("engine: keep_active window hook installed");
         }
     }
+    if (g_players) {
+        if (!main_tid) main_tid = game_window_thread();
+        if (GetCurrentThreadId() == main_tid) game_tick();
+    }
     if (g_players && g_players->size >= 2) {
         if (!main_tid) main_tid = game_window_thread();
         if (GetCurrentThreadId() == main_tid) {
@@ -1136,6 +1174,7 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                         uint16_t n = list.size;
                         uint16_t root = n ? ((uint16_t*)list.data)[(n - 1) * 3 + 1] : 0xFFFF;
                         for (uint16_t i = 0; is_player && i < n; ++i) g_bodies[((uint16_t*)list.data)[i * 3 + 1]] = nullptr;
+                        g_bodies_at = GetTickCount64() + 3000;  // they exist once the host has run its own spawn event
                         snprintf(buf, sizeof(buf), "engine: spawn_player %u entities, root new id 0x%X", n, root);
                         LOG_INFO(buf);
                         std::string names = "engine: spawn_player sources:";  // diagnostics (FINDINGS 3.1)
@@ -1453,50 +1492,6 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                     } else LOG_WARN("engine: setflag: no entity " + std::to_string(id));
                     continue;
                 }
-                if (c.rfind("@fix_ammo", 0) == 0) {
-                    // "@fix_ammo <id hex|s<slot>>": the player clone copies the ammo items, but leaves them detached
-                    // (parent FFFF, flag 0x2000) while the weapons get the new body as parent (dump 16:55), so its
-                    // inventory finds no ammo ("No ammo item"). Attach detached cloned ammo_* items within 3 m to the
-                    // body with the engine's attach (RVA 0x6DD360: entity, &out handle, &parent handle, &flags).
-                    unsigned id = 0xFFFF;
-                    if (c.size() > 10 && c[10] == 's') {
-                        int slot = atoi(c.c_str() + 11);
-                        if (g_players && slot >= 0 && slot < g_players->size)
-                            id = *(uint16_t*)((uint8_t*)g_players->array + slot * 0x70 + 0x64);
-                    } else sscanf_s(c.c_str() + 9, "%x", &id);
-                    for (auto& b : g_bodies) if (!b.second) b.second = entity_by_id(b.first);
-                    uint8_t* body = entity_by_id(id);
-                    uint8_t* exe = (uint8_t*)GetModuleHandleA(nullptr);
-                    uint8_t* server = *(uint8_t**)(exe + 0xFBD850);  // shortcut: fixed RVAs
-                    int n = 0;
-                    if (body && server && exe[0x6DD360] == 0x40 && exe[0x6DD363] == 0x56) {
-                        using attach_t = void*(__fastcall*)(void*, void**, void**, uint8_t*);
-                        void* parent = *(void**)(body + 0xA0);
-                        for (int i = 0; i < *(uint16_t*)(server + 0x1A); ++i) {
-                            uint8_t* e = *(uint8_t**)(*(uint8_t**)(server + 0x10) + i * 16 + 8);
-                            if (e && !strncmp(entity_name(e + 0xA0), "ammo_", 5)) {  // diagnostics (session 14), capped
-                                static int dl = 0;
-                                void** h = *(void***)(e + 0x118);
-                                float x = *(float*)(e + 0xF0) - *(float*)(body + 0xF0), z = *(float*)(e + 0xF8) - *(float*)(body + 0xF8);
-                                char b[128];
-                                snprintf(b, sizeof(b), "fix_ammo see %X '%s' f=%X p=%X d=%.1f", *(uint16_t*)(e + 0x108),
-                                         entity_name(e + 0xA0), *(uint32_t*)(e + 0x10C),
-                                         h && *h ? *(uint16_t*)((uint8_t*)*h + 0x68) : 0xFFFF, sqrtf(x * x + z * z));
-                                if (x * x + z * z < 25 && dl++ < 60) LOG_INFO(b);
-                            }
-                            if (!e || !(*(uint32_t*)(e + 0x10C) & 0x10000) || strncmp(entity_name(e + 0xA0), "ammo_", 5)) continue;
-                            void** ph = *(void***)(e + 0x118);
-                            if (ph && *ph) continue;  // already attached
-                            float dx = *(float*)(e + 0xF0) - *(float*)(body + 0xF0), dz = *(float*)(e + 0xF8) - *(float*)(body + 0xF8);
-                            if (dx * dx + dz * dz > 9) continue;
-                            void* out = nullptr; uint8_t flags = 0;
-                            ((attach_t)(exe + 0x6DD360))(e, &out, &parent, &flags);
-                            ++n;
-                        }
-                    }
-                    LOG_INFO("engine: fix_ammo body " + std::to_string(id) + ": attached " + std::to_string(n));
-                    continue;
-                }
                 if (c.rfind("@slotdump", 0) == 0) {  // "@slotdump [slot]": hex of the 0x70-byte net_player
                     int slot = 1;
                     sscanf_s(c.c_str() + 9, "%d", &slot);
@@ -1668,31 +1663,85 @@ static void set_connect_port(uint16_t port) {
 using spp_t = uint64_t(__fastcall*)(uint32_t, void*);
 static spp_t g_spp_orig = nullptr;
 
+static bool gun_slot(uint8_t s) { return s == 1 || s == 2 || s == 16; }
+// The guns a body carries, as {entity, item interface}. Only they use the slots 1, 2 and 16 (item+0xAA).
+static std::vector<std::pair<uint8_t*, uint8_t*>> guns_of(uint8_t* body) {
+    std::vector<std::pair<uint8_t*, uint8_t*>> out;
+    for (int k = 0; body && k < *(uint16_t*)(body + 0x15A); ++k) {
+        uint8_t* t = **(uint8_t***)(*(uint8_t**)(body + 0x150) + k * 8);
+        uint8_t* e = t ? t - 0xA0 : nullptr;
+        uint8_t* item = e ? ((uint8_t*(__fastcall*)(void*))(*(void***)e)[0x6F0 / 8])(e) : nullptr;
+        if (item && gun_slot(item[0xAA])) out.push_back({e, item});
+    }
+    return out;
+}
+
+// The guns of a new body come with the slot of their type, so two rifles share one and a key finds only the first of them.
+// The gun in hand (inventory vtbl+0x68) keeps its slot, the others get a free one.
+static void deal_slots(uint8_t* body) {
+    auto guns = guns_of(body);
+    auto users = [&](uint8_t slot) { int n = 0; for (auto& g : guns) n += g.second[0xAA] == slot; return n; };
+    uint8_t* inv = *(uint8_t**)(body + 0xB70);
+    if (!inv) return;
+    uint8_t* hand = ((uint8_t*(__fastcall*)(void*, uint64_t, uint64_t, uint64_t))(*(void***)inv)[0x68 / 8])(inv, 0, 0, 0);
+    for (auto& [e, item] : guns)
+        for (uint8_t slot : {1, 2, 16})
+            if (item != hand && users(item[0xAA]) > 1 && !users(slot)) item[0xAA] = slot;
+}
+
+// Which gun is in which slot, and which one is dropped for a new one, is decided in the game of the player who carries them.
+// The engine tells the other game only what is taken, and then the number of the slot that is in hand. The rest is MSG_GUNS:
+// {u16 body; {u16 gun; u8 slot} each}, sent when it changes. A gun that was on the last list and is not on this one was dropped.
+static void guns_sync() {
+    static std::vector<uint8_t> sent, have;
+    uint8_t* me = controlled();
+    const bool together = engine_hosting() ? g_partner_here.load() : engine_client_in_session();
+    if (!me || !together || !g_level_running) have.clear();
+    if (!me || !together || !g_level_running || g_partner != RUNNING) { sent.clear(); return; }
+    std::vector<uint8_t> now(me + 0x108, me + 0x10A);
+    if (sent.empty() || memcmp(&sent[0], &now[0], 2)) deal_slots(me);  // first look at this body
+    for (auto [e, item] : guns_of(me)) now.insert(now.end(), {e[0x108], e[0x109], item[0xAA]});
+    if (now != sent && engine_msg_send(10 /* MSG_GUNS */, now.data(), now.size())) sent = now;
+
+    std::vector<std::vector<uint8_t>> in;
+    guns_received(in);
+    auto id = [](const std::vector<uint8_t>& v, size_t i) { return *(const uint16_t*)&v[i]; };
+    for (auto& v : in) {
+        for (size_t i = 2; have.size() && id(have, 0) == id(v, 0) && i < have.size(); i += 3) {
+            bool kept = false;
+            for (size_t j = 2; j < v.size(); j += 3) kept |= id(v, j) == id(have, i);
+            uint8_t* e = kept ? nullptr : entity_by_id(id(have, i));
+            if (e && parent_of(e) && parent_of(e) != me && parent_of(e) == entity_by_id(id(v, 0))) {
+                LOG_INFO("engine: the partner dropped '" + std::string(entity_name(e + 0xA0)) + "'");
+                ((void(__fastcall*)(void*))((uint8_t*)GetModuleHandleA(nullptr) + 0x6D3790))(e + 0xA0);  // detach with the next update
+            }
+        }
+        have = v;
+    }
+    uint8_t* body = have.empty() ? nullptr : entity_by_id(id(have, 0));
+    if (!is_player(body) || body == me) return;
+    for (auto [e, item] : guns_of(body))
+        for (size_t i = 2; i < have.size(); i += 3)
+            if (id(have, i) == *(uint16_t*)(e + 0x108) && gun_slot(have[i + 2])) item[0xAA] = have[i + 2];
+}
+
 // A new (cloned) client body starts with two weapons drawn: its current one plus another (l19: AK + revolver, both play
-// the idle inspect) until the first weapon switch (FINDINGS 3.2). A stray is a firearm (weapon-index slot 1/2/6/16,
-// RVA 0x4EBE00) that is not the inventory's current item (inv vtbl+0x68, as the select path RVA 0x4EB9F7 asks) but
+// the idle inspect) until the first weapon switch (FINDINGS 3.2). A stray is a gun
+// that is not the inventory's current item (inv vtbl+0x68, as the select path RVA 0x4EB9F7 asks) but
 // still holds the drawn marker at entity+0x5B8 (null on holstered weapons). mode 0 logs; mode 2 does what switching
 // away does to the old weapon: item vtbl+0xE8 (holster, select 0x4EBB85), then +0x240 (hide, 0x4EBA0F).
 static int holster_stray(uint8_t* e, int mode) {
     uint8_t* inv = e ? *(uint8_t**)(e + 0xB70) : nullptr;
-    uint8_t* owner = inv && *(uint8_t**)(inv + 0x28) ? *(uint8_t**)(*(uint8_t**)(inv + 0x28) + 8) : nullptr;
-    if (!owner) return -1;
+    if (!inv) return -1;
     using vf_t = uint8_t*(__fastcall*)(void*);
     using cur_t = uint8_t*(__fastcall*)(uint8_t*, uint64_t, uint64_t, uint64_t);
     uint8_t* cur = ((cur_t)(*(void***)inv)[0x68 / 8])(inv, 0, 0, 0);
     std::string out = "engine: holster_stray " + std::to_string(*(uint16_t*)(e + 0x108)) + " mode " + std::to_string(mode) + ":";
     int n = 0;
-    for (int k = 0; k < *(uint16_t*)(owner + 0x15A); ++k) {
-        uint8_t* t = **(uint8_t***)(*(uint8_t**)(owner + 0x150) + k * 8);
-        if (!t || strncmp(entity_name(t), "wpn_", 4)) continue;
-        uint8_t* it_e = t - 0xA0;
-        uint8_t* item = ((vf_t)(*(void***)it_e)[0x6F0 / 8])(it_e);
-        if (!item) continue;
-        uint8_t slot = item[0xAA];
-        if (slot != 1 && slot != 2 && slot != 6 && slot != 16) continue;
+    for (auto [it_e, item] : guns_of(e)) {
         bool stray = item != cur && *(void**)(it_e + 0x5B8);
         char b[128];
-        snprintf(b, sizeof(b), " %X'%s's%u%s 5B8=%p 5D4=%08X%s", *(uint16_t*)(it_e + 0x108), entity_name(t), slot,
+        snprintf(b, sizeof(b), " %X'%s's%u%s 5B8=%p 5D4=%08X%s", *(uint16_t*)(it_e + 0x108), entity_name(it_e + 0xA0), item[0xAA],
                  item == cur ? "(current)" : "", *(void**)(it_e + 0x5B8), *(uint32_t*)(it_e + 0x5D4), stray ? " STRAY" : "");
         out += b;
         if (stray && mode >= 2) {
@@ -1705,7 +1754,7 @@ static int holster_stray(uint8_t* e, int mode) {
     return n;
 }
 
-void engine_tick() {
+void engine_tick() {  // the mod's own thread
     if (engine_client_in_session()) act_pending_run();
     if (!g_minimal) install_save_hook();  // once the save manager exists (both host and client write checkpoints)
     // Tell the other game what we are doing (on change, and every second for a new peer), and hold while either side
@@ -1747,25 +1796,27 @@ void engine_tick() {
     }
     // shortcut: one pending spawn at a time
     int slot = g_spawn_slot;
-    static int fix_slot = -1;
-    static uint64_t fix_at = 0;
-    if (slot >= 0 && GetTickCount64() >= g_spawn_at && g_spawn_slot.compare_exchange_strong(slot, -1)) {
+    if (slot >= 0 && GetTickCount64() >= g_spawn_at && g_spawn_slot.compare_exchange_strong(slot, -1))
         engine_exec("@spawn_player " + std::to_string(slot) + (g_spawn_force.exchange(false) ? " force" : ""));
-        fix_slot = slot; fix_at = GetTickCount64() + 3000;  // the body exists once the host ran its own spawn event
+}
+
+static void game_tick() {  // every frame on the game thread: what walks or changes game objects
+    guns_sync();
+    if (g_bodies_at && GetTickCount64() >= g_bodies_at) {
+        for (auto& b : g_bodies) if (!b.second) b.second = entity_by_id(b.first);
+        g_bodies_at = 0;
     }
-    if (fix_slot >= 0 && GetTickCount64() >= fix_at) { engine_exec("@fix_ammo s" + std::to_string(fix_slot)); fix_slot = -1; }
     // Client: a new body, the first one or after a death, appears on the host's spot.
     static uint8_t* last_ctl = nullptr;
     uint8_t* lvl = *(uint8_t**)((uint8_t*)GetModuleHandleA(nullptr) + 0xFBD820);  // shortcut: fixed RVA
     uint8_t* ctl = lvl ? *(uint8_t**)(lvl + 0x38) : nullptr;
     int local = *(int32_t*)((uint8_t*)GetModuleHandleA(nullptr) + 0xFD5028);  // net_core local slot index
-    // Client: holster the stray drawn weapon of a new body (see holster_stray), 3 s and 6 s after it arrives.
+    // Client: holster the stray drawn weapons of a new body (see holster_stray), 0.3, 3 and 6 s after it arrives.
     static uint64_t wpn_fix_at = 0;
     static int wpn_fix_left = 0;
     if (ctl && ctl != last_ctl && local > 0 && engine_client_in_session()) {
         engine_exec("@tohost");
-        engine_exec("@fix_ammo s" + std::to_string(local));
-        wpn_fix_at = GetTickCount64() + 3000; wpn_fix_left = 2;
+        wpn_fix_at = GetTickCount64() + 300; wpn_fix_left = 3;
     }
     if (wpn_fix_left > 0 && GetTickCount64() >= wpn_fix_at) {
         holster_stray(ctl, 2);
@@ -1888,69 +1939,10 @@ static void __fastcall track_hook(void* e) {
 // client's cloned body fired in l19_defence (verified 14:05). Reset the index to 0 first so a failed bind stays safe.
 using ammo_bind_t = void(__fastcall*)(uint8_t*, void*, void*);
 static ammo_bind_t g_ammo_bind_orig = nullptr;
-// SP inventory vtbl+0xD0 (RVA 0x4E3CE0) ammo lookup; returns the bind's fallback item on a miss (probe, see below)
-using ammo_find_t = void*(__fastcall*)(uint8_t*, uint8_t*, int);
-static ammo_find_t g_ammo_find_orig = nullptr;
-static thread_local void* g_ammo_fallback = nullptr;
-static void* __fastcall ammo_find_hook(uint8_t* inv, uint8_t* slot, int check) {
-    void* r = g_ammo_find_orig(inv, slot, check);
-    if (!r) {  // diagnostics (session 14): who misses? Log each (caller, type) pair once, capped
-        static std::vector<std::pair<uintptr_t, uint32_t>> seen;
-        static std::mutex m;  // lookups also run on job threads
-        std::lock_guard<std::mutex> lock(m);
-        uintptr_t ra = (uintptr_t)_ReturnAddress() - (uintptr_t)GetModuleHandleA(nullptr);
-        std::pair<uintptr_t, uint32_t> k{ra, slot ? *(uint32_t*)slot : 0};
-        if (seen.size() < 64 && std::find(seen.begin(), seen.end(), k) == seen.end()) {
-            seen.push_back(k);
-            char b[96];
-            snprintf(b, sizeof(b), "ammo find miss: caller RVA 0x%llX type %X check %d inv=%p", (unsigned long long)ra,
-                     k.second, check, inv);
-            LOG_INFO(b);
-        }
-    }
-    return r ? r : g_ammo_fallback;
-}
 static void __fastcall ammo_bind_hook(uint8_t* hud, void* a2, void* a3) {
     for (unsigned i = 0; i < *(uint16_t*)(hud + 0x112); ++i)
         *(int32_t*)(*(uint8_t**)(hud + 0x108) + i * 0xB8 + 0xA8) = 0;
-    // Diagnostics (session 14, capped): which slot types fail? Lookup = inventory vtbl+0xD0 (RVA 0x4E3CE0 for the SP
-    // class): walks the ammo array at inv+0xF0 (count u16 +0xFA) and matches *(*(*(*(a+0x98))+0x118)+4) to slot dword +0.
-    static int logged = 0;
-    uint8_t* inv = a3 ? *(uint8_t**)((uint8_t*)a3 + 0xB70) : nullptr;
-    if (inv && logged < 40) {
-        using find_t = void*(__fastcall*)(uint8_t*, uint8_t*, int);
-        auto find = (find_t)(*(void***)inv)[0xD0 / 8];
-        std::string out = "ammo bind slots:";
-        bool miss = false;
-        char b[48];
-        for (unsigned i = 0; i < *(uint16_t*)(hud + 0x112); ++i) {
-            uint8_t* s = *(uint8_t**)(hud + 0x108) + i * 0xB8;
-            bool ok = find(inv, s, 0) != nullptr;
-            miss |= !ok;
-            snprintf(b, sizeof(b), " %X%s", *(uint32_t*)s, ok ? "" : "(MISSING)");
-            out += b;
-        }
-        out += " | inv ammo:";
-        for (unsigned i = 0; i < *(uint16_t*)(inv + 0xFA); ++i) {
-            uint8_t* a = (*(uint8_t***)(inv + 0xF0))[i];
-            uint8_t** r = a ? *(uint8_t***)(a + 0x98) : nullptr;
-            uint8_t* d = r && *r ? *(uint8_t**)(*r + 0x118) : nullptr;
-            snprintf(b, sizeof(b), " %X", d ? *(uint32_t*)(d + 4) : 0xFFFFFFFFu);
-            out += b;
-        }
-        if (miss) { ++logged; LOG_INFO(out); }
-    }
-    // Probe (session 14): with file `metro_coop/fake_ammo` in the game folder, a slot whose lookup misses gets an
-    // ammo item that resolved for another slot (see ammo_find_hook). Does the revolver draw once the bind succeeds?
-    static const bool fake = GetFileAttributesA("metro_coop/fake_ammo") != INVALID_FILE_ATTRIBUTES;
-    if (fake && inv) {
-        using find_t = void*(__fastcall*)(uint8_t*, uint8_t*, int);
-        auto find = (find_t)(*(void***)inv)[0xD0 / 8];
-        for (unsigned i = 0; !g_ammo_fallback && i < *(uint16_t*)(hud + 0x112); ++i)
-            g_ammo_fallback = find(inv, *(uint8_t**)(hud + 0x108) + i * 0xB8, 0);
-    }
     g_ammo_bind_orig(hud, a2, a3);
-    g_ammo_fallback = nullptr;
 }
 
 // RVA 0x2AEAF0 (weapon ammo count, -1 = no weapon) looks the ammo item up with inventory vtbl+0xD0 and dereferences
@@ -2016,29 +2008,6 @@ static uint64_t __fastcall aim_hook(uint8_t* actor) {
     return g_aim_orig(actor);
 }
 
-// Diagnostics: who creates entities at runtime? g_server create-from-records (RVA 0x6A62A0) and create-from-stream
-// (RVA 0x6A7A00). Hooked by RVA (exe SHA-256 097df1a2...), all integer/pointer args forwarded (<= 8).
-using any8_t = uintptr_t(__fastcall*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
-static any8_t g_create_rec_orig = nullptr, g_create_stream_orig = nullptr;
-static void log_create(const char* what, void* ret) {
-    static std::atomic<int> n{0};
-    if (n++ >= 40) return;
-    char b[128];
-    snprintf(b, sizeof(b), "engine: %s from RVA 0x%llX", what,
-             (unsigned long long)((uintptr_t)ret - (uintptr_t)GetModuleHandleA(nullptr)));
-    LOG_INFO(b);
-}
-static uintptr_t __fastcall create_rec_hook(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f, uintptr_t g, uintptr_t h) {
-    char w[64]; snprintf(w, sizeof(w), "create_from_records id 0x%X", (unsigned)(b & 0xFFFF));
-    log_create(w, _ReturnAddress());
-    return g_create_rec_orig(a, b, c, d, e, f, g, h);
-}
-static uintptr_t __fastcall create_stream_hook(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f, uintptr_t g, uintptr_t h) {
-    char w[64]; snprintf(w, sizeof(w), "create_from_stream kind 0x%X", (unsigned)(c & 0xFFFF));
-    log_create(w, _ReturnAddress());
-    return g_create_stream_orig(a, b, c, d, e, f, g, h);
-}
-
 static bool install_player_slot_fix() {
     auto spp = find("48 89 5C 24 18 48 89 6C 24 20 56 57 41 55 41 56 41 57 48 83 EC 60 48 8B F2 44 8B F1 E8");
     auto rs = find("48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 48 89 7C 24 20 41 56 48 83 EC 20 0F B7 41 08 8B F2");
@@ -2099,11 +2068,6 @@ static bool install_player_slot_fix() {
     auto aim = find("40 55 57 48 8D AC 24 A8 FC FF FF 48 81 EC 58 04 00 00 48 8B F9 48 8B 0D ? ? ? ? 48 8B 01 FF 90 D8 01 00 00");
     if (!aim || MH_CreateHook((LPVOID)*aim, (LPVOID)&aim_hook, (LPVOID*)&g_aim_orig) != MH_OK || MH_EnableHook((LPVOID)*aim) != MH_OK)
         LOG_ERROR("engine: aim hook failed");
-    uint8_t* exe = (uint8_t*)GetModuleHandleA(nullptr);
-    if (exe[0x6A62A0] == 0x4C && exe[0x6A7A00] == 0x4C) {  // shortcut: fixed RVAs for one exe build, diagnostics only
-        if (MH_CreateHook(exe + 0x6A62A0, (LPVOID)&create_rec_hook, (LPVOID*)&g_create_rec_orig) == MH_OK) MH_EnableHook(exe + 0x6A62A0);
-        if (MH_CreateHook(exe + 0x6A7A00, (LPVOID)&create_stream_hook, (LPVOID*)&g_create_stream_orig) == MH_OK) MH_EnableHook(exe + 0x6A7A00);
-    }
     return true;
 }
 
@@ -2154,7 +2118,7 @@ static std::atomic<uint64_t> g_sends{0};
 // Packet = kMsgMagic (4 bytes) + u8 type + payload. Reliable. Peers = the ones the engine itself sends to.
 // shortcut: no message before the engine's first send to a peer; fine, the engine sends every net frame.
 static const uint8_t kMsgMagic[4] = {0xFE, 'M', 'C', '1'};
-enum : uint8_t { MSG_PING = 1, MSG_PONG = 2, MSG_ACT = 3, MSG_LEVEL = 4, MSG_STATE = 5, MSG_DIED = 6, MSG_REPLAY = 7, MSG_BYE = 8, MSG_KEY = 9 };
+enum : uint8_t { MSG_PING = 1, MSG_PONG = 2, MSG_ACT = 3, MSG_LEVEL = 4, MSG_STATE = 5, MSG_DIED = 6, MSG_REPLAY = 7, MSG_BYE = 8, MSG_KEY = 9, MSG_GUNS = 10 };
 static std::mutex g_msg_mtx;
 static std::vector<std::vector<uint8_t>> g_msg_out;  // queued by engine_msg_send, sent from peer_send_hook
 static void* g_msg_peers[4] = {};                    // only touched on the net thread (send/service hooks)
@@ -2166,6 +2130,7 @@ static void act_log_clear() { std::lock_guard<std::mutex> lk(g_msg_mtx); g_act_l
 static uint32_t game_clock() { return *(uint32_t*)((uint8_t*)GetModuleHandleA(nullptr) + 0xFC1124); }  // ms, stands still in a pause
 static std::vector<uint8_t> g_replay;                // host: MSG_REPLAY for the joining client (g_msg_mtx)
 static std::vector<std::string> g_act_pending;       // client: received "@act ..." commands not run yet (g_msg_mtx)
+static std::vector<std::vector<uint8_t>> g_guns_in;  // MSG_GUNS received, not applied yet (g_msg_mtx)
 // ENet allocator callbacks the engine's ENet uses (enet_malloc/enet_free, set at RVA 0xFE6D20/0xFE6D28).
 // shortcut: fixed RVAs of this exe build, like g_level; upgrade to a pattern if another build must work.
 using enet_malloc_t = void*(__cdecl*)(size_t);
@@ -2180,6 +2145,8 @@ static void msg_packet_destroy(uint8_t* pkt) {
     if (!(*(uint32_t*)(pkt + 8) & 4)) enet_free_fn()(*(void**)(pkt + 16));  // 4 = ENET_PACKET_FLAG_NO_ALLOCATE
     enet_free_fn()(pkt);
 }
+
+static void guns_received(std::vector<std::vector<uint8_t>>& out) { std::lock_guard<std::mutex> lk(g_msg_mtx); out.swap(g_guns_in); }
 
 // enet_packet_create + enet_peer_send on channel 0. Reliable (flag 1): ENet sends reliable data first and then drops every
 // unreliable packet of the same channel that was queued before it, so each of our messages costs the engine one of its own
@@ -2244,6 +2211,9 @@ static void msg_handle(void* peer, const uint8_t* p, size_t len) {
     } else if (type == MSG_LEVEL) {  // host: its new level is up and hosted
         LOG_INFO(std::string("coopmsg level ready") + (g_level_follow ? "" : " (not following, ignored)"));
         if (g_level_follow) g_level_ready = true;
+    } else if (type == MSG_GUNS && n >= 2 && n % 3 == 2) {
+        std::lock_guard<std::mutex> lk(g_msg_mtx);
+        if (g_guns_in.size() < 64) g_guns_in.emplace_back(body, body + n);
     } else if ((type == MSG_ACT || type == MSG_KEY) && g_level_follow) {
         // following a level change: these belong to the host's new level; the rejoin replays them
     } else if (type == MSG_KEY && n >= 14) {  // {ActKey; u8 action; u8 1 = pressed, 2 = released}
@@ -3067,25 +3037,6 @@ static void act_run_local(const std::string& args) {
     }
 }
 
-// Diagnostics: movement action's per-target apply/restore (RVA 0x3EF4C4 / 0x3EF500(action, target)): which entity
-// does a client's forwarded `actions/player/movement` reach? (FINDINGS 7.1)
-static act_slot_t g_mv_on_orig = nullptr, g_mv_off_orig = nullptr;
-static void mv_log(const char* what, uint8_t* a, uint8_t* t) {
-    static int logged = 0;
-    if (logged++ >= 100) return;
-    char b[160];
-    uint8_t* lvl = *(uint8_t**)((uint8_t*)GetModuleHandleA(nullptr) + 0xFBD820);
-    uint8_t* ctl = lvl ? *(uint8_t**)(lvl + 0x38) : nullptr;
-    // target arg -> ref -> entity+0xA0 (like RVA 0x4D7B0, which then casts with entity vtbl+0x6E0)
-    uint8_t* r = t ? *(uint8_t**)t : nullptr;
-    uint8_t* e = r && *(uint8_t**)r ? *(uint8_t**)r - 0xA0 : nullptr;
-    snprintf(b, sizeof(b), "movement %s a=%p target=%p entity=%p id=%X ctl=%p id=%X", what, a, t, e,
-             e ? *(uint16_t*)(e + 0x108) : 0xFFFF, ctl, ctl ? *(uint16_t*)(ctl + 0x108) : 0xFFFF);
-    LOG_INFO(b);
-}
-static uint64_t __fastcall mv_on_hook(uint8_t* a, uint64_t t, uint64_t y, uint64_t z) { mv_log("apply", a, (uint8_t*)t); return g_mv_on_orig(a, t, y, z); }
-static uint64_t __fastcall mv_off_hook(uint8_t* a, uint64_t t, uint64_t y, uint64_t z) { mv_log("restore", a, (uint8_t*)t); return g_mv_off_orig(a, t, y, z); }
-
 using cam_update_t = uint64_t(__fastcall*)(uint8_t*);
 static cam_update_t g_cam_update_orig = nullptr;  // RVA 0x6C3930(camera manager): every frame, after the player's camera is set
 // The player's camera set: *(player+0x640) { +0x38 cameras[6]; +0x68 active index; +0x95 exclusive }. Index 5 = attached to
@@ -3253,10 +3204,6 @@ static void install_netframe_counter() {
     if (memcmp(exe + 0x2496A0, "\x40\x55\x56\x57\x48\x83\xEC\x40\x48\x83\x79\x08\x00", 13) != 0 ||
         MH_CreateHook(exe + 0x2496A0, (LPVOID)&make_view_hook, (LPVOID*)&g_make_view_orig) != MH_OK || MH_EnableHook(exe + 0x2496A0) != MH_OK)
         LOG_ERROR("engine: weapon view hook failed");
-    if (MH_CreateHook(exe + 0x3EF4C4, (LPVOID)&mv_on_hook, (LPVOID*)&g_mv_on_orig) == MH_OK) MH_EnableHook(exe + 0x3EF4C4);
-    if (MH_CreateHook(exe + 0x3EF500, (LPVOID)&mv_off_hook, (LPVOID*)&g_mv_off_orig) == MH_OK) MH_EnableHook(exe + 0x3EF500);
-    if (MH_CreateHook(exe + 0x4E3CE0, (LPVOID)&ammo_find_hook, (LPVOID*)&g_ammo_find_orig) == MH_OK)
-        MH_EnableHook(exe + 0x4E3CE0);
     if (memcmp(exe + 0x6C3930, "\x48\x8B\xC4\x48\x89\x48\x08", 7) != 0 ||
         MH_CreateHook(exe + 0x6C3930, (LPVOID)&cam_update_hook, (LPVOID*)&g_cam_update_orig) != MH_OK || MH_EnableHook(exe + 0x6C3930) != MH_OK)
         LOG_ERROR("engine: camera hook failed");
