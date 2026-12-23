@@ -123,7 +123,8 @@ public:
                 next_press_ = skip ? now : 0;
                 return;
             }
-            if (!c.empty()) engine_exec(c);
+            if (c == "@hb") LOG_INFO("heartbeat: " + engine_stats());  // tests: state now, not at the next 10 s beat
+            else if (!c.empty()) engine_exec(c);
         }
     }
 
@@ -284,6 +285,18 @@ static DWORD WINAPI main_thread(LPVOID) {
                 restart("--join " + cfg.join_address + (cfg.engine_bind_port ? " --second" : ""));
                 in_session = false;
                 join_at = 0;
+            }
+        }
+        // tests: a cmd.txt written next to the DLL runs like exec_on_start, then it is deleted (write it elsewhere and
+        // rename it into place, so it is never read half-written)
+        if (tick % 15 == 0) {
+            std::string file = dir + "cmd.txt", all;
+            if (std::ifstream in(file); in)
+                for (std::string line; std::getline(in, line);) if (!trim(line).empty()) all += trim(line) + ";";
+            if (!all.empty()) {
+                DeleteFileA(file.c_str());
+                LOG_INFO("cmd.txt: " + all);
+                exec.push(all);
             }
         }
         exec.tick();

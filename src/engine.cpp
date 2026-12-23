@@ -484,7 +484,9 @@ static uint8_t* parent_of(uint8_t* e) {
 }
 static void ride_follow() {
     static uint8_t* ride = nullptr;  // parent we follow
-    static float off[3] = {};
+    static float off[3] = {}, start[3] = {};
+    static bool moving = false;      // the parent left its start spot (l04's bar seat only sways ~0.2 m; pinning our
+                                     // body to it was the "client can't move in Riga" bug)
     static uint64_t next_check = 0;
     uint8_t* lvl = *(uint8_t**)((uint8_t*)GetModuleHandleA(nullptr) + 0xFBD820);  // shortcut: fixed RVA (as @goto)
     uint8_t* me = lvl ? *(uint8_t**)(lvl + 0x38) : nullptr;
@@ -524,11 +526,21 @@ static void ride_follow() {
         }
         if (hp != ride) {
             ride = hp;
-            if (ride) for (int i = 0; i < 3; ++i) off[i] = *(float*)(me + 0xF0 + 4 * i) - *(float*)(ride + 0xF0 + 4 * i);
+            moving = false;
+            if (ride) for (int i = 0; i < 3; ++i) {
+                start[i] = *(float*)(ride + 0xF0 + 4 * i);
+                off[i] = *(float*)(me + 0xF0 + 4 * i) - start[i];
+            }
             LOG_INFO(std::string("engine: ride ") + (ride ? entity_name(ride + 0xA0) : "off"));
         }
     }
     if (!ride) return;
+    if (!moving) {
+        float dx = *(float*)(ride + 0xF0) - start[0], dz = *(float*)(ride + 0xF8) - start[2];
+        if (dx * dx + dz * dz < 1) return;
+        moving = true;
+        LOG_INFO("engine: ride moves, following");
+    }
     alignas(16) float m[16];
     memcpy(m, me + 0xC0, sizeof(m));
     for (int i = 0; i < 3; ++i) m[12 + i] = *(float*)(ride + 0xF0 + 4 * i) + off[i];
@@ -1926,28 +1938,34 @@ static LONG CALLBACK watch_veh(EXCEPTION_POINTERS* e) {
     e->ContextRecord->Dr6 = 0;
     return EXCEPTION_CONTINUE_EXECUTION;
 }
-// Crash diagnostics: log the first access violations (first chance, so handled ones show up too) with RIP and the
-// stack values that point into metro.exe, as RVAs. Added for the client crash in a garbage address during a
-// change_map_cl reload (no module at the fault address).
+// Crash diagnostics: log the first access violations (first chance, so handled ones show up too) with registers and the
+// unwound call stack as metro.exe RVAs.
+// (own function: MSVC allows no __try next to C++ objects)
+static void av_unwind(char* b, size_t cap, CONTEXT w, uintptr_t base) {
+    int len = snprintf(b, cap, "engine: AV stack (rvas, m = not metro.exe):");
+    __try {
+        for (int i = 0; i < 28 && w.Rip && len < 660; ++i) {
+            uintptr_t r = w.Rip - base;
+            len += snprintf(b + len, cap - len, r < 0x1600000 ? " %llX" : " m%llX", (unsigned long long)(r < 0x1600000 ? r : w.Rip));
+            DWORD64 img = 0, frame = 0;
+            void* hd = nullptr;
+            auto* f = RtlLookupFunctionEntry(w.Rip, &img, nullptr);
+            if (f) RtlVirtualUnwind(UNW_FLAG_NHANDLER, img, w.Rip, f, &w, &hd, &frame, nullptr);
+            else { w.Rip = *(DWORD64*)w.Rsp; w.Rsp += 8; }  // leaf, or a call to a garbage address
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
 static LONG CALLBACK av_veh(EXCEPTION_POINTERS* e) {
     static std::atomic<int> n{0};
-    if (e->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || n++ >= 6) return EXCEPTION_CONTINUE_SEARCH;
-    uintptr_t base = (uintptr_t)GetModuleHandleA(nullptr), size = 0x1100000;  // shortcut: exe image size ~17 MB
-    uintptr_t* sp = (uintptr_t*)e->ContextRecord->Rsp;
-    char b[400];
-    int len = snprintf(b, sizeof(b), "engine: AV rip %llX (rva %llX) addr %llX stack rvas:",
-                       (unsigned long long)e->ContextRecord->Rip, (unsigned long long)(e->ContextRecord->Rip - base),
-                       (unsigned long long)e->ExceptionRecord->ExceptionInformation[1]);
-    for (int i = 0, found = 0; i < 256 && found < 6 && len < 380; ++i) {
-        uintptr_t v = sp[i];
-        if (v > base && v < base + size) { len += snprintf(b + len, sizeof(b) - len, " %llX", (unsigned long long)(v - base)); ++found; }
-    }
+    if (e->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || n++ >= 40) return EXCEPTION_CONTINUE_SEARCH;
+    uintptr_t base = (uintptr_t)GetModuleHandleA(nullptr);
+    auto* c = e->ContextRecord;
+    char b[700];
+    snprintf(b, sizeof(b), "engine: AV rva %llX addr %llX rcx=%llX rdx=%llX rbx=%llX rdi=%llX rsi=%llX", (unsigned long long)(c->Rip - base),
+             (unsigned long long)e->ExceptionRecord->ExceptionInformation[1], (unsigned long long)c->Rcx, (unsigned long long)c->Rdx,
+             (unsigned long long)c->Rbx, (unsigned long long)c->Rdi, (unsigned long long)c->Rsi);
     LOG_INFO(b);
-    auto* c = e->ContextRecord;  // raw words around rsp: [rsp-8] == rip means a ret to a smashed return address
-    snprintf(b, sizeof(b), "engine: AV regs rsp-8=%llX rsp=%llX %llX %llX %llX rcx=%llX rdx=%llX rbx=%llX rdi=%llX rsi=%llX",
-             (unsigned long long)sp[-1], (unsigned long long)sp[0], (unsigned long long)sp[1], (unsigned long long)sp[2],
-             (unsigned long long)sp[3], (unsigned long long)c->Rcx, (unsigned long long)c->Rdx, (unsigned long long)c->Rbx,
-             (unsigned long long)c->Rdi, (unsigned long long)c->Rsi);
+    av_unwind(b, sizeof(b), *c, base);
     LOG_INFO(b);
     return EXCEPTION_CONTINUE_SEARCH;
 }
@@ -2203,8 +2221,9 @@ static void ctl_str(char* b, size_t n) {
     uint8_t* level = g_level_signal ? *(uint8_t**)((uint8_t*)g_level_signal + 0x21 + *(int32_t*)((uint8_t*)g_level_signal + 0x1D)) : nullptr;
     __try {
         uint8_t* e = level ? *(uint8_t**)(level + 0x38) : nullptr;
-        if (e) snprintf(b, n, " ctl=%X@(%.1f,%.1f,%.1f)", *(uint16_t*)(e + 0x108), *(float*)(e + 0xF0),
-                        *(float*)(e + 0xF4), *(float*)(e + 0xF8));
+        if (e) snprintf(b, n, " ctl=%X@(%.1f,%.1f,%.1f) p=%X h=%.2f", *(uint16_t*)(e + 0x108), *(float*)(e + 0xF0),
+                        *(float*)(e + 0xF4), *(float*)(e + 0xF8),
+                        parent_of(e) ? *(uint16_t*)(parent_of(e) + 0x108) : 0xFFFF, *(float*)(e + 0x308));  // p = parent id
         else snprintf(b, n, " ctl=none");
         // host's networked entities (send candidates, FUN_140747630): net_core+0x168 {u16 id; pad; handle} x count(+0x172)
         if (g_players) {
