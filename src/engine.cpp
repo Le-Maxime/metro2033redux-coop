@@ -20,7 +20,6 @@
 #include <utility>
 #include <atomic>
 #include <optional>
-#include <bitset>
 
 namespace metro_coop {
 
@@ -71,14 +70,16 @@ using save_t = uintptr_t(__fastcall*)(void*, const char*);
 static save_t g_save_orig = nullptr;
 static bool g_saving = false;                        // game thread: a game save is being serialized right now
 static std::atomic<bool> g_checkpoint_saved{false};  // a loadable auto_save was written while networked
-// Ids of the joiner's body (root + children, from @spawn_player). The save loop (RVA 0x3CD210) leaves them out: a
+// Every body a joiner had in this level, dead ones too (root + children, from @spawn_player): id -> entity, null until
+// @fix_ammo runs 3 s later. The engine reuses ids, so the entity has to match too. The save loop (RVA 0x3CD210) leaves them out: a
 // hosted save that held the body crashed on load (AV at RVA 0x108BE89). Patch: at RVA 0x3CD59C (per-entity
 // "save or skip" decision, entity in rsi) a stub asks save_skip_body and jumps to the loop's next entity
 // (RVA 0x3CD9AD) for body entities, else runs the two replaced instructions and continues.
-static std::bitset<65536> g_body_ids;
+static std::unordered_map<uint16_t, uint8_t*> g_bodies;  // game thread
 static bool __fastcall save_skip_body(uint8_t* ent) {
     // only game saves: the same loop writes the qsave a joining client loads, which must hold the body
-    return g_saving && g_body_ids.test(*(uint16_t*)(ent + 0x108));  // entity id (handle at entity+0xA0, +0x68)
+    auto b = g_saving ? g_bodies.find(*(uint16_t*)(ent + 0x108)) : g_bodies.end();
+    return b != g_bodies.end() && (!b->second || b->second == ent);
 }
 static void install_save_skip(uint8_t* exe) {
     uint8_t* at = exe + 0x3CD59C;
@@ -413,7 +414,7 @@ static void __fastcall slog_hook(const char* s) {
     if (s && strstr(s, "loader_finish: mapstate_running")) {
         ++g_level_starts;
         g_level_running = true;
-        g_body_ids.reset();  // new level: old body gone
+        g_bodies.clear();  // new level: old bodies gone
     }
     if (s && !g_wait_hit) {
         std::lock_guard<std::mutex> lock(g_wait_mutex);
@@ -596,7 +597,6 @@ static uint8_t* parent_of(uint8_t* e) {
     void** ph = *(void***)(e + 0x118);
     return ph && *ph ? (uint8_t*)*ph - 0xA0 : nullptr;
 }
-// Client: the host's body, else null.
 // The engine's attach, RVA 0x6DD360 (entity, &out handle, &parent handle, &flags), with no parent.
 static bool detach(uint8_t* e) {
     uint8_t* fn = (uint8_t*)GetModuleHandleA(nullptr) + 0x6DD360;
@@ -606,6 +606,7 @@ static bool detach(uint8_t* e) {
     ((void*(__fastcall*)(void*, void**, void**, uint8_t*))fn)(e, &out, &none, &flags);
     return true;
 }
+// Client: the host's body, else null.
 static uint8_t* host_body() {
     if (local_slot() < 1 || g_players->size < 2) return nullptr;
     return entity_by_id(*(uint16_t*)((uint8_t*)g_players->array + 0x64));
@@ -978,11 +979,7 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                         ((triples_t)(exe + 0x6A9A80))(server, &src, &list, 0xFFFF);
                         uint16_t n = list.size;
                         uint16_t root = n ? ((uint16_t*)list.data)[(n - 1) * 3 + 1] : 0xFFFF;
-                        // shortcut: one joiner; a new body replaces the old body's ids (a dead body left behind gets saved)
-                        if (is_player) {
-                            g_body_ids.reset();
-                            for (uint16_t i = 0; i < n; ++i) g_body_ids.set(((uint16_t*)list.data)[i * 3 + 1]);
-                        }
+                        for (uint16_t i = 0; is_player && i < n; ++i) g_bodies[((uint16_t*)list.data)[i * 3 + 1]] = nullptr;
                         snprintf(buf, sizeof(buf), "engine: spawn_player %u entities, root new id 0x%X", n, root);
                         LOG_INFO(buf);
                         std::string names = "engine: spawn_player sources:";  // diagnostics (FINDINGS 5.11)
@@ -1305,6 +1302,7 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                         if (g_players && slot >= 0 && slot < g_players->size)
                             id = *(uint16_t*)((uint8_t*)g_players->array + slot * 0x70 + 0x64);
                     } else sscanf_s(c.c_str() + 9, "%x", &id);
+                    for (auto& b : g_bodies) if (!b.second) b.second = entity_by_id(b.first);
                     uint8_t* body = entity_by_id(id);
                     uint8_t* exe = (uint8_t*)GetModuleHandleA(nullptr);
                     uint8_t* server = *(uint8_t**)(exe + 0xFBD850);  // shortcut: fixed RVAs
@@ -1578,7 +1576,7 @@ void engine_tick() {
         fix_slot = slot; fix_at = GetTickCount64() + 3000;  // the body exists once the host ran its own spawn event
     }
     if (fix_slot >= 0 && GetTickCount64() >= fix_at) { engine_exec("@fix_ammo s" + std::to_string(fix_slot)); fix_slot = -1; }
-    // Client: a respawned body appears on the host's spot; step away like the @join macro does for the first body.
+    // Client: a new body, the first one or after a death, appears on the host's spot.
     static uint8_t* last_ctl = nullptr;
     uint8_t* lvl = *(uint8_t**)((uint8_t*)GetModuleHandleA(nullptr) + 0xFBD820);  // shortcut: fixed RVA
     uint8_t* ctl = lvl ? *(uint8_t**)(lvl + 0x38) : nullptr;
@@ -2213,11 +2211,9 @@ static uint64_t g_pad_until = 0;
 using xgs_t = DWORD(WINAPI*)(DWORD, void*);
 static xgs_t g_xgs_orig = nullptr;
 // "@aim <id hex> <ms>": turn the controlled entity toward entity <id> with the right stick (yaw only). Error = angle
-// between its forward row (+0xE0, x/z) and the direction to the target. The stick sign is not known, so flip it once
-// if the error grows.
+// between its forward row (+0xE0, x/z) and the direction to the target; stick right makes this angle grow.
 static unsigned g_aim_id = 0xFFFF;
-static float g_aim_sign = 1, g_aim_ref = 0, g_aim_err = 0;
-static int g_aim_frames = 0;
+static float g_aim_err = 0;
 static void aim_step() {
     uint8_t* lvl = *(uint8_t**)((uint8_t*)GetModuleHandleA(nullptr) + 0xFBD820);  // shortcut: fixed RVA
     uint8_t* e = lvl ? *(uint8_t**)(lvl + 0x38) : nullptr;
@@ -2227,11 +2223,7 @@ static void aim_step() {
     float dx = *(float*)(t + 0xF0) - *(float*)(e + 0xF0), dz = *(float*)(t + 0xF8) - *(float*)(e + 0xF8);
     float err = atan2f(fx * dz - fz * dx, fx * dx + fz * dz);
     g_aim_err = err;
-    if (++g_aim_frames % 30 == 0) {
-        if (g_aim_frames == 30 || fabsf(err) <= g_aim_ref) g_aim_ref = fabsf(err);
-        else if (fabsf(err) > g_aim_ref + 0.05f && g_aim_sign > 0) { g_aim_sign = -1; g_aim_ref = fabsf(err); }
-    }
-    float rx = fabsf(err) < 0.03f ? 0 : g_aim_sign * (err > 0 ? 1 : -1) * (std::min)(32000.f, 9000 + fabsf(err) * 20000);
+    float rx = fabsf(err) < 0.03f ? 0 : (err > 0 ? -1 : 1) * (std::min)(32000.f, 9000 + fabsf(err) * 20000);
     g_pad.rx = (int16_t)rx;
 }
 
@@ -2241,7 +2233,7 @@ static DWORD WINAPI xgs_hook(DWORD user, void* state) {
         if (GetTickCount64() >= g_pad_until) {
             if (g_aim_id != 0xFFFF) {
                 char b[96];
-                snprintf(b, sizeof(b), "engine: aim %X done, error %.2f rad, sign %.0f", g_aim_id, g_aim_err, g_aim_sign);
+                snprintf(b, sizeof(b), "engine: aim %X done, error %.2f rad", g_aim_id, g_aim_err);
                 LOG_INFO(b);
                 g_aim_id = 0xFFFF;
             }
@@ -2256,7 +2248,7 @@ static DWORD WINAPI xgs_hook(DWORD user, void* state) {
 static void aim_command(unsigned id, unsigned ms) {
     pad_command("0 0 0 " + std::to_string(ms));  // hooks XInput if needed; idle pad for <ms>
     std::lock_guard<std::mutex> lock(g_pad_mutex);
-    g_aim_id = id; g_aim_sign = 1; g_aim_frames = 0;
+    g_aim_id = id;
 }
 static void pad_command(const std::string& args) {  // "<buttons hex> <lx> <ly> <ms> [rx ry lt rt]" (sticks -32768..32767)
     if (!g_xgs_orig) {
