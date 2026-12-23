@@ -654,8 +654,8 @@ void engine_keep_active() {
 // id +0x108; RVA 0x6DD360). Both sides see the host's body with that parent. The joiner's body gets no parent, and
 // attaching it did not move it (its controller keeps its own position), so we move it ourselves. Not while the
 // client's own script has attached its body (after l03's vision it does, onto the host's spot): forcing both crashed
-// the client (AV RVA 0x79CA22, 2026-11-13). shortcut: translation only (no turning with the parent, no walking on it);
-// upgrade: find how the single-player player is carried (drezina code, "vs_start_drezina").
+// the client (AV RVA 0x79CA22, 2026-11-13). shortcut: the client keeps its place beside the host and can't walk around on
+// the vehicle; upgrade: find how the single-player player is carried (drezina code, "vs_start_drezina").
 static uint8_t* parent_of(uint8_t* e) {
     void** ph = *(void***)(e + 0x118);
     return ph && *ph ? (uint8_t*)*ph - 0xA0 : nullptr;
@@ -1573,9 +1573,14 @@ static host_create_t g_host_create_orig = nullptr;
 static void* __fastcall host_create_hook(uint32_t* addr, size_t peers, size_t channels, uint32_t in_bw, uint32_t out_bw) {
     if (addr && g_bind_port) ((uint16_t*)addr)[2] = g_bind_port;  // ENetAddress { u32 host; u16 port; }
     const bool steam = steam_in_lobby();
+    if (steam) steam_drop_packets();
     if (addr && steam) addr[0] = 0x0100007F;  // 127.0.0.1: nothing comes from outside, so Windows Firewall has nothing to ask
     void* host = g_host_create_orig(addr, peers, channels, in_bw, out_bw);
-    if (host && steam) ((uint32_t*)host)[7] = 1200;  // largest packet (engine: 1264), so that Steam sends each in one piece
+    if (host && steam) {  // largest packet (engine: 1264), so that Steam sends each in one piece; the peers have copied it already
+        ((uint32_t*)host)[7] = 1200;
+        for (uint64_t i = 0; i < ((uint64_t*)host)[6]; ++i)  // peerCount; the engine's call leaves our "peers" argument unset
+            *(uint32_t*)(((uint8_t**)host)[5] + i * 0x1C0 + 0xC0) = 1200;
+    }
     return host;
 }
 
@@ -2392,14 +2397,17 @@ static void pad_command(const std::string& args) {  // "<buttons hex> <lx> <ly> 
 // Diagnostics: hardware write-watchpoint (DR0) on one address in every thread; logs the first writers' RVAs.
 static uintptr_t g_watch_addr = 0;
 static std::atomic<int> g_watch_hits{0};
+static void av_unwind(char* b, size_t cap, CONTEXT w, uintptr_t base);
 static LONG CALLBACK watch_veh(EXCEPTION_POINTERS* e) {
     if (e->ExceptionRecord->ExceptionCode != EXCEPTION_SINGLE_STEP || !(e->ContextRecord->Dr6 & 1))
         return EXCEPTION_CONTINUE_SEARCH;
     if (g_watch_hits++ < 8) {
         uintptr_t base = (uintptr_t)GetModuleHandleA(nullptr);
-        char buf[160];
+        char buf[700];
         sprintf_s(buf, "watch: write to %p by rip RVA 0x%llX (value now %u) tid %lu", (void*)g_watch_addr,
                   (unsigned long long)(e->ContextRecord->Rip - base), *(uint32_t*)g_watch_addr, GetCurrentThreadId());
+        LOG_INFO(buf);
+        av_unwind(buf, sizeof(buf), *e->ContextRecord, base);
         LOG_INFO(buf);
     }
     e->ContextRecord->Dr6 = 0;
@@ -2409,7 +2417,7 @@ static LONG CALLBACK watch_veh(EXCEPTION_POINTERS* e) {
 // unwound call stack as metro.exe RVAs.
 // (own function: MSVC allows no __try next to C++ objects)
 static void av_unwind(char* b, size_t cap, CONTEXT w, uintptr_t base) {
-    int len = snprintf(b, cap, "engine: AV stack (rvas, m = not metro.exe):");
+    int len = snprintf(b, cap, "engine: stack (rvas, m = not metro.exe):");
     __try {
         for (int i = 0; i < 28 && w.Rip && len < 660; ++i) {
             uintptr_t r = w.Rip - base;

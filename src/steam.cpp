@@ -487,6 +487,10 @@ void steam_invite_overlay() {
     later([] { if (g_id) SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog(g_friends, g_id); });
 }
 
+void steam_drop_packets() {
+    for (uint8_t* m; g_started && SteamAPI_ISteamNetworkingMessages_ReceiveMessagesOnChannel(g_net, kChannel, &m, 1) == 1;)
+        SteamAPI_SteamNetworkingMessage_t_Release(m);
+}
 bool steam_in_lobby() { return g_state >= SteamLobby::Open; }
 bool steam_host_runs() { return g_state == SteamLobby::Running && !g_host && !g_leaves; }
 
