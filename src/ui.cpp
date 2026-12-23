@@ -486,7 +486,7 @@ static bool end_page(const char* ok, const char* back) {
 static void detail(const std::string& title) {
     const float x = g_x + kCardW + 22;
     slide(x, true);
-    text(x + 38, kTop + 44, 25, color(kWhite), fit(title, 25, kCardW - 90), g_bold);
+    text(x + 38, kTop + 44, 25, color(kWhite), fit(title, 25, kCardW - 76), g_bold);
     box(x + 38, kTop + 78, kCardW - 76, 1.5f, color(kWhite, .35f));
     g_detail_y = kTop + 96;
 }
@@ -859,7 +859,7 @@ static void page_lobby(const CoopStatus& st) {
     g_detail_y += 8;
     const float x = g_x + kCardW + 60;
     text(x, g_detail_y, 17, color(kGrey), "TO PLAY", g_bold);
-    text(x, g_detail_y + 20, 21.5f, color(kWhite), fit(g_lobby.pick, 21.5f, kCardW - 76));
+    text(x, g_detail_y + 21, 19, color(kWhite), fit(g_lobby.pick, 19, kCardW - 76));
     g_detail_y += 54;
     for (int i = 0; i < (int)std::size(kLevels); ++i)
         if (g_lobby.pick == kLevels[i].name || g_lobby.pick.ends_with(std::string(": ") + kLevels[i].name)) { metro_line(i); break; }
