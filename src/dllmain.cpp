@@ -113,7 +113,7 @@ public:
             // macros: "@host" (on a loaded single-player level), "@join <ip>", "@leave" and "@reload" expand in place
             std::string macro;
             // "gamesave coop_session" first: what "@reload" loads until the first checkpoint while hosting
-            if (c == "@host") macro = "@title Metro Redux [host];@place left;gamesave coop_session;@wait_log total : gamesave 5;@net_host;@wait 0.2;@players 1;@link_actor";
+            if (c == "@host") macro = "@title Metro Redux [host];@place left;gamesave coop_session;@wait_log total : gamesave 5;@net_host;@link_actor";
             else if (c.rfind("@join ", 0) == 0) {
                 cfg_.join_address = trim(c.substr(6));  // for joining again later
                 if (cfg_.join_address != kSteamHost)

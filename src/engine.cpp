@@ -703,11 +703,11 @@ static void ride_follow() {
     uint8_t* lvl = *(uint8_t**)((uint8_t*)GetModuleHandleA(nullptr) + 0xFBD820);  // shortcut: fixed RVA (as @goto)
     uint8_t* me = lvl ? *(uint8_t**)(lvl + 0x38) : nullptr;
     if (!me) { ride = nullptr; return; }
+    uint8_t* host = nullptr;
+    if (g_players && g_players->size >= 2 && *(int32_t*)((uint8_t*)g_players - 0x18 + 8) >= 1)
+        host = entity_by_id(*(uint16_t*)((uint8_t*)g_players->array + 0x64));
     if (GetTickCount64() >= next_check) {
         next_check = GetTickCount64() + 250;
-        uint8_t* host = nullptr;
-        if (g_players && g_players->size >= 2 && *(int32_t*)((uint8_t*)g_players - 0x18 + 8) >= 1)
-            host = entity_by_id(*(uint16_t*)((uint8_t*)g_players->array + 0x64));
         uint8_t* hp = host && host != me ? parent_of(host) : nullptr;
         // The client's own script may attach our body to the same vehicle on the host's exact spot (l03 after the
         // vision). Two bodies on one spot show the host's gun inside our view ("two weapons"). Detach ours (attach
@@ -747,11 +747,20 @@ static void ride_follow() {
         }
     }
     if (!ride) return;
+    bool boards = false;
     if (!moving) {
         float dx = *(float*)(ride + 0xF0) - start[0], dz = *(float*)(ride + 0xF8) - start[2];
         if (dx * dx + dz * dz < 1) return;
         moving = true;
-        LOG_INFO("engine: ride moves, following");
+        // On board is next to the host. Whoever joined during the ride, or stands beside the vehicle, would float along outside.
+        if (host) {
+            float seat[3];
+            for (int i = 0; i < 3; ++i) seat[i] = *(float*)(host + 0xF0 + 4 * i) - *(float*)(ride + 0xF0 + 4 * i);
+            dx = off[0] - seat[0], dz = off[2] - seat[2];
+            boards = dx * dx + dz * dz > 1.7f;
+            if (boards) for (int i = 0; i < 3; ++i) off[i] = seat[i] + (i == 1 ? 0 : *(float*)(host + 0xC0 + 4 * i) * 0.9f);
+        }
+        LOG_INFO(std::string("engine: ride moves, following") + (boards ? ", on board now" : ""));
     }
     alignas(16) float m[16];
     memcpy(m, me + 0xC0, sizeof(m));
@@ -759,7 +768,7 @@ static void ride_follow() {
     // a jump of more than 5 m since our last set is a script teleport: stop following (re-checked every 250 ms)
     {
         float dx = *(float*)(me + 0xF0) - m[12], dz = *(float*)(me + 0xF8) - m[14];
-        if (dx * dx + dz * dz > 25) { ride = nullptr; LOG_INFO("engine: ride off (teleported)"); return; }
+        if (!boards && dx * dx + dz * dz > 25) { ride = nullptr; LOG_INFO("engine: ride off (teleported)"); return; }
     }
     using set_xform_t = void(__fastcall*)(void*, float*, int);
     (*(set_xform_t**)me)[0x190 / 8](me, m, 0);
@@ -961,6 +970,9 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                         uint8_t* lvl = *(uint8_t**)((uint8_t*)GetModuleHandleA(nullptr) + 0xFBD820);  // shortcut: fixed RVA
                         void* ctl_before = lvl ? *(void**)(lvl + 0x38) : nullptr;
                         g_net_start(nullptr, nullptr);
+                        // It adds a second slot 0 behind ours. Drop it at once: a partner who is already knocking comes in
+                        // with the next frame and would get the slot after it.
+                        if (g_resize) g_resize(g_players, 1);
                         // Link slot 0 to the SP player in the same frame: with the MP flag set, the controlled entity
                         // *(g_level+0x38) goes null until slot 0 has an actor, and l19_defence crashed at RVA 0x361292
                         // (reads it every frame) before a separate "@link_actor" ran (verified 13:53).
