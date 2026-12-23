@@ -25,7 +25,6 @@ struct Config {
     uint32_t exec_delay_s = 5;      // delay after injection before exec_on_start starts
     bool keep_active = true;        // keep running while the window is unfocused (network play needs this)
     uint16_t engine_bind_port = 0;  // 0 = engine default 1000; e.g. 1001 for a second instance on the same PC
-    uint32_t auto_spawn_s = 15;     // host: spawn a body for a joining player this many seconds after it connects (0 = off)
     std::string join_address = "127.0.0.1";  // F11 joins this host
     std::string mode;               // set by the launcher: "host" = host once a level is loaded, "join" = join join_address
                                     // once the main menu is up; empty = only exec_on_start and the F9/F11 hotkeys
@@ -44,7 +43,7 @@ static Config load_config(const std::string& path) {
         std::ofstream out(path);
         // [coop] lets the launcher use Get/WritePrivateProfileString; load_config skips the section line (no '=')
         out << "[coop]\n; Metro 2033 Redux co-op - see README for exec_on_start commands\n"
-               "exec_on_start = \nexec_delay_s = 5\nkeep_active = true\nengine_bind_port = 0\nauto_spawn_s = 15\n"
+               "exec_on_start = \nexec_delay_s = 5\nkeep_active = true\nengine_bind_port = 0\n"
                "join_address = 127.0.0.1\nmode = \n";
         return c;
     }
@@ -57,7 +56,6 @@ static Config load_config(const std::string& path) {
         else if (k == "exec_delay_s") c.exec_delay_s = (uint32_t)strtoul(v.c_str(), nullptr, 0);
         else if (k == "keep_active") c.keep_active = v == "true" || v == "1";
         else if (k == "engine_bind_port") c.engine_bind_port = (uint16_t)strtoul(v.c_str(), nullptr, 0);
-        else if (k == "auto_spawn_s") c.auto_spawn_s = (uint32_t)strtoul(v.c_str(), nullptr, 0);
         else if (k == "join_address") c.join_address = v;
         else if (k == "mode") c.mode = v;
     }
@@ -94,19 +92,16 @@ public:
             // macros: "@host" (on a loaded single-player level) and "@join <ip>" expand in place
             std::string macro;
             // "gamesave coop_session" first: what a host death reloads until the first checkpoint while hosting
-            if (c == "@host") macro = "@title Metro Redux [host];@place left;gamesave coop_session;@wait 1;@net_host;@wait 1;@players 1;@link_actor";
+            if (c == "@host") macro = "@title Metro Redux [host];@place left;gamesave coop_session;@wait_log total : gamesave 5;@net_host;@wait 0.2;@players 1;@link_actor";
             else if (c.rfind("@join ", 0) == 0)
                 macro = "@title Metro Redux [client];connect " + trim(c.substr(6)) +
-                        ";@wait_log mapstate_loaded_and_waiting 60;@mp 1;@wait 1;@finish_load;@wait 1;@unpause_all"
-                        // both bodies spawn on one spot (the client then sees the host's gun inside its own view):
-                        // once our body arrives, step next to the host
-                        ";@wait_log pid== 60;@wait 1;@tohost;@place right";
+                        ";@wait_log mapstate_loaded_and_waiting 60;@mp 1;@wait 0.2;@finish_load;@unpause_all;@place right";
             if (!macro.empty()) {
                 if (pos_ > cmds_.size()) pos_ = cmds_.size();  // macro was the last command
                 cmds_.insert(pos_, macro + ";");
                 continue;
             }
-            if (c.rfind("@wait ", 0) == 0) { next_ms_ = now + atoi(c.c_str() + 6) * 1000ull; return; }
+            if (c.rfind("@wait ", 0) == 0) { next_ms_ = now + (uint64_t)(atof(c.c_str() + 6) * 1000); return; }
             bool skip = c.rfind("@skip_video", 0) == 0;
             if (skip || c.rfind("@wait_log ", 0) == 0) {
                 std::string text = skip ? "^skip_video" : c.substr(10);
@@ -183,7 +178,6 @@ static DWORD WINAPI main_thread(LPVOID) {
     }
     if (cfg.engine_bind_port) engine_set_bind_port(cfg.engine_bind_port);
     if (cfg.keep_active) engine_keep_active();
-    engine_set_auto_spawn(cfg.auto_spawn_s);
 
     ExecRunner exec(cfg);
     // shortcut: "host at the first level start after the menu" assumes injection before the menu loads (the launcher
@@ -262,7 +256,7 @@ static DWORD WINAPI main_thread(LPVOID) {
             else if (ls > hosted_level) {
                 hosted_level = ls;
                 LOG_INFO("new level while hosting: hosting again");
-                exec.push("@wait 2;@unpause_all;@host;@wait 2;@level_ready");  // clients follow on @level_ready
+                exec.push("@unpause_all;@host;@wait 0.2;@level_ready");  // clients follow on @level_ready
             }
         }
         // Client lost the host, or join mode got no session within 90 s (the host wasn't up yet): restart in join mode.
@@ -276,7 +270,7 @@ static DWORD WINAPI main_thread(LPVOID) {
         static uint64_t follow_since = 0;
         if (engine_level_ready()) {
             LOG_INFO("host's new level is ready: rejoining in this process");
-            exec.push("disconnect;@follow_done;@wait 3;@join " + cfg.join_address);
+            exec.push("disconnect;@follow_done;@wait 0.5;@join " + cfg.join_address);
             in_session = false;
             join_at = now;  // no session within 90 s -> restart
             follow_since = 0;
