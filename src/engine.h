@@ -44,7 +44,8 @@ bool engine_level_ready();
 // This game runs the network server (it hosted; the ENet host survives story level changes).
 bool engine_hosting();
 
-// Changes the engine's local ENet bind port (default 1000). Needed for a second instance on the same PC.
+// Hooks the creation of the engine's network host. port: its local UDP port, for a second copy on the same PC; 0 = the
+// engine's own, 1000.
 bool engine_set_bind_port(uint16_t port);
 
 // Queues one message on our own channel over the engine's ENet connection (to every peer; sent on the net thread

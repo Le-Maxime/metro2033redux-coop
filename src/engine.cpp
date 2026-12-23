@@ -5,6 +5,7 @@
 #include "engine.h"
 #include "logger.h"
 #include "status.h"
+#include "steam.h"
 #include "MinHook.h"
 
 #include <windows.h>
@@ -1525,7 +1526,11 @@ static host_create_t g_host_create_orig = nullptr;
 
 static void* __fastcall host_create_hook(uint32_t* addr, size_t peers, size_t channels, uint32_t in_bw, uint32_t out_bw) {
     if (addr && g_bind_port) ((uint16_t*)addr)[2] = g_bind_port;  // ENetAddress { u32 host; u16 port; }
-    return g_host_create_orig(addr, peers, channels, in_bw, out_bw);
+    const bool steam = steam_in_lobby();
+    if (addr && steam) addr[0] = 0x0100007F;  // 127.0.0.1: nothing comes from outside, so Windows Firewall has nothing to ask
+    void* host = g_host_create_orig(addr, peers, channels, in_bw, out_bw);
+    if (host && steam) ((uint32_t*)host)[7] = 1200;  // largest packet (engine: 1264), so that Steam sends each in one piece
+    return host;
 }
 
 // "connect <ip>" always goes to UDP port 1000. "@connect <ip>:<port>" sets another one in enet_host_connect(host,
@@ -1992,7 +1997,7 @@ bool engine_set_bind_port(uint16_t port) {
         return false;
     }
     g_bind_port = port;
-    LOG_INFO("engine: ENet bind port -> " + std::to_string(port));
+    if (port) LOG_INFO("engine: ENet bind port -> " + std::to_string(port));
     return true;
 }
 

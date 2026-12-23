@@ -6,6 +6,8 @@
 
 namespace metro_coop {
 
+constexpr unsigned short kCoopProtocol = 2;  // raise it when two builds of the mod can't play together any more
+
 enum class CoopPhase {
     Menu,        // title screen or main menu, no session
     Level,       // a single-player level runs, not hosting

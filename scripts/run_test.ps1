@@ -1,8 +1,10 @@
 # Launch the host (and with -Client a second instance), inject the DLL, wait, then print both logs and take
 # screenshots. Set each instance's exec_on_start first with set_ini.ps1.
 # -Launcher: start through MetroCoopLauncher.exe (--host; client --join 127.0.0.1 --second once the host is hosting)
-# usage: run_test.ps1 [-Client] [-Launcher] [-Wait 80] [-HostDir <dir>] [-ClientDir <dir>]
-param([switch]$Client, [switch]$Launcher, [int]$Wait = 80, [int]$InjectDelay = 3, [int]$Tail = 30,
+# -Steam: as -Launcher, but with the stand-in for Steam (target steam_mock): the two are Steam players 1 and 2, and nothing
+# is joined by address
+# usage: run_test.ps1 [-Client] [-Launcher | -Steam] [-Wait 80] [-HostDir <dir>] [-ClientDir <dir>]
+param([switch]$Client, [switch]$Launcher, [switch]$Steam, [int]$Wait = 80, [int]$InjectDelay = 3, [int]$Tail = 30,
       [string]$HostDir = $env:METRO_HOST_DIR, [string]$ClientDir = $env:METRO_CLIENT_DIR,
       [string]$Build = "$PSScriptRoot\..\build\Release")
 $Build = (Resolve-Path $Build).Path; $inj = "$Build\injector.exe"
@@ -19,17 +21,21 @@ foreach ($k in $installs.Keys) {  # install this build into the mod folder, clea
     $d = LogDir $installs[$k]
     New-Item -ItemType Directory -Force $d | Out-Null
     Copy-Item "$Build\metro_coop.dll", "$Build\MetroCoopLauncher.exe" $d -Force
+    if ($Steam) { Copy-Item "$Build\steam_mock.dll" $d -Force }
     Remove-Item "$d\*.log" -ErrorAction SilentlyContinue
 }
 
 foreach ($k in $installs.Keys) {
     $exe = "$($installs[$k])\metro.exe"
-    if ($Launcher) {
-        if ($k -eq 'client') {  # a player joins once the host is in its level and hosting
+    if ($Launcher -or $Steam) {
+        if ($Steam) {
+            $env:METRO_COOP_STEAM_MOCK = "$(LogDir $installs[$k])\steam_mock.dll"
+            $env:METRO_COOP_MOCK_SLOT = if ($k -eq 'host') { 1 } else { 2 }
+        } elseif ($k -eq 'client') {  # a player joins once the host is in its level and hosting
             $hl = "$(LogDir $installs.host)\metro_coop.log"
             for ($i = 0; $i -lt 120 -and -not ((Test-Path $hl) -and (Select-String $hl -Pattern 'engine: net_host' -Quiet)); $i++) { Start-Sleep 1 }
         }
-        [string[]]$la = if ($k -eq 'host') { '--host' } else { '--join', '127.0.0.1', '--second' }
+        [string[]]$la = if ($k -eq 'host') { '--host' } elseif ($Steam) { '--second' } else { '--join', '127.0.0.1', '--second' }
         & "$(LogDir $installs[$k])\MetroCoopLauncher.exe" @la | Out-Null  # Out-Null waits for the GUI exe
         "launcher $k exit $LASTEXITCODE"
         continue

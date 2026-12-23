@@ -12,11 +12,11 @@
 
 #include "logger.h"
 #include "status.h"
+#include "steam.h"
 
 namespace metro_coop {
 
 constexpr uint16_t kPort = 2033;
-constexpr uint16_t kProtocol = 1;  // raise it when two builds of the mod can't play together any more
 constexpr char kAsk[] = "M33COOP?", kAnswer[] = "M33COOP!";
 
 #pragma pack(push, 1)
@@ -55,7 +55,7 @@ static bool parse_answer(const char* data, int len, const std::string& ip, uint3
     id = p.id;
     g = {};
     g.address = ip;
-    g.compatible = p.protocol == kProtocol;
+    g.compatible = p.protocol == kCoopProtocol;
     if (!g.compatible) return true;
     if (len != sizeof(p) || !p.port || p.players < 1 || p.players > 8 || !text_ok(p.level, sizeof(p.level)) ||
         !text_ok(p.name, sizeof(p.name)))
@@ -128,10 +128,11 @@ static void lan_thread() {
     for (;;) {
         const uint64_t now = GetTickCount64();
         const CoopStatus st = coop_status();
-        if (st.host && host == INVALID_SOCKET && now >= next_open) {
+        const bool answer = st.host && !steam_in_lobby();
+        if (answer && host == INVALID_SOCKET && now >= next_open) {
             host = open_socket(kPort);
             next_open = now + 10000;
-        } else if (!st.host && host != INVALID_SOCKET) {
+        } else if (!answer && host != INVALID_SOCKET) {
             closesocket(host);
             host = INVALID_SOCKET;
         }
@@ -140,7 +141,7 @@ static void lan_thread() {
             if (ask == INVALID_SOCKET) ask = open_socket(0);
             Packet p = {};
             memcpy(p.magic, kAsk, 8);
-            p.protocol = kProtocol;
+            p.protocol = kCoopProtocol;
             if (ask != INVALID_SOCKET) ask_everyone(ask, p);
         }
         fd_set ready;
@@ -160,7 +161,7 @@ static void lan_thread() {
                 if (n != sizeof(Packet) || memcmp(buf, kAsk, 8)) continue;
                 Packet p = {};  // answered whatever the asker's version is: it can then say that ours is different
                 memcpy(p.magic, kAnswer, 8);
-                p.protocol = kProtocol;
+                p.protocol = kCoopProtocol;
                 p.id = id;
                 p.port = g_game_port;
                 p.players = (uint8_t)st.players;

@@ -18,6 +18,7 @@
 #include "lan.h"
 #include "logger.h"
 #include "status.h"
+#include "steam.h"
 #include "ui.h"
 
 namespace metro_coop {
@@ -110,7 +111,8 @@ public:
             if (c == "@host") macro = "@title Metro Redux [host];@place left;gamesave coop_session;@wait_log total : gamesave 5;@net_host;@wait 0.2;@players 1;@link_actor";
             else if (c.rfind("@join ", 0) == 0) {
                 cfg_.join_address = trim(c.substr(6));  // for joining again later
-                WritePrivateProfileStringA("coop", "join_address", cfg_.join_address.c_str(), (instance_dir() + "metro_coop.ini").c_str());
+                if (cfg_.join_address != kSteamHost)
+                    WritePrivateProfileStringA("coop", "join_address", cfg_.join_address.c_str(), (instance_dir() + "metro_coop.ini").c_str());
                 macro = "@title Metro Redux [client];@connect " + cfg_.join_address +
                         ";@wait_log mapstate_loaded_and_waiting 60;@mp 1;@wait 0.2;@finish_load;@unpause_all;@place right";
             } else if (c == "@leave" || c == "@reload") {
@@ -152,6 +154,10 @@ public:
             if (c == "@host_next") host_next = true;
             else if (c == "@pass_title") { pass_title_ = !engine_level_starts(); next_ms_ = now + 500; if (pass_title_) return; }
             else if (c == "@hb") LOG_INFO("heartbeat: " + engine_stats());  // tests: state now, not at the next 10 s beat
+            else if (c == "@steam create") steam_create_lobby();  // tests: the lobby without the menu
+            else if (c == "@steam join") { for (auto& f : steam_friends()) if (f.lobby) { steam_join_lobby(f.lobby); break; } }
+            else if (c == "@steam ready") steam_set_ready(true);
+            else if (c == "@steam invite") { for (auto& f : steam_friends()) if (f.in_game) steam_invite(f.id); }
             else if (c.rfind("@key ", 0) == 0) {  // "@key <code hex> <ms> [delay ms]"
                 const uint32_t key = strtoul(c.c_str() + 5, &end, 16), ms = strtoul(end, &end, 10);
                 ui_press_key(key, ms, strtoul(end, nullptr, 10));
@@ -162,6 +168,8 @@ public:
             else if (!c.empty()) engine_exec(c);
         }
     }
+
+    bool idle() const { return pos_ >= cmds_.size() && !wait_deadline_ && !pass_title_; }
 
     // runs right after the command in progress (a running @wait / @wait_log finishes first)
     void insert_next(const std::string& c) {
@@ -225,7 +233,7 @@ static DWORD WINAPI main_thread(LPVOID) {
         LOG_ERROR("engine_init failed - wrong metro.exe build? (expects SHA-256 097df1a2...)");
         return 0;
     }
-    if (cfg.engine_bind_port) engine_set_bind_port(cfg.engine_bind_port);
+    engine_set_bind_port(cfg.engine_bind_port);
     if (cfg.keep_active) engine_keep_active();
     lan_init(cfg.player_name, cfg.engine_bind_port ? cfg.engine_bind_port : 1000);
     ui_init(dir + "metro_coop.ini");
@@ -252,6 +260,7 @@ static DWORD WINAPI main_thread(LPVOID) {
         if (size_t at = (std::max)({c.rfind("@leave") + 1, c.rfind("@reload") + 1, c.rfind("@bye") + 1})) {  // npos + 1 = 0
             c.erase(0, at - 1);
             LOG_INFO("ending the session: " + c);
+            if (c.rfind("@leave", 0) == 0) steam_leave_lobby();
             exec.clear();
             in_session = false;
             auto_done = leaving = true;
@@ -329,6 +338,14 @@ static DWORD WINAPI main_thread(LPVOID) {
             join_until = now + 180000;
             asked = now;
         }
+        // partner in a Steam lobby: the host's level runs, so join it once nothing else is going on here
+        if (steam_host_runs() && !join_until && !in_session && !engine_client_in_session() && !engine_level_following() &&
+            exec.idle() && coop_status().phase != CoopPhase::Loading) {
+            LOG_INFO("the lobby's host plays: joining");
+            cfg.join_address = kSteamHost;
+            join_until = now + 180000;
+            asked = 0;
+        }
         if (join_until && now > join_until) {
             coop_notice("The host does not answer any more.");
             run("@leave");
@@ -367,6 +384,7 @@ static DWORD WINAPI main_thread(LPVOID) {
         }
         exec.tick();
         engine_tick();
+        steam_tick();
         if (tick % 625 == 0) LOG_INFO("heartbeat: " + engine_stats());  // ~10 s; tests read state from here
         Sleep(16);
     }

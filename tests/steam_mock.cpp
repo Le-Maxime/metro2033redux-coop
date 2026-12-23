@@ -1,0 +1,306 @@
+// A stand-in for steam_api64.dll with the functions steam.cpp uses, so that two copies of the game on one PC are two Steam
+// players. Set METRO_COOP_STEAM_MOCK to this DLL's path and METRO_COOP_MOCK_SLOT to 1 or 2. Lobbies live in shared
+// memory, messages go over UDP inside this PC. METRO_COOP_MOCK_NET="<ms one way> <loss in percent>" makes the way as bad
+// as a real one. It keeps to what Steam's documentation promises and no more: the answer to a call comes only to who waits
+// for that call, a player who left has no data (null), a stranger's messages wait until they are accepted. An invite counts
+// as accepted at once.
+#include <winsock2.h>
+#include <windows.h>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <map>
+#include <mutex>
+#include <set>
+#include <string>
+#include <thread>
+
+#define API extern "C" __declspec(dllexport)
+
+constexpr int kUsers = 4, kKeys = 8;
+constexpr uint64_t kFirstUser = 1001, kFirstLobby = 5001;
+constexpr uint16_t kPort = 47900;
+
+struct Lobby { uint64_t members[2]; char keys[kKeys][2][64]; char ready[2][8]; };
+struct User { uint64_t seen, lobby, invite; };
+struct Shared { volatile LONG lock; User users[kUsers]; Lobby lobbies[kUsers]; };  // lobby n belongs to user n
+
+struct Lock {
+    static Shared& mem() {
+        static Shared* m = [] {
+            HANDLE map = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(Shared), "metro_coop_steam_mock");
+            return (Shared*)MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(Shared));
+        }();
+        return *m;
+    }
+    Lock() { while (InterlockedExchange(&mem().lock, 1)) Sleep(0); }
+    ~Lock() { mem().lock = 0; }
+};
+
+struct CallbackBase {  // the SDK's class as MSVC lays it out
+    virtual void result(void*, bool, uint64_t) = 0;
+    virtual void event(void*) = 0;
+    virtual int size() = 0;
+    uint8_t flags;
+    int id;
+};
+struct Message { void* data; int size; uint32_t connection; uint8_t sender[136]; uint8_t rest[64]; };
+struct Event { int id; uint8_t data[700]; uint64_t call; };  // call: the answer to that call, 0 = for everybody
+struct Packet { uint64_t due, from; int channel; std::string data; };
+
+static int setting(const char* name, int index, int fallback) {
+    char v[64] = {};
+    int n[2] = {fallback, fallback};
+    if (GetEnvironmentVariableA(name, v, sizeof(v))) sscanf_s(v, "%d %d", &n[0], &n[1]);
+    return n[index];
+}
+static const int g_slot = setting("METRO_COOP_MOCK_SLOT", 0, 1) - 1;
+static const int g_delay = setting("METRO_COOP_MOCK_NET", 0, 0), g_loss = setting("METRO_COOP_MOCK_NET", 1, 0);
+static const uint64_t g_me = kFirstUser + g_slot;
+
+static std::mutex g_mtx;
+static std::deque<Event> g_events;
+static std::deque<Packet> g_packets;
+static std::set<uint64_t> g_accepted, g_asked;
+static std::set<CallbackBase*> g_callbacks;
+static std::map<uint64_t, CallbackBase*> g_waiting;
+static uint64_t g_calls = 0;
+static SOCKET g_socket = INVALID_SOCKET;
+
+static Lobby* lobby(uint64_t id) { return id >= kFirstLobby && id < kFirstLobby + kUsers ? &Lock::mem().lobbies[id - kFirstLobby] : nullptr; }
+template <class T> static void put(Event& e, int at, T v) { memcpy(e.data + at, &v, sizeof(v)); }
+static void raise(const Event& e) {
+    std::lock_guard<std::mutex> lk(g_mtx);
+    g_events.push_back(e);
+}
+
+static void receive() {
+    for (;;) {
+        static char buf[65536];
+        sockaddr_in from = {};
+        int len = sizeof(from), n = recvfrom(g_socket, buf, sizeof(buf), 0, (sockaddr*)&from, &len);
+        if (n < 4) {
+            if (n < 0) Sleep(1);  // the other game is not running
+            continue;
+        }
+        const uint64_t id = kFirstUser + ntohs(from.sin_port) - kPort;
+        std::lock_guard<std::mutex> lk(g_mtx);
+        g_packets.push_back({GetTickCount64() + g_delay, id, *(int*)buf, std::string(buf + 4, n - 4)});
+        if (!g_accepted.count(id) && g_asked.insert(id).second) {
+            Event e = {1251};
+            put(e, 0, 16), put(e, 4, 8), put(e, 8, id);
+            g_events.push_back(e);
+        }
+    }
+}
+
+static void start() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        WSADATA w;
+        WSAStartup(MAKEWORD(2, 2), &w);
+        g_socket = socket(AF_INET, SOCK_DGRAM, 0);
+        sockaddr_in a = {};
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        a.sin_port = htons((u_short)(kPort + g_slot));
+        bind(g_socket, (sockaddr*)&a, sizeof(a));
+        std::thread(receive).detach();
+        Lock l;
+        l.mem().users[g_slot] = {GetTickCount64()};
+        l.mem().lobbies[g_slot] = {};
+    });
+}
+
+API void SteamAPI_RegisterCallback(CallbackBase* c, int id) { c->flags |= 1; c->id = id; g_callbacks.insert(c); }
+API void SteamAPI_RegisterCallResult(CallbackBase* c, uint64_t call) { g_waiting[call] = c; }
+API void SteamAPI_RunCallbacks() {
+    start();
+    {
+        Lock l;
+        User& me = l.mem().users[g_slot];
+        me.seen = GetTickCount64();
+        if (me.invite) {
+            Event e = {333};
+            put(e, 0, me.invite), put(e, 8, kFirstUser + (me.invite - kFirstLobby));
+            me.invite = 0;
+            raise(e);
+        }
+    }
+    for (;;) {
+        Event e;
+        {
+            std::lock_guard<std::mutex> lk(g_mtx);
+            if (g_events.empty()) return;
+            e = g_events.front();
+            g_events.pop_front();
+        }
+        if (!e.call) for (CallbackBase* c : g_callbacks) if (c->id == e.id) c->event(e.data);
+        if (auto w = g_waiting.find(e.call); w != g_waiting.end()) {
+            CallbackBase* c = w->second;
+            g_waiting.erase(w);
+            if (c->id == e.id) c->result(e.data, false, e.call);
+        }
+    }
+}
+
+API void* SteamAPI_SteamUser_v023() { start(); return (void*)1; }
+API void* SteamAPI_SteamUtils_v010() { return (void*)1; }
+API void* SteamAPI_SteamFriends_v018() { return (void*)1; }
+API void* SteamAPI_SteamMatchmaking_v009() { return (void*)1; }
+API void* SteamAPI_SteamNetworkingUtils_SteamAPI_v004() { return (void*)1; }
+API void* SteamAPI_SteamNetworkingMessages_SteamAPI_v002() { return (void*)1; }
+API void SteamAPI_ISteamNetworkingUtils_InitRelayNetworkAccess(void*) {}
+API uint32_t SteamAPI_ISteamUtils_GetAppID(void*) { return 480; }
+API bool SteamAPI_ISteamUser_BLoggedOn(void*) { return true; }
+API uint64_t SteamAPI_ISteamUser_GetSteamID(void*) { return g_me; }
+
+API int SteamAPI_ISteamFriends_GetFriendCount(void*, int) { return kUsers - 1; }
+API uint64_t SteamAPI_ISteamFriends_GetFriendByIndex(void*, int i, int) { return kFirstUser + (i < g_slot ? i : i + 1); }
+API int SteamAPI_ISteamFriends_GetFriendPersonaState(void*, uint64_t id) {
+    Lock l;
+    const uint64_t seen = l.mem().users[id - kFirstUser].seen;
+    return seen && GetTickCount64() - seen < 60000;
+}
+API const char* SteamAPI_ISteamFriends_GetFriendPersonaName(void*, uint64_t id) {
+    static const char* names[kUsers] = {"Artyom", "Bourbon", "Khan", "Ulman"};
+    return id - kFirstUser < kUsers ? names[id - kFirstUser] : "[unknown]";
+}
+API bool SteamAPI_ISteamFriends_GetFriendGamePlayed(void*, uint64_t id, uint8_t* info) {
+    if (!SteamAPI_ISteamFriends_GetFriendPersonaState(nullptr, id)) return false;
+    Lock l;
+    *(uint64_t*)info = 480;
+    *(uint64_t*)(info + 16) = l.mem().users[id - kFirstUser].lobby;
+    return true;
+}
+API void SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog(void*, uint64_t) {}
+
+API uint64_t SteamAPI_ISteamMatchmaking_CreateLobby(void*, int, int) {
+    const uint64_t id = kFirstLobby + g_slot;
+    {
+        Lock l;
+        *lobby(id) = {};
+        lobby(id)->members[0] = g_me;
+        l.mem().users[g_slot].lobby = id;
+    }
+    Event made = {513}, in = {504};
+    put(made, 0, 1), put(made, 8, id), put(in, 0, id), put(in, 16, 1);
+    raise(in);
+    made.call = ++g_calls;
+    raise(made);
+    return made.call;
+}
+API uint64_t SteamAPI_ISteamMatchmaking_JoinLobby(void*, uint64_t id) {
+    Lock l;
+    Lobby* b = lobby(id);
+    const int answer = !b || !b->members[0] ? 2 : b->members[1] ? 4 : 1;
+    if (answer == 1) {
+        b->members[1] = g_me;
+        *b->ready[1] = 0;
+        l.mem().users[g_slot].lobby = id;
+    }
+    Event in = {504};
+    put(in, 0, id), put(in, 16, answer);
+    in.call = ++g_calls;
+    raise(in);
+    return in.call;
+}
+API void SteamAPI_ISteamMatchmaking_LeaveLobby(void*, uint64_t id) {
+    Lock l;
+    l.mem().users[g_slot].lobby = 0;
+    Lobby* b = lobby(id);
+    if (!b) return;
+    if (b->members[0] == g_me) b->members[0] = b->members[1], b->members[1] = 0;  // the next one owns it now
+    else if (b->members[1] == g_me) b->members[1] = 0;
+}
+API bool SteamAPI_ISteamMatchmaking_InviteUserToLobby(void*, uint64_t id, uint64_t who) {
+    Lock l;
+    l.mem().users[who - kFirstUser].invite = id;
+    return true;
+}
+API bool SteamAPI_ISteamMatchmaking_RequestLobbyData(void*, uint64_t) { return true; }
+API uint64_t SteamAPI_ISteamMatchmaking_GetLobbyOwner(void*, uint64_t id) { Lock l; return lobby(id) ? lobby(id)->members[0] : 0; }
+API int SteamAPI_ISteamMatchmaking_GetNumLobbyMembers(void*, uint64_t id) {
+    Lock l;
+    Lobby* b = lobby(id);
+    if (!b) return 0;
+    for (uint64_t& m : b->members)  // Steam drops a player whose game is gone
+        if (m && GetTickCount64() - l.mem().users[m - kFirstUser].seen > 60000) m = 0;
+    if (!b->members[0]) b->members[0] = b->members[1], b->members[1] = 0;
+    return !!b->members[0] + !!b->members[1];
+}
+API uint64_t SteamAPI_ISteamMatchmaking_GetLobbyMemberByIndex(void*, uint64_t id, int i) { Lock l; return lobby(id)->members[i]; }
+API const char* SteamAPI_ISteamMatchmaking_GetLobbyData(void*, uint64_t id, const char* key) {
+    static thread_local char out[4][64];
+    static thread_local int turn = 0;
+    char* text = out[++turn & 3];
+    *text = 0;
+    Lock l;
+    if (Lobby* b = lobby(id); b && b->members[0])
+        for (auto& k : b->keys) if (!strcmp(k[0], key)) strcpy_s(text, 64, k[1]);
+    return text;
+}
+API bool SteamAPI_ISteamMatchmaking_SetLobbyData(void*, uint64_t id, const char* key, const char* value) {
+    Lock l;
+    Lobby* b = lobby(id);
+    if (!b || b->members[0] != g_me) return false;  // the owner only
+    for (auto& k : b->keys) {
+        if (*k[0] && strcmp(k[0], key)) continue;
+        strncpy_s(k[0], key, _TRUNCATE);
+        strncpy_s(k[1], value, _TRUNCATE);
+        return true;
+    }
+    return false;
+}
+API const char* SteamAPI_ISteamMatchmaking_GetLobbyMemberData(void*, uint64_t id, uint64_t who, const char*) {
+    static thread_local char out[8];
+    Lock l;
+    Lobby* b = lobby(id);
+    if (!b || (b->members[0] != who && b->members[1] != who)) return nullptr;
+    strcpy_s(out, b->ready[b->members[1] == who]);
+    return out;
+}
+API void SteamAPI_ISteamMatchmaking_SetLobbyMemberData(void*, uint64_t id, const char*, const char* value) {
+    Lock l;
+    strncpy_s(lobby(id)->ready[lobby(id)->members[1] == g_me], value, _TRUNCATE);
+}
+
+API void SteamAPI_SteamNetworkingIdentity_SetSteamID64(uint8_t* i, uint64_t id) { *(int*)i = 16; *(int*)(i + 4) = 8; *(uint64_t*)(i + 8) = id; }
+API uint64_t SteamAPI_SteamNetworkingIdentity_GetSteamID64(const uint8_t* i) { return *(const int*)i == 16 ? *(const uint64_t*)(i + 8) : 0; }
+API bool SteamAPI_ISteamNetworkingMessages_AcceptSessionWithUser(void*, const uint8_t* who) {
+    std::lock_guard<std::mutex> lk(g_mtx);
+    g_accepted.insert(SteamAPI_SteamNetworkingIdentity_GetSteamID64(who));
+    return true;
+}
+API int SteamAPI_ISteamNetworkingMessages_SendMessageToUser(void*, const uint8_t* who, const void* data, uint32_t n, int, int channel) {
+    const uint64_t id = SteamAPI_SteamNetworkingIdentity_GetSteamID64(who);
+    {
+        std::lock_guard<std::mutex> lk(g_mtx);
+        g_accepted.insert(id);  // sending to somebody accepts them
+    }
+    if (rand() % 100 < g_loss) return 1;
+    std::string p((const char*)&channel, 4);
+    p.append((const char*)data, n);
+    sockaddr_in to = {};
+    to.sin_family = AF_INET;
+    to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    to.sin_port = htons((u_short)(kPort + (id - kFirstUser)));
+    sendto(g_socket, p.data(), (int)p.size(), 0, (sockaddr*)&to, sizeof(to));
+    return 1;
+}
+API int SteamAPI_ISteamNetworkingMessages_ReceiveMessagesOnChannel(void*, int channel, Message** out, int) {
+    std::lock_guard<std::mutex> lk(g_mtx);
+    for (auto p = g_packets.begin(); p != g_packets.end() && p->due <= GetTickCount64(); ++p) {
+        if (p->channel != channel || !g_accepted.count(p->from)) continue;
+        auto* m = new Message{};
+        m->size = (int)p->data.size();
+        m->data = memcpy(new char[m->size], p->data.data(), m->size);
+        SteamAPI_SteamNetworkingIdentity_SetSteamID64(m->sender, p->from);
+        *out = m;
+        g_packets.erase(p);
+        return 1;
+    }
+    return 0;
+}
+API void SteamAPI_SteamNetworkingMessage_t_Release(Message* m) { delete[] (char*)m->data; delete m; }

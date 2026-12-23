@@ -6,11 +6,12 @@
 
 namespace metro_coop {
 CoopStatus coop_status() { return {}; }
+bool steam_in_lobby() { return false; }
 
 static void check() {
     Packet p = {};
     memcpy(p.magic, kAnswer, 8);
-    p.protocol = kProtocol;
+    p.protocol = kCoopProtocol;
     p.id = 7;
     p.port = 1000;
     p.players = 2;
@@ -36,7 +37,7 @@ static void check() {
     q = p; memset(q.name, 'a', sizeof(q.name)); assert(!parse(q));  // not terminated
     q = p; q.level[3] = '\n'; assert(!parse(q));
     q = p; q.name[0] = '\xFF'; assert(!parse(q));  // not UTF-8
-    q = p; q.protocol = kProtocol + 1;  // another version of the mod, whatever its packet looks like
+    q = p; q.protocol = kCoopProtocol + 1;  // another version of the mod, whatever its packet looks like
     assert(parse(q, 14) && !g.compatible && g.name.empty() && g.level.empty() && g.address == "10.0.0.5");
 
     char cut[32] = {};

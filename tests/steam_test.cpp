@@ -1,0 +1,148 @@
+// Self-check for the lobby and packet layer (src/steam.cpp) without the game: this program starts itself a second time, the
+// two are two players of the mock Steam. Player 1 opens a lobby and invites player 2, who gets ready; then packets go both
+// ways through the hooked socket functions, with loss. Exit code 0 = fine. Run it from the folder it was built in.
+#undef NDEBUG
+#include <cassert>
+#include <cstdio>
+
+#include "../src/steam.cpp"
+
+namespace metro_coop {
+static CoopStatus g_status;
+CoopStatus coop_status() { return g_status; }
+void coop_notice(const std::string& text) { printf("  notice: %s\n", text.c_str()); }
+static int g_left = 0;
+void coop_run(const std::string& commands) {
+    assert(commands == "@leave");
+    ++g_left;
+    steam_leave_lobby();
+}
+
+template <class F> static void wait(const char* what, F f) {
+    for (int i = 0; i < 1000; ++i) {
+        SteamAPI_RunCallbacks();  // in place of the game's frame
+        frame();
+        if (f()) return;
+        Sleep(10);
+    }
+    printf("  gave up waiting for: %s\n", what);
+    exit(1);
+}
+
+static sockaddr_in address(uint32_t ip, uint16_t port) {
+    sockaddr_in a = {};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(ip);
+    a.sin_port = htons(port);
+    return a;
+}
+
+// Sends packets to "to" until 100 have come from there, all intact and from the right address, and 100 more for the other
+// side's count.
+static void talk(SOCKET s, uint32_t to) {
+    int seen = 0, more = 0;
+    wait("100 packets", [&] {
+        char head[4] = {'A', 'B', 'C', 'D'}, body[1100];
+        memset(body, seen, sizeof(body));
+        WSABUF out[2] = {{sizeof(head), head}, {sizeof(body), body}};
+        sockaddr_in a = address(to, 1000);
+        DWORD n = 0, flags = 0;
+        assert(WSASendTo(s, out, 2, &n, 0, (sockaddr*)&a, sizeof(a), nullptr, nullptr) == 0 && n == sizeof(head) + sizeof(body));
+        for (;;) {
+            char data[4096];
+            WSABUF in = {sizeof(data), data};
+            sockaddr_in from = {};
+            int len = sizeof(from);
+            if (WSARecvFrom(s, &in, 1, &n, &flags, (sockaddr*)&from, &len, nullptr, nullptr)) {
+                assert(WSAGetLastError() == WSAEWOULDBLOCK);
+                return seen >= 100 && ++more > 100;
+            }
+            assert(n == sizeof(head) + sizeof(body) && !memcmp(data, head, 4) && data[4] == data[n - 1]);
+            assert(from.sin_addr.s_addr == htonl(to) && from.sin_port == htons(1000));
+            ++seen;
+        }
+    });
+}
+
+static void play(bool host) {
+    WSADATA w;
+    assert(WSAStartup(MAKEWORD(2, 2), &w) == 0);
+    SOCKET s = socket(AF_INET, SOCK_DGRAM, 0);  // the engine's socket: not blocking
+    u_long on = 1;
+    ioctlsocket(s, FIONBIO, &on);
+    sockaddr_in any = address(INADDR_LOOPBACK, 0);
+    bind(s, (sockaddr*)&any, sizeof(any));
+
+    HMODULE mock = LoadLibraryA("steam_mock.dll");
+    assert(mock);
+#define X(ret, name, args) assert(name = (ret(*) args)GetProcAddress(mock, #name));
+    STEAM_API(X)
+#undef X
+    wait("Steam", [] { return steam_problem().empty(); });
+    if (host) {
+        steam_create_lobby();
+        steam_set_pick("Riga");
+        wait("the lobby", [] { return steam_lobby().state == SteamLobby::Open; });
+        assert(steam_lobby().host && steam_lobby().players.size() == 1 && steam_lobby().players[0].me);
+        wait("the friend", [] { auto f = steam_friends(); return !f.empty() && f[0].in_game; });
+        steam_invite(steam_friends()[0].id);
+        wait("the partner to be ready", [] { auto l = steam_lobby(); return l.players.size() == 2 && l.players[1].ready; });
+        assert(steam_lobby().players[1].name == "Bourbon" && steam_friends()[0].lobby == 0);
+        g_status.phase = CoopPhase::Loading;
+        wait("Starting", [] { return steam_lobby().state == SteamLobby::Starting; });
+        g_status.phase = CoopPhase::Level;  // between the end of the load and hosting
+        for (int i = 0; i < 40; ++i) { frame(); Sleep(10); }
+        assert(steam_lobby().state == SteamLobby::Starting);
+        g_status.host = true;
+        talk(s, 0xF0000002);
+        wait("the partner to leave", [] { return steam_lobby().players.size() == 1; });
+        wait("the partner to come back", [] { return steam_lobby().players.size() == 2; });
+        wait("the partner to leave again", [] { return steam_lobby().players.size() == 1; });
+        steam_leave_lobby();
+        wait("no lobby", [] { return steam_lobby().state == SteamLobby::None; });
+    } else {
+        wait("an invite", [] { return steam_lobby().state >= SteamLobby::Open; });
+        assert(!steam_lobby().host && steam_lobby().players.size() == 2 && steam_lobby().players[0].host && !steam_lobby().players[1].ready);
+        assert(steam_lobby().pick == "Riga");
+        steam_set_ready(true);
+        wait("the host's level", [] { return steam_host_runs(); });
+        talk(s, 0xF0000001);
+        // the host's next invite comes while we play, so the session ends first
+        g_status.phase = CoopPhase::Playing;
+        const uint64_t lobby = g_id;
+        g_id = 0;  // as if it was another lobby
+        g_invite = lobby;
+        wait("the end of the session", [] { return g_left == 1 && !steam_in_lobby(); });
+        for (int i = 0; i < 40; ++i) { frame(); Sleep(10); }
+        assert(g_left == 1 && !steam_in_lobby());
+        g_status.phase = CoopPhase::Menu;
+        SteamAPI_ISteamMatchmaking_LeaveLobby(g_match, lobby);
+        wait("the lobby again", [] { return steam_in_lobby(); });
+        for (int i = 0; i < 60; ++i) { frame(); Sleep(10); }  // the host looks every 250 ms
+        // a lobby that is ready only after we gave up on it must not keep us in
+        steam_leave_lobby();
+        steam_create_lobby();
+        steam_leave_lobby();
+        for (int i = 0; i < 40; ++i) { SteamAPI_RunCallbacks(); frame(); Sleep(10); }
+        assert(!g_id && !SteamAPI_ISteamMatchmaking_GetLobbyOwner(g_match, 5002));
+    }
+    printf("%s fine\n", host ? "host" : "partner");
+}
+}  // namespace metro_coop
+
+int main(int argc, char** argv) {
+    setvbuf(stdout, nullptr, _IONBF, 0);
+    if (argc > 1) return metro_coop::play(false), 0;
+    SetEnvironmentVariableA("METRO_COOP_MOCK_NET", "30 5");
+    SetEnvironmentVariableA("METRO_COOP_MOCK_SLOT", "2");
+    STARTUPINFOA si = {sizeof(si)};
+    PROCESS_INFORMATION pi = {};
+    std::string cmd = std::string("\"") + argv[0] + "\" partner";
+    assert(CreateProcessA(nullptr, cmd.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi));
+    SetEnvironmentVariableA("METRO_COOP_MOCK_SLOT", "1");
+    metro_coop::play(true);
+    DWORD code = 1;
+    WaitForSingleObject(pi.hProcess, 20000);
+    GetExitCodeProcess(pi.hProcess, &code);
+    return (int)code;
+}
