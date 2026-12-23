@@ -1,0 +1,36 @@
+#pragma once
+// The contract between the engine code and the in-game UI: what the session is doing right now, short messages for the
+// player, and a way to run commands. Everything here can be called from any thread.
+#include <string>
+#include <vector>
+
+namespace metro_coop {
+
+enum class CoopPhase {
+    Menu,        // title screen or main menu, no session
+    Level,       // a single-player level runs, not hosting
+    Hosting,     // hosting, nobody else connected
+    Connecting,  // client: waiting for the host's answer
+    Loading,     // this game loads a level
+    Waiting,     // the world is held until the other player is ready
+    Playing,     // both players are in the level
+};
+
+struct CoopStatus {
+    CoopPhase phase = CoopPhase::Menu;
+    bool host = false;   // this game runs the server
+    int players = 1;     // players in the session, us included
+    std::string level;   // e.g. "l04_riga"; empty in the menu
+    int ping_ms = -1;    // round trip to the other player, -1 = unknown
+};
+CoopStatus coop_status();
+
+// Short messages for the player ("Player 2 joined"). coop_notice() adds one, the UI takes them, oldest first.
+void coop_notice(const std::string& text);
+std::vector<std::string> coop_take_notices();
+
+// Runs ';'-separated commands like exec_on_start does, after whatever is still queued: "@host", "@join <ip>",
+// "@tohost", "gameload <save>", "disconnect;server;map 2033\\l04_riga" (dllmain.cpp).
+void coop_run(const std::string& commands);
+
+}  // namespace metro_coop

@@ -3,8 +3,12 @@
 // copies can run on one PC) and injects the DLL. The DLL then hosts once a level is loaded, or joins from the menu.
 // Command line (tests): MetroCoopLauncher.exe --host | --join <address>  [--second]   (exit code 0 = started)
 #include <windows.h>
+#include <bcrypt.h>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <string>
+#include <vector>
 
 #include "inject.h"
 
@@ -19,6 +23,18 @@ static fs::path find_game() {
     return {};
 }
 
+// The mod uses fixed addresses of one metro.exe build; with any other the game would just crash.
+static bool supported_game(const fs::path& exe) {
+    static const char* kSha256 = "097df1a2be592e652e5f082bb7ecbcf4043d159034f65d2ec6ed34b7efb96f31";
+    std::ifstream f(exe, std::ios::binary);
+    std::vector<char> data{std::istreambuf_iterator<char>(f), {}};
+    UCHAR h[32];
+    if (BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, (PUCHAR)data.data(), (ULONG)data.size(), h, 32)) return false;
+    char hex[65];
+    for (int i = 0; i < 32; ++i) snprintf(hex + 2 * i, 3, "%02x", h[i]);
+    return !strcmp(hex, kSha256);
+}
+
 // Hostname / IPv4 characters only: the address ends up in the DLL's ';'-separated command list.
 static bool valid_address(const std::wstring& a) {
     if (a.empty() || a.size() > 253) return false;
@@ -31,6 +47,9 @@ static bool valid_address(const std::wstring& a) {
 static std::wstring start(bool host, const std::wstring& address, bool second) {
     fs::path exe = find_game(), dll = g_dir / L"metro_coop.dll", ini = g_dir / L"metro_coop.ini";
     if (exe.empty()) return L"metro.exe not found. Put the metro_coop folder into the game folder.";
+    if (!supported_game(exe))
+        return L"This metro.exe is not the build the mod supports (Next-Gen update, without SteamStub).\n"
+               L"See \"Game identity\" in the README.";
     if (!fs::exists(dll)) return L"metro_coop.dll not found next to the launcher.";
     if (!host && !valid_address(address)) return L"Enter the host's IP address (for example 192.168.1.20).";
     const wchar_t* s = L"coop";

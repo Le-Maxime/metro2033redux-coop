@@ -9,11 +9,14 @@
 #include <atomic>
 #include <cstdint>
 #include <fstream>
+#include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 
 #include "engine.h"
 #include "logger.h"
+#include "status.h"
 
 namespace metro_coop {
 
@@ -96,9 +99,8 @@ public:
                 macro = "@title Metro Redux [client];connect " + trim(c.substr(6)) +
                         ";@wait_log mapstate_loaded_and_waiting 60;@mp 1;@wait 1;@finish_load;@wait 1;@unpause_all"
                         // both bodies spawn on one spot (the client then sees the host's gun inside its own view):
-                        // once our body arrives, step 1.2 m in front of the host (open in Hunter and l19; behind the
-                        // Hunter start is a wall)
-                        ";@wait_log pid== 60;@wait 1;@goto s0 1.2;@place right";
+                        // once our body arrives, step next to the host
+                        ";@wait_log pid== 60;@wait 1;@tohost;@place right";
             if (!macro.empty()) {
                 if (pos_ > cmds_.size()) pos_ = cmds_.size();  // macro was the last command
                 cmds_.insert(pos_, macro + ";");
@@ -147,6 +149,13 @@ private:
     uint64_t next_ms_, wait_deadline_ = 0, next_press_ = 0;
 };
 
+static std::mutex g_run_mtx;
+static std::string g_run_queue;  // coop_run() -> main loop
+void coop_run(const std::string& commands) {
+    std::lock_guard<std::mutex> lk(g_run_mtx);
+    g_run_queue += commands + ";";
+}
+
 static HMODULE g_module = nullptr;
 
 // Folder of metro_coop.dll, with a trailing backslash: config and logs live next to the DLL (in the game folder).
@@ -190,8 +199,9 @@ static DWORD WINAPI main_thread(LPVOID) {
     uint64_t start_ms = GetTickCount64();
     g_running = true;
     for (uint64_t tick = 1; g_running; ++tick) {
-        // F9 = host (on a loaded single-player level), F11 = join join_address (F10 hung the client during connect: the game uses it); only while our window is in front
-        static bool f9 = false, f11 = false;
+        // F9 = host (on a loaded single-player level), F11 = join join_address (F10 hung the client during connect: the game uses it),
+        // F8 = client: jump to the host; only while our window is in front
+        static bool f8 = false, f9 = false, f11 = false;
         bool front = false;
         DWORD pid = 0;
         if (HWND fg = (HWND)engine_real_foreground_window()) GetWindowThreadProcessId(fg, &pid);
@@ -200,7 +210,9 @@ static DWORD WINAPI main_thread(LPVOID) {
         bool k9 = front && (GetAsyncKeyState(VK_F9) & 0x8000), k11 = front && (GetAsyncKeyState(VK_F11) & 0x8000);
         if (k9 && !f9) { LOG_INFO("hotkey F9: host"); exec.push("@host"); }
         if (k11 && !f11) { LOG_INFO("hotkey F11: join " + cfg.join_address); exec.push("@join " + cfg.join_address); }
-        f9 = k9; f11 = k11;
+        bool k8 = front && (GetAsyncKeyState(VK_F8) & 0x8000);
+        if (k8 && !f8) { LOG_INFO("hotkey F8: to the host"); engine_exec("@tohost"); }
+        f8 = k8; f9 = k9; f11 = k11;
         // the menu is the 1st level start, but only once someone presses a key at the title screen; joining from the
         // title screen works too (smoke test), so "join" also fires after ~25 s
         if (!auto_done && (engine_level_starts() >= (cfg.mode == "host" ? 2 : 1) ||
@@ -298,6 +310,10 @@ static DWORD WINAPI main_thread(LPVOID) {
                 LOG_INFO("cmd.txt: " + all);
                 exec.push(all);
             }
+        }
+        {
+            std::lock_guard<std::mutex> lk(g_run_mtx);
+            if (!g_run_queue.empty()) exec.push(std::exchange(g_run_queue, {}));
         }
         exec.tick();
         engine_tick();

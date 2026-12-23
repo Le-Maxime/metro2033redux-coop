@@ -4,6 +4,7 @@
 //   console->vtbl[0x40/8](console, const char* cmd)                 - execute command string (used for "-map"/"-server")
 #include "engine.h"
 #include "logger.h"
+#include "status.h"
 #include "MinHook.h"
 
 #include <windows.h>
@@ -14,6 +15,8 @@
 #include <mutex>
 #include <vector>
 #include <unordered_map>
+#include <algorithm>
+#include <utility>
 #include <atomic>
 #include <optional>
 #include <bitset>
@@ -33,6 +36,7 @@ static bool install_player_slot_fix();
 static void install_netframe_counter();
 static bool g_minimal = false;  // `metro_coop/minimal`: automation hooks only (see engine_init)
 static int holster_stray(uint8_t* e, int mode);
+static int local_slot();
 static void engine_watch_net_time();
 void engine_watch_write(uintptr_t addr);
 static void pad_command(const std::string& args);
@@ -120,7 +124,6 @@ static void install_save_skip(uint8_t* exe) {
 // .player data (AV RVA 0x3CA468, FINDINGS 5.11). So a client in a session skips it and counts the host as gone:
 // dllmain restarts it and it joins the host's new level like after a host death.
 // Session 13: instead it follows in this process (g_level_follow above); the restart is the fallback.
-static int local_slot();
 static void act_run_local(const std::string& args);  // "@act <0|1> <ordinal> <name>"
 static void act_pending_run();
 static void msg_forget_peers();
@@ -272,6 +275,19 @@ bool engine_wait_log_hit() { return g_wait_hit; }
 static std::atomic<int> g_level_starts{0};
 int engine_level_starts() { return g_level_starts; }
 static std::atomic<int> g_level_loads{0};  // "loading content\maps\<level>\level": a level load begins (before its blocks)
+static std::mutex g_status_mtx;
+static std::string g_level_name;                  // e.g. "l04_riga"; empty = the menu (g_status_mtx)
+static std::vector<std::string> g_notices;        // for the UI (g_status_mtx)
+static std::atomic<bool> g_level_running{false};  // the last level load has finished
+static std::atomic<int> g_ping_ms{-1};            // last ping -> pong time
+static std::atomic<uint64_t> g_ping_at{0};
+static void level_loading(const char* path) {     // path = "2033\l04_riga\level"
+    std::string p(path);
+    size_t a = p.find('\\'), b = a == std::string::npos ? a : p.find('\\', a + 1);
+    std::lock_guard<std::mutex> lk(g_status_mtx);
+    g_level_name = b == std::string::npos ? "" : p.substr(a + 1, b - a - 1);
+    g_level_running = false;
+}
 
 // Name of an entity (+0x110 -> string object, chars at +0x14); "?" if unreadable. Diagnostics only.
 static const char* entity_name(uint8_t* e) {
@@ -302,8 +318,12 @@ static uint8_t* controlled() {
 static int local_slot() { return g_players ? *(int32_t*)((uint8_t*)g_players - 0x18 + 8) : -1; }
 
 static void __fastcall slog_hook(const char* s) {
-    if (s && strstr(s, "loading content\\maps\\")) ++g_level_loads;
-    if (s && strstr(s, "loader_finish: mapstate_running")) ++g_level_starts, g_body_ids.reset();  // new level: old body gone
+    if (const char* m = s ? strstr(s, "loading content\\maps\\") : nullptr) ++g_level_loads, level_loading(m + 21);
+    if (s && strstr(s, "loader_finish: mapstate_running")) {
+        ++g_level_starts;
+        g_level_running = true;
+        g_body_ids.reset();  // new level: old body gone
+    }
     if (s && g_save_since && strstr(s, "total : gamesave")) save_restore_flag("serialized");
     if (s && !g_wait_hit) {
         std::lock_guard<std::mutex> lock(g_wait_mutex);
@@ -482,6 +502,53 @@ static uint8_t* parent_of(uint8_t* e) {
     void** ph = *(void***)(e + 0x118);
     return ph && *ph ? (uint8_t*)*ph - 0xA0 : nullptr;
 }
+// Client: the host's body, else null.
+static uint8_t* host_body() {
+    if (local_slot() < 1 || g_players->size < 2) return nullptr;
+    return entity_by_id(*(uint16_t*)((uint8_t*)g_players->array + 0x64));
+}
+// Client: the host's last footsteps, one point per 1.2 m walked. A spot the host stood on is free floor, so that is
+// where our body goes when it has to join the host (new body, F8, too far behind); 1.2 m in front of the host, the
+// fallback while it hasn't walked yet or rides something, can be inside a wall.
+static float g_steps[3][3] = {};  // [0] = newest
+static int g_steps_n = 0;
+static void track_host() {
+    uint8_t* h = host_body();
+    if (!h) { g_steps_n = 0; return; }
+    float* p = (float*)(h + 0xF0);
+    float d2 = 0;
+    if (g_steps_n) for (int i = 0; i < 3; ++i) d2 += (p[i] - g_steps[0][i]) * (p[i] - g_steps[0][i]);
+    if (g_steps_n && d2 < 1.44f) return;
+    if (d2 > 25) g_steps_n = 0;  // teleported or a new level: the old steps are elsewhere
+    memmove(g_steps[1], g_steps[0], sizeof(g_steps[0]) * 2);
+    memcpy(g_steps[0], p, 12);
+    if (g_steps_n < 3) ++g_steps_n;
+}
+static void go_to_host() {
+    uint8_t *h = host_body(), *e = controlled();
+    if (!h || !e || h == e) return;
+    float* p = (float*)(h + 0xF0);
+    alignas(16) float m[16];
+    memcpy(m, h + 0xC0, sizeof(m));  // face the same way as the host
+    m[3] = m[7] = m[11] = 0; m[15] = 1;
+    int k = 0;
+    for (; k < g_steps_n; ++k) {
+        float dx = g_steps[k][0] - p[0], dz = g_steps[k][2] - p[2];
+        if (dx * dx + dz * dz > 1 && dx * dx + dz * dz < 16) break;
+    }
+    bool step = k < g_steps_n && !parent_of(h);
+    if (step) memcpy(m + 12, g_steps[k], 12);
+    else {
+        float fl = sqrtf(m[8] * m[8] + m[10] * m[10]);
+        if (fl < 1e-3f) fl = 1;
+        m[12] = p[0] + m[8] / fl * 1.2f; m[13] = p[1]; m[14] = p[2] + m[10] / fl * 1.2f;
+    }
+    using set_xform_t = void(__fastcall*)(void*, float*, int);
+    (*(set_xform_t**)e)[0x190 / 8](e, m, 0);
+    char b[128];
+    snprintf(b, sizeof(b), "engine: to host: (%.1f,%.1f,%.1f), %s", m[12], m[13], m[14], step ? "its footsteps" : "1.2 m in front");
+    LOG_INFO(b);
+}
 static void ride_follow() {
     static uint8_t* ride = nullptr;  // parent we follow
     static float off[3] = {}, start[3] = {};
@@ -622,7 +689,7 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
     }
     if (g_players && g_players->size >= 2) {
         if (!main_tid) main_tid = game_window_thread();
-        if (GetCurrentThreadId() == main_tid) ride_follow();
+        if (GetCurrentThreadId() == main_tid) track_host(), ride_follow();
     }
     if (g_cmd_pending) {
         if (!main_tid) main_tid = game_window_thread();
@@ -1184,6 +1251,7 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                     g_spawn_slot = slot;
                     continue;
                 }
+                if (c == "@tohost") { go_to_host(); continue; }  // client: next to the host, on its own footsteps
                 if (c.rfind("@goto ", 0) == 0) {
                     // "@goto <id hex|s<slot>> <dist>": put the controlled entity <dist> m in front of entity <id>.
                     // Guess: matrix rows at +0xC0 right, +0xD0 up, +0xE0 forward, +0xF0 position.
@@ -1342,8 +1410,6 @@ void engine_tick() {
     }
     if (fix_slot >= 0 && GetTickCount64() >= fix_at) { engine_exec("@fix_ammo s" + std::to_string(fix_slot)); fix_slot = -1; }
     // Client: a respawned body appears on the host's spot; step away like the @join macro does for the first body.
-    // shortcut: fixed 1.2 m in front of the host; level geometry can block it (in l19 a 2.5 m spot was inside an
-    // obstacle at x ~223 and the body could turn but not walk). Upgrade: pick a free spot (nav mesh / spawn points).
     static uint8_t* last_ctl = nullptr;
     uint8_t* lvl = *(uint8_t**)((uint8_t*)GetModuleHandleA(nullptr) + 0xFBD820);  // shortcut: fixed RVA
     uint8_t* ctl = lvl ? *(uint8_t**)(lvl + 0x38) : nullptr;
@@ -1352,7 +1418,7 @@ void engine_tick() {
     static uint64_t wpn_fix_at = 0;
     static int wpn_fix_left = 0;
     if (ctl && last_ctl && ctl != last_ctl && local > 0) {
-        engine_exec("@goto s0 1.2");
+        engine_exec("@tohost");
         engine_exec("@fix_ammo s" + std::to_string(local));
         wpn_fix_at = GetTickCount64() + 3000; wpn_fix_left = 2;
     }
@@ -1361,6 +1427,21 @@ void engine_tick() {
         wpn_fix_at = GetTickCount64() + 3000; --wpn_fix_left;
     }
     if (ctl) last_ctl = ctl;
+    // Client: left far behind (a door or lift that only moved on the host's side, a scripted teleport of the host, a
+    // cutscene): join the host again. The host's script drives the story, so staying behind helps nobody.
+    // shortcut: fixed 60 m for 6 s; make it a config key if a level needs players further apart.
+    static uint64_t far_since = 0;
+    if (uint8_t* h = ctl && engine_client_in_session() ? host_body() : nullptr) {
+        float d2 = 0;
+        for (int i = 0; i < 3; ++i) { float d = *(float*)(h + 0xF0 + 4 * i) - *(float*)(ctl + 0xF0 + 4 * i); d2 += d * d; }
+        if (d2 < 3600 || *(float*)(ctl + 0x308) <= 0) far_since = 0;
+        else if (!far_since) far_since = GetTickCount64();
+        else if (GetTickCount64() - far_since > 6000) {
+            far_since = 0;
+            LOG_INFO("engine: far behind the host, joining it");
+            engine_exec("@tohost");
+        }
+    } else far_since = 0;
     // Host: respawn a joiner whose body died (health float entity+0x308 <= 0), 5 s after death.
     // shortcut: fixed 5 s, respawns on the host's spot; upgrade with a respawn point / delay setting.
     static uint64_t dead_since[8] = {};
@@ -1402,6 +1483,17 @@ static int __fastcall noplayer_hook(void* obj, int id, void* a3, int use_player,
     uint8_t* lvl = *(uint8_t**)((uint8_t*)GetModuleHandleA(nullptr) + 0xFBD820);  // shortcut: fixed RVA
     if (use_player && (!lvl || !*(void**)(lvl + 0x38))) use_player = 0;
     return g_noplayer_orig(obj, id, a3, use_player, flag);
+}
+
+// RVA 0x4307C0 (entity* f(block, mp)): "the player" for 49 script blocks. With the MP flag on it takes the player from
+// the block's own owner entity (vtbl+0xD20), which a single-player level's script doesn't have, and the blocks use the
+// null result unchecked (l00_intro's end of the opening scene killed the host at RVA 0x411CE2). Fall back to what it
+// does in single player: the player this instance controls.
+using block_player_t = void*(__fastcall*)(void*, int);
+static block_player_t g_block_player_orig = nullptr;
+static void* __fastcall block_player_hook(void* block, int mp) {
+    void* p = g_block_player_orig(block, mp);
+    return p || !mp ? p : g_block_player_orig(block, 0);
 }
 
 // RVA 0x360FD0: per-frame update of an entity that tracks the player (in l19_defence) reads *(g_level+0x38)+0xF0
@@ -1616,6 +1708,11 @@ static bool install_player_slot_fix() {
         MH_EnableHook((LPVOID)*tr) == MH_OK)
         LOG_INFO("engine: player-tracker guard installed");
     else LOG_ERROR("engine: player-tracker guard pattern not found");
+    auto bp = find("40 53 57 41 56 48 83 EC 20 33 DB 89 5C 24 48 48 85 C9 74 06 48 8B 79 58 EB 02 33 FF 85 D2");
+    if (bp && MH_CreateHook((LPVOID)*bp, (LPVOID)&block_player_hook, (LPVOID*)&g_block_player_orig) == MH_OK &&
+        MH_EnableHook((LPVOID)*bp) == MH_OK)
+        LOG_INFO("engine: script-block player fallback installed");
+    else LOG_ERROR("engine: script-block player pattern not found");
     auto ab = find("40 55 41 54 41 55 48 83 EC 40 0F B7 81 12 01 00 00 33 ED 48 89 51 10 4C 8B E9 4D 8B A0 70 0B 00 00");
     if (ab && MH_CreateHook((LPVOID)*ab, (LPVOID)&ammo_bind_hook, (LPVOID*)&g_ammo_bind_orig) == MH_OK &&
         MH_EnableHook((LPVOID)*ab) == MH_OK)
@@ -1745,6 +1842,7 @@ static void msg_handle(void* peer, const uint8_t* p, size_t len) {
         if (logged++ < 20) LOG_INFO("coopmsg ping seq=" + std::to_string(seq) + " -> pong");
         engine_msg_send(MSG_PONG, &seq, 4);  // sent from the engine's send path, see msg_flush
     } else if (type == MSG_PONG && n >= 4) {
+        g_ping_ms = (int)(GetTickCount64() - g_ping_at);
         if (logged++ < 20) LOG_INFO("coopmsg pong seq=" + std::to_string(*(const uint32_t*)body));
     } else if (type == MSG_LEVEL) {  // host: its new level is up and hosted
         LOG_INFO(std::string("coopmsg level ready") + (g_level_follow ? "" : " (not following, ignored)"));
@@ -1778,7 +1876,7 @@ static void msg_flush() {
     static uint64_t next_ping = 0;
     static uint32_t seq = 0;
     uint64_t now = GetTickCount64();
-    if (now >= next_ping) { next_ping = now + 5000; ++seq; msg_send_all(msg_make(MSG_PING, &seq, 4)); }
+    if (now >= next_ping) { next_ping = now + 5000; ++seq; g_ping_at = now; msg_send_all(msg_make(MSG_PING, &seq, 4)); }
 }
 
 bool engine_msg_send(uint8_t type, const void* data, size_t len) {
@@ -2282,6 +2380,32 @@ bool engine_level_following() { return g_level_follow; }
 bool engine_level_ready() { return g_level_ready.exchange(false); }
 bool engine_hosting() {  // net_core.host is a real ENet host (1 = local-only marker) and we are slot 0
     return g_players && *(uintptr_t*)((uint8_t*)g_players - 0x18) > 1 && local_slot() == 0;
+}
+
+CoopStatus coop_status() {
+    CoopStatus st;
+    {
+        std::lock_guard<std::mutex> lk(g_status_mtx);
+        st.level = g_level_name;
+    }
+    st.host = engine_hosting();
+    st.players = g_players && g_mp_flag && *g_mp_flag ? (std::max)(1, (int)g_players->size) : 1;
+    st.ping_ms = g_ping_ms;
+    if (g_level_follow || (!g_level_running && !st.level.empty())) st.phase = CoopPhase::Loading;
+    else if (st.host) st.phase = st.players > 1 ? CoopPhase::Playing : CoopPhase::Hosting;
+    else if (engine_client_in_session()) st.phase = CoopPhase::Playing;
+    else if (g_mp_flag && *g_mp_flag) st.phase = CoopPhase::Connecting;
+    else st.phase = st.level.empty() ? CoopPhase::Menu : CoopPhase::Level;
+    return st;
+}
+void coop_notice(const std::string& text) {
+    LOG_INFO("notice: " + text);
+    std::lock_guard<std::mutex> lk(g_status_mtx);
+    if (g_notices.size() < 16) g_notices.push_back(text);
+}
+std::vector<std::string> coop_take_notices() {
+    std::lock_guard<std::mutex> lk(g_status_mtx);
+    return std::exchange(g_notices, {});
 }
 
 bool engine_exec(const std::string& cmd) {
