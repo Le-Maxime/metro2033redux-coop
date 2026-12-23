@@ -155,9 +155,9 @@ public:
             if (c == "@host_next") host_next = true;
             else if (c == "@pass_title") { pass_title_ = !engine_level_starts(); next_ms_ = now + 500; if (pass_title_) return; }
             else if (c == "@hb") LOG_INFO("heartbeat: " + engine_stats());  // tests: state now, not at the next 10 s beat
-            else if (c.rfind("@key ", 0) == 0) {  // "@key <code hex> <ms>"
-                const uint32_t key = strtoul(c.c_str() + 5, &end, 16);
-                ui_press_key(key, strtoul(end, nullptr, 10));
+            else if (c.rfind("@key ", 0) == 0) {  // "@key <code hex> <ms> [delay ms]"
+                const uint32_t key = strtoul(c.c_str() + 5, &end, 16), ms = strtoul(end, &end, 10);
+                ui_press_key(key, ms, strtoul(end, nullptr, 10));
             } else if (c.rfind("@mouse ", 0) == 0) {  // tests: "@mouse <x> <y>" in the co-op menu
                 const float x = strtof(c.c_str() + 7, &end);
                 ui_move_mouse(x, strtof(end, nullptr));

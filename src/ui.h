@@ -10,7 +10,7 @@ void ui_init(const std::string& ini);
 
 // Presses a key through the engine's own key handling, so it works without the window's focus. key: the engine's key
 // code, see the Key enum in ui.cpp. Used by the menu to pass the title screen, and by tests ("@key").
-void ui_press_key(uint32_t key, uint32_t ms);
+void ui_press_key(uint32_t key, uint32_t ms, uint32_t delay_ms = 0);
 // Tests ("@mouse <x> <y>"): moves the menu's cursor to this pixel.
 void ui_move_mouse(float x, float y);
 

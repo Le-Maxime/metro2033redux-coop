@@ -204,7 +204,7 @@ In `<game dir>\metro_coop\`, next to the DLL. Created with defaults on first run
 | `@wait_log <text> [timeout_s]` | pause until an engine log line contains `<text>` (default 120 s) |
 | `@skip_video [timeout_s]` | press pad A every second until a video is skipped |
 | `@pad <buttons hex> <lx> <ly> <ms> [rx ry lt rt]` | fake XInput pad 0 (A=1000 B=2000 X=4000 Y=8000 START=0010); right stick turns the camera; triggers 0..255 (RT = fire) |
-| `@key <code hex> <ms>` / `@mouse <x> <y>` | tests: press a key (DirectInput code), point at a pixel in the co-op menu |
+| `@key <code hex> <ms> [delay ms]` / `@mouse <x> <y>` | tests: press a key (DirectInput code), at once or later; point at a pixel in the co-op menu |
 | `@mp <0/1>` | set the engine's multiplayer flag |
 | `@finish_load` | finish a level load (same as the "press any key" after loading) |
 | `@unpause_all` | pop every engine pause (a pause left from startup freezes the game clock) |

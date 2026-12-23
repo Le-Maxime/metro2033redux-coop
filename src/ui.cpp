@@ -170,12 +170,12 @@ static struct MenuInput {
     virtual uint32_t wants_repeat(uint32_t, uint32_t) { return 0; }
 } g_receiver;
 
-struct Press { uint32_t key, ms; uint64_t until; };  // until: 0 = not pressed yet
+struct Press { uint32_t key, ms; uint64_t from, until; };  // until: 0 = not pressed yet
 static std::vector<Press> g_presses;
-void ui_press_key(uint32_t key, uint32_t ms) {
+void ui_press_key(uint32_t key, uint32_t ms, uint32_t delay_ms) {
     if (key >= 0x120) return;  // size of the key table
     std::lock_guard<std::mutex> lk(g_mtx);
-    g_presses.push_back({key, ms, 0});
+    g_presses.push_back({key, ms, GetTickCount64() + delay_ms, 0});
 }
 void ui_move_mouse(float x, float y) { g_receiver.mouse_move((x - g_mx) / (std::max)(1.f, g_view_h / 1080), (y - g_my) / (std::max)(1.f, g_view_h / 1080), 0, 0); }
 
@@ -202,6 +202,7 @@ static uint64_t __fastcall update_hook(uint8_t* input, uint8_t* idle) {
         std::lock_guard<std::mutex> lk(g_mtx);
         const uint64_t now = GetTickCount64();
         for (auto& p : g_presses) {
+            if (now < p.from) continue;
             if (!p.until) { p.until = now + p.ms; changes.push_back({p.key, 0x80}); }
             else if (now >= p.until) { changes.push_back({p.key, 0}); p.key = 0; }
         }
