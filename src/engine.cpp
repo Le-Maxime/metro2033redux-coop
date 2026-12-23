@@ -218,9 +218,26 @@ static int drop_dead_timers() {
     for (int i = 0; i < n; ++i) ((uint64_t(__fastcall*)(void*, void*))(exe + 0x694200))(list, dead[i]);
     return n;
 }
+// A player's own inventory (vtable RVA 0xB2D218) saves one byte more, _fsm_update_mode at its end, than the inventory of
+// somebody else's body (vtable RVA 0xB2CF10) loads. The joiner loads the host's body as the latter, so it read everything
+// after that byte shifted by one. Often it got back in step by luck; with a crosshair spread of 0 it crashed.
+using inv_save_t = uint64_t(__fastcall*)(void*, uint8_t**);
+static inv_save_t g_inv_save_orig = nullptr;
+static std::atomic<bool> g_join_save{false};
+static uint64_t __fastcall inv_save_hook(void* inv, uint8_t** stream) {
+    uint64_t r = g_inv_save_orig(inv, stream);
+    if (g_join_save) --*(uint8_t**)(*(uint8_t**)(*stream + 0x90) + 8);  // the buffer's write position
+    return r;
+}
 static uint32_t __fastcall serialize_hook(void* mgr, void* buf, uint32_t mode) {
     if (int n = drop_dead_timers()) LOG_INFO("engine: saving without " + std::to_string(n) + " timed calls of deleted scripts");
-    if (mode == 1) act_replay_make();
+    if (mode == 1) {
+        act_replay_make();
+        g_join_save = true;
+        uint32_t r = g_serialize_orig(mgr, buf, mode);
+        g_join_save = false;
+        return r;
+    }
     if (mode != 0 || !g_mp_flag || !*g_mp_flag || local_slot() != 0) return g_serialize_orig(mgr, buf, mode);
     if (*(uint16_t*)((uint8_t*)g_players - 0x18 + 0x112)) return 0;
     *g_mp_flag = 0;
@@ -284,6 +301,10 @@ static void install_save_hook() {
         MH_CreateHook(exe + 0x6756D0, (LPVOID)&serialize_hook, (LPVOID*)&g_serialize_orig) != MH_OK ||
         MH_EnableHook(exe + 0x6756D0) != MH_OK)
         LOG_ERROR("engine: serialize hook failed");
+    if (memcmp(exe + 0x4E1FE0, "\x48\x89\x5C\x24\x08\x48\x89\x74\x24\x10\x57\x48\x83\xEC\x20\x48\x8B\xF9", 18) != 0 ||
+        MH_CreateHook(exe + 0x4E1FE0, (LPVOID)&inv_save_hook, (LPVOID*)&g_inv_save_orig) != MH_OK ||
+        MH_EnableHook(exe + 0x4E1FE0) != MH_OK)
+        LOG_ERROR("engine: inventory save hook failed");
     if (memcmp(exe + 0x7531B0, "\x40\x56\x57\x41\x57\xB8\x10\x11\x00\x00", 10) != 0 ||
         MH_CreateHook(exe + 0x7531B0, (LPVOID)&script_block_hook, (LPVOID*)&g_script_block_orig) != MH_OK ||
         MH_EnableHook(exe + 0x7531B0) != MH_OK)
