@@ -420,9 +420,10 @@ static void begin_page(const std::string& title) {
     const int step = g_ev == EV_UP ? g_rows - 1 : g_ev == EV_DOWN ? 1 : 0;
     g_sel = (std::clamp(g_sel, 0, g_rows - 1) + step) % g_rows;
     for (int i = 0; i < g_rows && is_note(g_sel); ++i) g_sel = (g_sel + (step ? step : 1)) % g_rows;
-    int top = g_sel;
-    while (top > 0 && is_note(top - 1)) --top;  // the heading above the first entry stays in view
-    g_first = std::clamp(g_first, (std::max)(0, g_sel - kVisible + 1), top);
+    int top = g_sel, bottom = g_sel;
+    while (top > 0 && is_note(top - 1)) --top;  // the heading above the first entry stays in view, and the text below the last
+    while (bottom < g_rows - 1 && is_note(bottom + 1)) ++bottom;
+    g_first = std::clamp(g_first, (std::max)(0, bottom - kVisible + 1), top);
     g_row = 0;
     g_new_notes = 0;
 }
@@ -513,21 +514,30 @@ static void metro_line(int level) {
     g_detail_y += h + 18;
 }
 
+// The save folder, asked through Steam as the game does it.
+template <class F> static F steam_function(const char* name) {
+    HMODULE steam = GetModuleHandleA("steam_api64.dll");
+    return steam ? (F)GetProcAddress(steam, name) : nullptr;
+}
+static void* steam_storage() {
+    for (const char* version : {"SteamAPI_SteamRemoteStorage_v016", "SteamAPI_SteamRemoteStorage_v014"})
+        if (auto get = steam_function<void* (*)()>(version))
+            if (void* storage = get()) return storage;
+    return nullptr;
+}
+
 struct Save { std::string name; int64_t time = 0; std::string level; };
 // The newest checkpoint: the game's own, one written while hosting, or the state saved when hosting began.
 static Save newest_save() {
     Save best{"auto_save"};
-    HMODULE steam = GetModuleHandleA("steam_api64.dll");
-    auto time_of = steam ? (int64_t(*)(void*, const char*))GetProcAddress(steam, "SteamAPI_ISteamRemoteStorage_GetFileTimestamp") : nullptr;
-    void* storage = nullptr;
-    for (const char* version : {"SteamAPI_SteamRemoteStorage_v016", "SteamAPI_SteamRemoteStorage_v014"})
-        if (auto get = !storage && time_of ? (void* (*)())GetProcAddress(steam, version) : nullptr) storage = get();
-    if (!storage) return best;
+    void* storage = steam_storage();
+    auto time_of = steam_function<int64_t (*)(void*, const char*)>("SteamAPI_ISteamRemoteStorage_GetFileTimestamp");
+    if (!storage || !time_of) return best;
     for (const char* name : {"auto_save", "coop_auto_save", "coop_session"})
         if (int64_t t = time_of(storage, (std::string("2033_") + name).c_str()); t > best.time) best = {name, t};
     // a save begins with its level's path, "2033\l04_riga", readable also in a packed one
     char head[160] = {};
-    if (auto read = (int32_t(*)(void*, const char*, void*, int32_t))GetProcAddress(steam, "SteamAPI_ISteamRemoteStorage_FileRead"))
+    if (auto read = steam_function<int32_t (*)(void*, const char*, void*, int32_t)>("SteamAPI_ISteamRemoteStorage_FileRead"))
         read(storage, ("2033_" + best.name).c_str(), head, sizeof(head));
     for (auto& l : kLevels) {
         const std::string path = std::string("2033\\") + l.id;
@@ -544,6 +554,22 @@ static const Save& checkpoint() {
 }
 
 std::string ui_newest_save() { return newest_save().name; }
+
+// The levels a host can start: those the story has reached, looked up every two seconds. When a level ends, the game writes the
+// player's belongings to "2033_<next level>.player", and its own CHAPTERS menu goes by these files. Without them the player
+// starts with nothing and suffocates on the surface. The first two levels need none; without Steam nobody knows, so all.
+static const std::vector<int>& reached_levels() {
+    static std::vector<int> levels;
+    static uint64_t next = 0;
+    if (GetTickCount64() < next) return levels;
+    next = GetTickCount64() + 2000;
+    levels.clear();
+    void* storage = steam_storage();
+    auto exists = steam_function<bool (*)(void*, const char*)>("SteamAPI_ISteamRemoteStorage_FileExists");
+    for (int i = 0; i < (int)std::size(kLevels); ++i)
+        if (i < 2 || !storage || !exists || exists(storage, (std::string("2033_") + kLevels[i].id + ".player").c_str())) levels.push_back(i);
+    return levels;
+}
 
 static void host(const std::string& commands) {
     g_hosting = true;
@@ -726,7 +752,7 @@ static void page_lan(const CoopStatus& st) {
 
     detail("WITHOUT STEAM");
     if (level && g_sel == 0) para("Your partner can join you right here, in the level you are playing now.");
-    else if (g_sel == (int)level) para("You play your story and your partner joins it. Go on from your last checkpoint or start any level.");
+    else if (g_sel == (int)level) para("You play your story and your partner joins it. Go on from your last checkpoint or start a level you have reached.");
     else para("Join your partner's story. Their game appears in a list if you are on the same network, or you type in their address.");
 }
 
@@ -742,8 +768,9 @@ static void page_host(const CoopStatus& st) {
     if (here && row("THIS LEVEL")) choose({Pick::Here});
     if (row("LAST CHECKPOINT", "", save.time != 0)) choose({Pick::Checkpoint});
     if (row("USE THE GAME'S MENU")) choose({Pick::GameMenu});
-    for (int i = 0; i < (int)std::size(kLevels); ++i)
-        if (row(kLevels[i].name, chapter_name(kLevels[i].chapter))) choose({Pick::Level, i});
+    const std::vector<int>& levels = reached_levels();
+    for (int i : levels) if (row(kLevels[i].name, chapter_name(kLevels[i].chapter))) choose({Pick::Level, i});
+    if (levels.size() < std::size(kLevels)) note("More levels appear once you reach them");
     if (end_page(lobby ? "SELECT" : "START", "BACK")) go(lobby ? P_MAIN : P_LAN);
 
     const int sel = g_sel - here;
@@ -767,7 +794,7 @@ static void page_host(const CoopStatus& st) {
         detail("NEW GAME, CHAPTERS, CONTINUE");
         para("Start the story in the game's own menu, with the difficulty you like. The level begins when your partner is in.");
     } else {
-        const int level = (std::min)(sel - 2, (int)std::size(kLevels) - 1);
+        const int level = levels[(std::min)(sel - 2, (int)levels.size() - 1)];
         const std::string chapter = chapter_name(kLevels[level].chapter);
         detail((chapter.empty() ? "" : chapter + ": ") + kLevels[level].name);
         metro_line(level);
@@ -836,7 +863,7 @@ static void page_lobby(const CoopStatus& st) {
         para(state == SteamLobby::Starting ? "The host is starting the game" + dots() :
              state == SteamLobby::Running ? "The host's level runs. Your game joins it by itself" + dots() :
              ready ? "The host can start the game now." : "The host can start the game when you are ready.");
-    } else if (sel == 0) para("Choose your last checkpoint or any level.");
+    } else if (sel == 0) para("Choose your last checkpoint or a level you have reached.");
     else if (sel == 1) para(other ? "Your partner is here. The lobby is full." : "Friends also see your lobby in their co-op menu and can join there.");
     else if (sel == 2) para(!other ? "The level starts now. A friend can still join later." : other->ready ? "Starts the level for both of you." : "Your partner is not ready yet.");
     else para("Closes the lobby.");
