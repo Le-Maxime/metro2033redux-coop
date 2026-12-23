@@ -42,7 +42,7 @@ constexpr uintptr_t kKeyEvent = 0x94B1E0;     // void (input, key, down, extra):
 constexpr uintptr_t kKeyTable = 0x4AC;        // input + this: one byte per key, 1 = held
 constexpr uintptr_t kPadUsed = 0x5E6;         // input + this: byte, 1 = the last input came from a gamepad
 constexpr uintptr_t kLevel = 0xFBD820;        // the loaded level, null = none
-constexpr uintptr_t kState = 0xFBDFC0;        // int, 1 = a level loads (loading screen)
+constexpr uintptr_t kState = 0xFBDFC0;        // int, 1 = a level loads (loading screen), 2 = loaded, "press any key"
 constexpr uintptr_t kPauseMenu = 0xB236F0;    // "mainmenu default_mp": what opens the pause menu in a session
 constexpr uintptr_t kChangeMap = 0x54130, kGameload = 0x53DA0, kQuit = 0x51C10;  // console commands: uint64 (command, arguments)
 
@@ -720,7 +720,7 @@ static std::string waiting_line(const CoopStatus& st) {
     switch (st.phase) {
         case CoopPhase::Connecting: return "CONNECTING TO " + (g_join_name.empty() ? "THE HOST" : g_join_name);
         case CoopPhase::Loading:  // the game has its own loading screen; ours is only for players who share the level
-            return g_session || g_hosting || g_joining ? "LOADING " + level_name(st.level) : "";
+            return (g_session || g_hosting || g_joining) && at<int>(g_exe, kState) != 2 ? "LOADING " + level_name(st.level) : "";
         case CoopPhase::Waiting: return st.partner_paused ? other + " PAUSED THE GAME" : "WAITING FOR " + other;
         case CoopPhase::Menu: return g_hosting && g_pick_level ? "START YOUR LEVEL TO HOST IT" : "";
         default: return "";

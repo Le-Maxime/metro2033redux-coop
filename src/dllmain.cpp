@@ -115,9 +115,10 @@ public:
                         ";@wait_log mapstate_loaded_and_waiting 60;@mp 1;@wait 0.2;@finish_load;@unpause_all;@place right";
             } else if (c == "@leave" || c == "@reload") {
                 // To the main menu. A bare "disconnect" leaves the player in the console, and "change_map" (the game's own
-                // "quit to main menu") crashes after a failed join (RVA 0x6B8032). The rest passes "press start".
+                // "quit to main menu") crashes after a failed join (RVA 0x6B8032). The rest passes "press start", which the
+                // engine skips ("mapstate_running" at once) when the player came from that menu entry.
                 if (!engine_level_starts()) continue;  // still at the title screen: nothing has started yet
-                macro = "@nowait;disconnect;@follow_done;server;map 2033\\000;@wait_log mapstate_loaded_and_waiting 30;@finish_load;@unpause_all";
+                macro = "@nowait;disconnect;@follow_done;server;map 2033\\000;@wait_log : mapstate_ 30;@finish_load;@unpause_all";
                 if (c == "@leave") macro = "@bye;@wait 0.3;" + macro;
                 // The host's last checkpoint, and host again. Loading it right in the session crashes (RVA 0x3175A, FINDINGS 5.9).
                 // With a partner in the session it stands still until they are back.

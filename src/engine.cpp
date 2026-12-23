@@ -316,12 +316,14 @@ static bool want_hold() {
 // RVA 0x69E4C0: a loaded level starts to run. Hold from its first frame if the other player isn't there yet.
 static loader_finish_t g_loader_finish_orig = nullptr;
 static std::atomic<bool> g_report_loaded{false};  // client: see engine_tick
+static uint8_t* g_seen_actors[4] = {};   // actors seen by aim_hook
 static void __fastcall loader_finish_hook(void* engine) {
     if (g_partner_here && engine_hosting()) {  // the client drops its connection and comes back with the new level
         g_partner_here = false;
         g_expect_until = GetTickCount64() + kLoadLimitMs;
     }
     g_hold_off = false;
+    memset(g_seen_actors, 0, sizeof(g_seen_actors));  // the last level's are gone, also when the player pressed "any key"
     if (want_hold()) hold(true);
     g_loader_finish_orig(engine);
     g_report_loaded = local_slot() >= 1;
@@ -337,7 +339,6 @@ using link_actor_t = void(__fastcall*)(void*, uint16_t);
 static link_actor_t g_link_actor = nullptr;
 using actor_of_t = void***(__fastcall*)(void*, int);
 static actor_of_t g_actor_of = nullptr;  // RVA 0x6B93F0: resolves +0x64 via g_server into the +0x58 handle, returns &+0x58
-static uint8_t* g_seen_actors[4] = {};   // actors seen by aim_hook
 
 // "@wait_log <text>": dllmain's command runner arms this and waits until an engine log line contains <text>.
 static std::mutex g_wait_mutex;
@@ -1463,7 +1464,6 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                 if (c.rfind("@blocks ", 0) == 0) { blocks_dump(c.substr(8)); continue; }
                 if (c == "@finish_load") {
                     LOG_INFO("engine: finish_load");
-                    memset(g_seen_actors, 0, sizeof(g_seen_actors));  // the menu level has its own actor
                     if (g_loader_finish) g_loader_finish(g_loader);
                     continue;
                 }
