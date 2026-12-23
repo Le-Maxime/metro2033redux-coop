@@ -206,6 +206,16 @@ static uint32_t __fastcall serialize_hook(void* mgr, void* buf, uint32_t mode) {
     LOG_INFO("engine: hosted game save serialized: " + std::to_string(r));
     return r;
 }
+// RVA 0x7531B0 finds the script block a save refers to; for a missing entity it stops the game, unless its last argument
+// (silent) is set. A checkpoint leaves the joiner's body out (above), but not a timed script call that waits for that body,
+// and such a save could not be loaded. Silent, the callers skip the reference.
+using script_block_t = void*(__fastcall*)(uint16_t, void*, uint16_t, uint32_t);
+static script_block_t g_script_block_orig = nullptr;
+static void* __fastcall script_block_hook(uint16_t entity, void* name, uint16_t index, uint32_t silent) {
+    void* block = g_script_block_orig(entity, name, index, 1);
+    if (!block && !silent) LOG_INFO("engine: loading without the script call of missing entity " + std::to_string(entity));
+    return block;
+}
 static uintptr_t __fastcall save_hook(void* mgr, const char* name) {
     uint8_t mp = g_mp_flag ? *g_mp_flag : 0;
     // A joiner's game is a copy of the host's world: its saves would replace the player's own progress with an
@@ -249,6 +259,10 @@ static void install_save_hook() {
         MH_CreateHook(exe + 0x6756D0, (LPVOID)&serialize_hook, (LPVOID*)&g_serialize_orig) != MH_OK ||
         MH_EnableHook(exe + 0x6756D0) != MH_OK)
         LOG_ERROR("engine: serialize hook failed");
+    if (memcmp(exe + 0x7531B0, "\x40\x56\x57\x41\x57\xB8\x10\x11\x00\x00", 10) != 0 ||
+        MH_CreateHook(exe + 0x7531B0, (LPVOID)&script_block_hook, (LPVOID*)&g_script_block_orig) != MH_OK ||
+        MH_EnableHook(exe + 0x7531B0) != MH_OK)
+        LOG_ERROR("engine: script block hook failed");
     bool ok = MH_CreateHook(fn, (LPVOID)&save_hook, (LPVOID*)&g_save_orig) == MH_OK && MH_EnableHook(fn) == MH_OK;
     char b[96];
     snprintf(b, sizeof(b), "engine: save hook at RVA 0x%llX %s", (unsigned long long)((uint8_t*)fn - exe), ok ? "ok" : "FAILED");

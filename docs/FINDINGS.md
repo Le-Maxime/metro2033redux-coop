@@ -974,6 +974,13 @@ RVAs as above. Everything here is used by `src/ui.cpp` and `src/dllmain.cpp`.
 - Our own `disconnect` gives no ENet event, so what belongs to the old session has to be cleared by hand (`@follow_done`).
 - The loader (RVA 0x69E610) does not wait for a key when the byte +0x1DB0 of the object at RVA 0xFBD7A8 is set, and the game's
   own "Quit to main menu" sets it. The log then has `mapstate_running` and never `mapstate_loaded_and_waiting`.
+- `continue` after a hosted session loads two levels, first that of the auto save the engine keeps in memory, then the one in
+  the file. Each load pushes the pause `loader`, and RVA 0x3DF3A0 (called by `loader_finish`) takes only one off, so the game
+  stayed paused. `loader_finish_hook` takes the rest off.
+- RVA 0x7531B0 (entity id, name, index, silent) finds the script block a save refers to. For a missing entity it stops the
+  game ("invalid entity in deserialize_vs_block", AV RVA 0x93A50B) unless `silent` is set. A checkpoint of `l11_dry` with a
+  partner in the level held a timed script call for the partner's body, which saves leave out, and could not be loaded. With
+  `silent` always set the same file loads, and a partner can join.
 
 ### 8.5 The game's own menus in a session (verified)
 - The pause menu command is `mainmenu`, in a session `mainmenu default_mp` (string RVA 0xB236F0, used by RVA 0x1FD850 and
