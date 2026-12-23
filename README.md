@@ -19,7 +19,7 @@ What works:
 - The host turns a running single-player level into a network game. The client connects, loads the host's level
   from the host's quick save, and both stay in gameplay.
 - The host's player character is linked to network slot 0. The host's movement replicates to the client.
-- The joining player gets its own body (the host spawns it automatically 15 s after the join). The client sees the host's Artyom walk around
+- The joining player gets its own body as soon as its game has loaded the level. The client sees the host's Artyom walk around
   from its own camera. The client walks its own body with its own input, and the host sees that body move.
 - Both instances are driven without a human. A fake XInput pad and console commands run from a config file.
 - Fast start takes about 30 s from launch to both players in-game.
@@ -157,7 +157,7 @@ no longer used and can be deleted.
    scripts\set_ini.ps1 client "exec_on_start=@wait_log playing video 30;@wait 20;@join 127.0.0.1;@wait 20;@teleport 1 0 0;@wait 15;@pad 0 0 32000 4000;@wait 6;@pad 0 32000 0 3000" exec_delay_s=0 engine_bind_port=1001
    scripts\run_test.ps1 -Client -Wait 125
    ```
-   The host spawns the client's body by itself 15 s after the client connects (`auto_spawn_s`). The host walks
+   The host spawns the client's body by itself once the client has loaded the level. The host walks
    forward and later turns around; its screenshot then shows the client's body.
 5. Check the heartbeat lines. Per instance, logs are in `<game copy>\metro_coop\` (`run_test.ps1` copies the
    build there):
@@ -187,7 +187,6 @@ In `<game dir>\metro_coop\`, next to the DLL. Created with defaults on first run
 | `player_name` | empty | your name in the game list of others; empty = your Steam name, else "Host" |
 | `menu_key` | F7 | key for the co-op menu, F1 to F12 except F10 (the game uses it) |
 | `mode` | empty | written by the launcher: `host` = host at the first level start after the menu; `join` = join `join_address` after the title screen; empty = the player uses the menu |
-| `auto_spawn_s` | 15 | host: spawn a body for a joining player this many seconds after it connects (0 = off) |
 
 `@`-commands:
 
