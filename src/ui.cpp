@@ -766,6 +766,8 @@ static void draw_messages(const CoopStatus& st) {
 static void track(const CoopStatus& st) {
     const uint64_t now = GetTickCount64();
     for (auto& text : coop_take_notices()) g_toasts.push_back({text, now + 6000});
+    if (at<int>(g_exe, kState) == 1)  // a level loads: the message stays until the player looks at the game again
+        for (auto& t : g_toasts) t.until = (std::max)(t.until, now + 4000);
     std::erase_if(g_toasts, [&](const Toast& t) { return now >= t.until; });
     if (g_toasts.size() > 4) g_toasts.erase(g_toasts.begin(), g_toasts.end() - 4);
     if (st.phase != CoopPhase::Loading) g_session = st.phase != CoopPhase::Menu && st.phase != CoopPhase::Level;
