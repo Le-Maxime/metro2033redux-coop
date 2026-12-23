@@ -122,10 +122,11 @@ public:
                 // To the main menu. A bare "disconnect" leaves the player in the console, and "change_map" (the game's own
                 // "quit to main menu") crashes after a failed join (RVA 0x6B8032). The rest passes "press start".
                 if (!engine_level_starts()) continue;  // still at the title screen: nothing has started yet
-                macro = "disconnect;@follow_done;server;map 2033\\000;@wait_log mapstate_loaded_and_waiting 30;@finish_load;@unpause_all";
+                macro = "@nowait;disconnect;@follow_done;server;map 2033\\000;@wait_log mapstate_loaded_and_waiting 30;@finish_load;@unpause_all";
                 if (c == "@leave") macro = "@bye;@wait 0.3;" + macro;
                 // The host's last checkpoint, and host again. Loading it right in the session crashes (RVA 0x3175A, FINDINGS 5.9).
-                else macro += ";gameload " + ui_newest_save() + ";@wait_log load save bin 60;@wait 1;@finish_load;@wait 1;@unpause_all;@host";
+                // With a partner in the session it stands still until they are back.
+                else macro += (coop_status().players > 1 ? ";@lobby 120;gameload " : ";gameload ") + ui_newest_save() + ";@wait_log load save bin 60;@wait 1;@finish_load;@wait 1;@unpause_all;@host";
             }
             if (!macro.empty()) {
                 if (pos_ > cmds_.size()) pos_ = cmds_.size();  // macro was the last command
@@ -283,9 +284,16 @@ static DWORD WINAPI main_thread(LPVOID) {
             if (cfg.mode == "host") exec.insert_next("@wait 2;@unpause_all;@host");
             else join_until = now + 180000;
         }
-        if (exec.host_next && coop_status().phase == CoopPhase::Level) {
-            exec.host_next = false;
-            exec.push("@wait 2;@host");
+        if (exec.host_next) {
+            static bool loading = false;
+            const CoopPhase phase = coop_status().phase;
+            // a level the player picked in the game's own menu: it waits for the partner like the ones from ours
+            if (phase == CoopPhase::Loading && !loading) engine_exec("@lobby");
+            loading = phase == CoopPhase::Loading;
+            if (phase == CoopPhase::Level || phase == CoopPhase::Waiting) {
+                exec.host_next = false;
+                exec.push("@wait 1;@host");
+            }
         }
         // Host died: load the newest save, a checkpoint this game wrote while hosting ("coop_auto_save", written loadable
         // since FINDINGS 5.10) or "coop_session" (written by @host). The client loses the host and joins again (below).
@@ -331,7 +339,8 @@ static DWORD WINAPI main_thread(LPVOID) {
             run("@leave");
         } else if (join_until) {
             // an unanswered "connect" gives up after 6.4 s; after an answer the level loads and then our body has to arrive
-            if (coop_status().phase == CoopPhase::Loading && asked) answered = true, asked = now;
+            const CoopPhase phase = coop_status().phase;
+            if ((phase == CoopPhase::Loading || phase == CoopPhase::Waiting) && asked) answered = true, asked = now;
             if (!engine_level_starts() && asked) asked = now;  // "@pass_title" still runs
             if (now - asked > (answered ? 30000 : 8000)) {
                 LOG_INFO("asking the host: " + cfg.join_address);

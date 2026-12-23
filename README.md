@@ -195,6 +195,8 @@ In `<game dir>\metro_coop\`, next to the DLL. Created with defaults on first run
 |---|---|
 | `@host` | on a loaded single-player level: become the network host (= `@net_host;@wait 1;@players 1;@link_actor`) |
 | `@join <ip>` | connect to a host and enter its level (= `connect <ip>;@wait_log mapstate_loaded_and_waiting 60;@mp 1;@wait 1;@finish_load;@wait 1;@unpause_all`) |
+| `@lobby [s]` | before a level load: the level stands still on its first frame until a partner is in, at most `s` seconds |
+| `@nowait` | end that wait, or the wait for a partner who loads or has paused |
 | `@leave` | drop everything queued, say goodbye to the clients, back to the main menu |
 | `@reload` | host: load the newest save and host again |
 | `@host_next` | run `@host` as soon as a story level runs |

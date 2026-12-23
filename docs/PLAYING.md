@@ -21,14 +21,15 @@ Start (both players)
 Host
 1. F7, HOST A GAME. Pick LAST CHECKPOINT or a level, or USE THE GAME'S MENU to start with NEW GAME, CHAPTERS or
    CONTINUE as usual. If you are already playing: F7, HOST THIS LEVEL.
-2. Wait for the message "You are hosting. Your partner can join now."
+2. The level loads and stands still on its first frame until your partner is in, so you both see it from the start. The
+   co-op menu shows that. START WITHOUT PARTNER starts it alone, and your partner can still join later.
 3. Allow metro.exe in Windows Firewall when Windows asks. The game uses UDP port 1000, the game list UDP port 2033.
 4. In the same home network your partner finds your game in a list. Over the internet, forward UDP port 1000 to your PC
    and tell your partner your public address, or put both PCs into one virtual network (a VPN such as Tailscale).
    The co-op menu shows your local address while you host.
 
 Join
-1. Wait until the host is in the level.
+1. Wait until the host's level has loaded.
 2. F7, JOIN A GAME. Pick your partner's game from the list, or type the address and press ENTER.
 3. The game loads the host's level and your character appears next to the host.
 

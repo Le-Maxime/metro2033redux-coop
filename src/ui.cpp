@@ -508,11 +508,14 @@ static void leave() {
     coop_run("@leave");
 }
 
+// Hosting, and the level stands still on its first frame until the partner is in ("@lobby").
+static bool in_lobby(const CoopStatus& st) { return st.phase == CoopPhase::Waiting && st.players < 2 && (st.host || g_hosting); }
+
 static const char* phase_text(const CoopStatus& st) {
     switch (st.phase) {
         case CoopPhase::Connecting: return "CONNECTING";
         case CoopPhase::Loading: return "LOADING";
-        case CoopPhase::Waiting: return st.partner_paused ? "PAUSED" : "WAITING";
+        case CoopPhase::Waiting: return in_lobby(st) ? "WAITING FOR A PARTNER" : st.partner_paused ? "PARTNER PAUSED" : "PARTNER IS LOADING";
         case CoopPhase::Hosting: return "WAITING FOR A PARTNER";
         case CoopPhase::Playing: return "IN GAME";
         default: return "STARTS WITH YOUR LEVEL";
@@ -525,8 +528,11 @@ static void page_main(const CoopStatus& st) {
     int about = 0;  // which row is selected, for the detail card
     auto item = [&](int id, const char* label, bool enabled = true) { if (g_row == g_sel) about = id; return row(label, "", enabled); };
     if (session) {
-        if (item(1, "RESUME")) g_open = false;
-        if (st.phase == CoopPhase::Waiting && item(2, "START WITHOUT WAITING")) { coop_run("@nowait"); g_open = false; }
+        const bool lobby = in_lobby(st);
+        // first, so that a key pressed too often on the loading screen starts nothing
+        if (lobby) item(8, ("WAITING" + std::string(1 + GetTickCount64() / 400 % 3, '.')).c_str(), false);
+        else if (item(1, "RESUME")) g_open = false;
+        if (st.phase == CoopPhase::Waiting && item(2, lobby ? "START WITHOUT PARTNER" : "GO ON WITHOUT WAITING")) { coop_run("@nowait"); g_open = false; }
         if (!st.host && st.phase == CoopPhase::Playing && item(3, "GO TO MY PARTNER")) { coop_run("@tohost"); g_open = false; }
         if (item(4, "LEAVE THE SESSION")) go(P_LEAVE);
     } else {
@@ -547,7 +553,8 @@ static void page_main(const CoopStatus& st) {
         if (GetTickCount64() >= next) { own = lan_own_address(); next = GetTickCount64() + 5000; }
         if (st.host && !own.empty()) fact("ADDRESS", own);
         g_detail_y += 12;
-        if (about == 2) para("The other player is still loading or has paused. The game goes on without them.");
+        if (about == 8) para("Waiting for your partner. The level starts when they are in.");
+        if (about == 2) para(in_lobby(st) ? "The level starts now. Your partner can still join later." : "Your partner is still loading or has paused. The game goes on without them.");
         else if (about == 3) para("Moves you next to your partner. Use it when you are stuck or left behind.");
         else if (about == 4) para("Ends the co-op session and goes back to the main menu.");
         else if (!st.host && g_hosting) para("Your partner can join as soon as your level runs.");
@@ -568,11 +575,11 @@ static void page_host() {
     if (GetTickCount64() >= next) { save = newest_save(); next = GetTickCount64() + 2000; }
     begin_page("HOST A GAME");
     if (row("LAST CHECKPOINT", "", save.time != 0))
-        host("gameload " + save.name + ";@wait_log load save bin 60;@wait 1;@finish_load;@wait 1;@unpause_all;@host_next");
+        host("@lobby;gameload " + save.name + ";@wait_log load save bin 60;@wait 1;@finish_load;@wait 1;@unpause_all;@host_next");
     if (row("USE THE GAME'S MENU")) host("@host_next");
     for (auto& l : kLevels)
         if (row(l.name, chapter_name(l.chapter)))
-            host(std::string("disconnect;server;map 2033\\") + l.id +
+            host(std::string("@lobby;disconnect;server;map 2033\\") + l.id +
                  ";@wait_log mapstate_loaded_and_waiting 90;@wait 1;@finish_load;@wait 1;@unpause_all;@host_next");
     if (end_page("START", "BACK")) go(P_MAIN);
 
@@ -585,10 +592,10 @@ static void page_host() {
         if (!localtime_s(&t, &time)) strftime(when, sizeof(when), "%d.%m.%Y %H:%M", &t);
         fact("SAVED", when);
         g_detail_y += 8;
-        para("Go on with your story where you stopped. Your partner can join as soon as the level runs.");
+        para("Go on with your story where you stopped, as soon as your partner is in.");
     } else if (g_sel == 1) {
         detail("NEW GAME, CHAPTERS, CONTINUE");
-        para("Start the story in the game's own menu, with the difficulty you like. Your partner can join as soon as the level runs.");
+        para("Start the story in the game's own menu, with the difficulty you like. The level begins when your partner is in.");
     } else {
         const int level = (std::min)(g_sel - 2, (int)std::size(kLevels) - 1);
         const std::string chapter = chapter_name(kLevels[level].chapter);
@@ -596,7 +603,7 @@ static void page_host() {
         metro_line(level);
         fact("LEVEL", std::to_string(level + 1) + " OF " + std::to_string(std::size(kLevels)));
         g_detail_y += 8;
-        para("Starts this level from its beginning. Your partner can join as soon as it runs.");
+        para("This level from its beginning, as soon as your partner is in.");
     }
 }
 
@@ -709,7 +716,7 @@ struct Toast { std::string text; uint64_t until; };
 static std::vector<Toast> g_toasts;
 
 static std::string waiting_line(const CoopStatus& st) {
-    const std::string other = st.host ? "PLAYER 2" : "THE HOST";
+    const std::string other = st.host || st.players < 2 ? "PLAYER 2" : "THE HOST";
     switch (st.phase) {
         case CoopPhase::Connecting: return "CONNECTING TO " + (g_join_name.empty() ? "THE HOST" : g_join_name);
         case CoopPhase::Loading:  // the game has its own loading screen; ours is only for players who share the level
@@ -733,7 +740,7 @@ static void draw_messages(const CoopStatus& st) {
             text(82 + w + d, 688.5f + d, 24, color(shadow ? 0 : kWhite, shadow ? .7f : 1), "CO-OP");
         }
     }
-    if (const std::string line = waiting_line(st); !line.empty() && !(g_open && (g_page == P_CONNECT || g_page == P_FAILED))) {
+    if (const std::string line = waiting_line(st); !line.empty() && !g_open) {
         const float tw = text_width(24, line + "..."), x = (g_wide - tw) / 2;
         box(x - 26, 30, tw + 52, 46, color(kBlack, .82f), 6);
         box(x - 26, 30, 5, 46, color(kRed));
@@ -776,14 +783,21 @@ static void track(const CoopStatus& st) {
             g_open = true;
         }
     }
+    // the level waits for the partner: say so, with the way to start without them, and go away when it starts
+    static bool lobby = false;
+    if (g_hosting && st.phase == CoopPhase::Waiting && !lobby) lobby = g_open = true;
+    if (lobby && st.phase != CoopPhase::Waiting) {
+        lobby = false;
+        if (g_page == P_MAIN) g_open = false;
+    }
     static int players = 1;
     if (st.phase == CoopPhase::Hosting || st.phase == CoopPhase::Playing) {
         if (st.host && st.players != players) g_toasts.push_back({st.players > players ? "Player 2 joined." : "Player 2 left.", now + 6000});
         players = st.players;
     } else if (st.phase != CoopPhase::Loading && st.phase != CoopPhase::Waiting) players = 1;
     if (g_hosting) {
-        if (st.phase != CoopPhase::Level) g_started = now;  // still loading, or the player picks a level in the game's menu
-        if (st.host) g_toasts.push_back({"You are hosting. Your partner can join now.", now + 8000});
+        if (st.phase != CoopPhase::Level && st.phase != CoopPhase::Waiting) g_started = now;  // still loading, or the player picks a level in the game's menu
+        if (st.host && st.phase != CoopPhase::Waiting) g_toasts.push_back({"You are hosting. Your partner can join now.", now + 8000});
         else if (now - g_started > 20000) g_toasts.push_back({"Hosting did not start. Does another program use UDP port 1000?", now + 8000});
         g_hosting = !st.host && now - g_started <= 20000;
     }
@@ -918,7 +932,7 @@ static uint64_t __fastcall present_hook(uint8_t* renderer) {
 
 using command_t = uint64_t(__fastcall*)(void*, const char*);
 static command_t g_change_map_orig = nullptr, g_gameload_orig = nullptr, g_quit_orig = nullptr;
-static bool in_session() { return engine_hosting() || engine_client_in_session(); }
+static bool in_session() { return engine_hosting() || engine_client_in_session() || coop_status().phase == CoopPhase::Waiting; }
 
 static uint64_t __fastcall change_map_hook(void* command, const char* level) {  // "Quit to main menu"
     if (!in_session() || !level || !strstr(level, "\\000")) return g_change_map_orig(command, level);
@@ -927,7 +941,7 @@ static uint64_t __fastcall change_map_hook(void* command, const char* level) {  
 }
 static uint64_t __fastcall gameload_hook(void* command, const char* save) {  // "Load last checkpoint"
     if (!in_session()) return g_gameload_orig(command, save);
-    if (engine_hosting()) coop_run("@reload");
+    if (engine_hosting() || coop_status().players < 2) coop_run("@reload");
     else coop_notice("Only the host can load a checkpoint.");
     return 0;
 }
