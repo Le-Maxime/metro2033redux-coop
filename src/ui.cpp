@@ -489,6 +489,7 @@ std::string ui_newest_save() { return newest_save().name; }
 static void host(const std::string& commands) {
     g_hosting = true;
     g_pick_level = commands == "@host_next";
+    g_started = GetTickCount64();
     coop_run("@pass_title;" + commands);
     g_open = false;
 }
