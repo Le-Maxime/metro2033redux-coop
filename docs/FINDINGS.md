@@ -101,6 +101,10 @@ changed.
   holding the mouse while it believed the game was in front: derived, not reproduced here). Now only callers
   inside metro.exe get the fake answer. Smoke PASS after it: Hunter 8, `-Save coop_l19 -Respawn` 10,
   `-Launcher` 8. Not verified by the owner yet.
+- A second cause of a stuck mouse, verified with a log of the cursor position: while one of the game's menus is open, RVA
+  0x534F40 and 0x535550 call `SetCursorPos` to pull the mouse back into the window when the focus byte (RVA 0xFBDF54) is 1,
+  and with `keep_active` it always is. After Alt-Tab from the pause menu the mouse could not leave the window. `SetCursorPos`
+  does nothing now unless the game window really is in front.
 
 ### 2.5 Input without a window
 `XInputGetState` (xinput1_3 ordinal 2) is hooked for pad 0 (`@pad`). Keyboard and mouse are DirectInput8 and need
@@ -905,6 +909,15 @@ Goal: when the host runs `change_map`, the client follows in its own process ins
   in-process `@join`), client body 9F06 at the bar, both `players=2`. Client screenshot: the l04 bar from its own
   body, holding a drawn rifle (known, see 5.12). Smoke tests on the branch: `-Launcher` PASS 8,
   `-Launcher -Save coop_l19 -Respawn` PASS 10.
+- Verified (2026-12-23): when the change comes while the client still loads (its slot is not in state 5 yet), the worker is
+  called only once and the engine clears the MP flag after our hook. The net frame stops and "level ready" never arrives.
+  `peek_hook` keeps the flag on while the client follows. Tested: the host went on to `l18_depot` while the client still
+  loaded `l16_frontline`.
+- Verified (2026-12-23): the host crashed (AV in ucrtbase, called from `peek_hook`) when a player ended the loading screen of
+  a level change with a key. The list of seen actors still held the last level's freed player, and `@spawn_player` took it.
+  Only `@finish_load` cleared the list, so no script ever saw this. `loader_finish_hook` clears it now.
+- Verified with these fixes and a real key press on the host each time, without restarting a game at a change: `l05`, `l08`,
+  `l09`, `l12`, `l14`, `l15`, `l18`, `l19`. The client had a body in the new level after 27 to 34 s.
 - Not tested yet: a real level end trigger, an uncached (slow) host load, and the fallbacks.
 
 ## 6. Corrections to early analysis
@@ -956,8 +969,11 @@ RVAs as above. Everything here is used by `src/ui.cpp` and `src/dllmain.cpp`.
   The crashes in 5.9 belong to a `gameload` without it. Tested in `l04_riga`: seven host deaths in a row, each time both
   players were back with a body, in the same two processes.
 - `connect` without an answer gives up after 6.4 s and says nothing.
-- ENet drops a peer that has not answered for 5 s (`cmp edx,5000` at RVA 0x93E96E). A client does not service the network
-  while it loads: a first join with an 8.3 s load was dropped by the host after 6.3 s.
+- ENet drops a peer that has not answered for 5 s (`cmp edx,5000` at RVA 0x93E96E), and a client does not service the network
+  while it loads: a first join with an 8.3 s load was dropped by the host after 6.3 s. `peer_timeouts()` raises the limit.
+- Our own `disconnect` gives no ENet event, so what belongs to the old session has to be cleared by hand (`@follow_done`).
+- The loader (RVA 0x69E610) does not wait for a key when the byte +0x1DB0 of the object at RVA 0xFBD7A8 is set, and the game's
+  own "Quit to main menu" sets it. The log then has `mapstate_running` and never `mapstate_loaded_and_waiting`.
 
 ### 8.5 The game's own menus in a session (verified)
 - The pause menu command is `mainmenu`, in a session `mainmenu default_mp` (string RVA 0xB236F0, used by RVA 0x1FD850 and

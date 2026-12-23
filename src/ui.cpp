@@ -903,7 +903,9 @@ static uint64_t __fastcall present_hook(uint8_t* renderer) {
     const CoopStatus st = coop_status();
     track(st);
     ID3D11Texture2D* back = nullptr;
-    const bool visible = g_open || !g_toasts.empty() || st.phase == CoopPhase::Menu || !waiting_line(st).empty() || no_level();
+    static bool was_open = false;  // one frame more after closing: draw() sets the menu back to its first page then
+    const bool visible = g_open || was_open || !g_toasts.empty() || st.phase == CoopPhase::Menu || !waiting_line(st).empty() || no_level();
+    was_open = g_open;
     // the back buffer is asked for every frame, so nothing of ours is in the way when the game resizes its window
     if (visible && SUCCEEDED(chain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&back))) {
         D3D11_TEXTURE2D_DESC desc;

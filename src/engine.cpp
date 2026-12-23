@@ -581,12 +581,21 @@ static HWND WINAPI gfw_hook() {
     return g_gfw_orig();
 }
 HWND engine_real_foreground_window() { return g_gfw_orig ? g_gfw_orig() : GetForegroundWindow(); }
+// While one of its menus is open the game pulls the mouse back into its window (RVA 0x534F40, 0x535550). It thinks it
+// always has the focus, so after Alt-Tab the mouse was trapped there.
+static BOOL(WINAPI* g_set_cursor_orig)(int, int) = nullptr;
+static BOOL WINAPI set_cursor_hook(int x, int y) {
+    return engine_real_foreground_window() == g_game_hwnd ? g_set_cursor_orig(x, y) : TRUE;
+}
 
 void engine_keep_active() {
     g_keep_active = true;
     LPVOID gfw = (LPVOID)GetProcAddress(GetModuleHandleA("user32.dll"), "GetForegroundWindow");
     if (MH_CreateHook(gfw, (LPVOID)&gfw_hook, (LPVOID*)&g_gfw_orig) != MH_OK || MH_EnableHook(gfw) != MH_OK)
         LOG_ERROR("engine: GetForegroundWindow hook failed");
+    LPVOID scp = (LPVOID)GetProcAddress(GetModuleHandleA("user32.dll"), "SetCursorPos");
+    if (MH_CreateHook(scp, (LPVOID)&set_cursor_hook, (LPVOID*)&g_set_cursor_orig) != MH_OK || MH_EnableHook(scp) != MH_OK)
+        LOG_ERROR("engine: SetCursorPos hook failed");
 }
 
 // Client: ride along when the host's body rides something (l03_chase handcar). In single player the level script

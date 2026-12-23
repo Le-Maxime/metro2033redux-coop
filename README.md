@@ -192,8 +192,8 @@ In `<game dir>\metro_coop\`, next to the DLL. Created with defaults on first run
 
 | command | what it does |
 |---|---|
-| `@host` | on a loaded single-player level: become the network host (= `@net_host;@wait 1;@players 1;@link_actor`) |
-| `@join <ip>` | connect to a host and enter its level (= `connect <ip>;@wait_log mapstate_loaded_and_waiting 60;@mp 1;@wait 1;@finish_load;@wait 1;@unpause_all`) |
+| `@host` | on a loaded single-player level: save it and become the network host (= `gamesave coop_session;@net_host;@wait 0.2;@players 1;@link_actor`) |
+| `@join <ip>[:port]` | connect to a host and enter its level (= `@connect <ip>;@wait_log mapstate_loaded_and_waiting 60;@mp 1;@wait 0.2;@finish_load;@unpause_all`) |
 | `@lobby [s]` | before a level load: the level stands still on its first frame until a partner is in, at most `s` seconds |
 | `@nowait` | end that wait, or the wait for a partner who loads or has paused |
 | `@leave` | drop everything queued, say goodbye to the clients, back to the main menu |
