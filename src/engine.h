@@ -3,8 +3,6 @@
 #include <string>
 #include <cstdint>
 
-struct HWND__;  // windows.h HWND, without pulling windows.h into every includer
-
 namespace metro_coop {
 
 // Finds engine functions by pattern and hooks the engine line logger (slog) so every engine log line
@@ -17,9 +15,6 @@ bool engine_exec(const std::string& cmd);
 
 // Keep the game running while its window is unfocused (no "GAME PAUSED"); needed for network play.
 void engine_keep_active();
-
-// The real foreground window (GetForegroundWindow is hooked when keep_active is on). Returns HWND as void*.
-::HWND__* engine_real_foreground_window();
 
 // One-line diagnostics for the heartbeat: MP flag (1 = network game), net frame count, players vector size.
 std::string engine_stats();

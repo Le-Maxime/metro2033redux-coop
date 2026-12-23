@@ -678,12 +678,11 @@ static HWND WINAPI gfw_hook() {
     }
     return g_gfw_orig();
 }
-HWND engine_real_foreground_window() { return g_gfw_orig ? g_gfw_orig() : GetForegroundWindow(); }
 // While one of its menus is open the game pulls the mouse back into its window (RVA 0x534F40, 0x535550). It thinks it
 // always has the focus, so after Alt-Tab the mouse was trapped there.
 static BOOL(WINAPI* g_set_cursor_orig)(int, int) = nullptr;
 static BOOL WINAPI set_cursor_hook(int x, int y) {
-    return engine_real_foreground_window() == g_game_hwnd ? g_set_cursor_orig(x, y) : TRUE;
+    return (g_gfw_orig ? g_gfw_orig() : GetForegroundWindow()) == g_game_hwnd ? g_set_cursor_orig(x, y) : TRUE;
 }
 
 void engine_keep_active() {
@@ -2346,6 +2345,7 @@ static int __fastcall service_hook(void* host, uint8_t* ev, uint32_t timeout) {
         if (r <= 0 || !ev) return r;
         uint32_t type = *(uint32_t*)ev;
         void* peer = *(void**)(ev + 8);
+        static void* partner_peer = nullptr;
         if (type == 1 && local_slot() == 0) {
             static uint32_t partner_ip = 0;
             const uint32_t ip = *(uint32_t*)((uint8_t*)peer + 0x24);  // ENetPeer::address
@@ -2355,11 +2355,13 @@ static int __fastcall service_hook(void* host, uint8_t* ev, uint32_t timeout) {
                 continue;
             }
             partner_ip = ip;
+            partner_peer = peer;
             g_partner = LOADING, g_partner_here = true;
         }
         if (type == 2) {
             if (*(uint32_t*)(ev + 20) == kFull) g_refused = true;
-            g_partner_here = false;
+            // the partner's crashed game can time out after its new one has joined
+            if (local_slot() != 0 || peer == partner_peer) g_partner_here = false;
             if (local_slot() >= 1) g_host_gone = true;
             for (void*& p : g_msg_peers) if (p == peer) p = nullptr;
         }

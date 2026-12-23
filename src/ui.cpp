@@ -196,6 +196,11 @@ static void __fastcall key_down_hook(uint8_t* input, uint32_t key, uint32_t extr
         g_open = !g_open;
         return;  // the game never sees it
     }
+    if (key == K_F1 + 7 && !g_open && engine_client_in_session()) {  // F8
+        LOG_INFO("hotkey F8: to the host");
+        engine_exec("@tohost");
+        return;
+    }
     g_key_down_orig(input, key, extra);
 }
 

@@ -322,6 +322,8 @@ back to both.
   the partner gets a notice instead. Seen in the scripts, not played: a door each in `l00_intro` (2602), `l02_exhibition`
   (2408), `l08_market` (250A) and `l11_dry` (2700), two in `l09_dead_city_1` (6602, 2801), the wheel in `l00_intro` (6E00), the
   barman in `l08_market` (B300) and the bomb in `l14_cursed` (2200).
+- The door 290E in `l09_dead_city_1` has the same actions, but its `triggers/entity/use` takes anyone. Whoever opens it, both
+  players are led through and are free afterwards.
 - Taking an item works for both without help: it moves to the right body in both games.
 
 ## 8. Movement, collision and input
@@ -383,7 +385,8 @@ Used by `src/ui.cpp` and `src/dllmain.cpp`.
 - Gamepad buttons are polled in RVA 0x948F20, and START is reported before BACK.
 - RVA 0x948CB0 polls the devices once per frame, 0x94B1E0 (input, key, 0 or 0x80, extra) is one key change, 0x94AAD0 gives
   a pressed key to the top receiver (Alt+F4 becomes the command `quit` there).
-- Derived: the keyboard hook RVA 0x6629A0 swallows keys in fullscreen, so `GetAsyncKeyState` may miss F8 there.
+- Derived: the keyboard hook RVA 0x6629A0 swallows keys in fullscreen, so `GetAsyncKeyState` may miss them there. F7 and F8
+  are taken from RVA 0x94B1E0 instead.
 
 ### 10.3 Title screen (verified)
 - The first key at the title screen loads the player's profile (`^config_load user.cfg`: key bindings, settings, saves).
@@ -431,7 +434,7 @@ All of them are game code that relies on one player who always exists. Every one
 | 0x2AEBF7 | weapon ammo count of a copied body | exception handler, "no weapon" |
 | 0x74C6CB | timed removal of an entity that is gone | runs only for entities in the table |
 | 0x3CA468 | level change on the client | belongings skipped without a player |
-| 0x249390 | weapon view right after a respawn | exception handler; not seen running |
+| 0x249390 | weapon view right after a respawn | exception handler; seen running once, the game went on |
 | random | joining while the host's crosshair spread is 0 | one byte left out of the host's save (4.2) |
 | 0x7534B5 | host saves for a joiner; a timed call belongs to a deleted script | such calls are removed before the save; not seen running |
 | 0x65856A | leaving while a level loads | `disconnect` waits for the level (10.4) |

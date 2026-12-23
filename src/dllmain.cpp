@@ -158,7 +158,10 @@ public:
             }
             char* end = nullptr;
             if (c == "@host_next") host_next = true;
-            else if (c == "@pass_title") { pass_title_ = !engine_level_starts(); next_ms_ = now + 500; if (pass_title_) return; }
+            else if (c == "@pass_title") {
+                pass_title_ = !engine_level_starts(); next_ms_ = now + 500; if (pass_title_) return;
+                engine_exec("skip_video");  // the main menu's idle video would cover the loading screen
+            }
             else if (c == "@hb") LOG_INFO("heartbeat: " + engine_stats());  // tests: state now, not at the next 10 s beat
             else if (c == "@steam create") steam_create_lobby();  // tests: the lobby without the menu
             else if (c == "@steam join") { for (auto& f : steam_friends()) if (f.lobby) { steam_join_lobby(f.lobby); break; } }
@@ -306,15 +309,6 @@ static DWORD WINAPI main_thread(LPVOID) {
     };
     g_running = true;
     for (uint64_t tick = 1; g_running; ++tick) {
-        // F8 = client: jump to the host; only while our window is in front
-        static bool f8 = false;
-        bool front = false;
-        DWORD pid = 0;
-        if (HWND fg = (HWND)engine_real_foreground_window()) GetWindowThreadProcessId(fg, &pid);
-        front = pid == GetCurrentProcessId();
-        bool k8 = front && (GetAsyncKeyState(VK_F8) & 0x8000);
-        if (k8 && !f8) { LOG_INFO("hotkey F8: to the host"); engine_exec("@tohost"); }
-        f8 = k8;
         uint64_t now = GetTickCount64();
         // the menu is the 1st level start, but only once someone presses a key at the title screen ("@pass_title")
         if (!auto_done && (cfg.mode == "join" || engine_level_starts() >= 2)) {
