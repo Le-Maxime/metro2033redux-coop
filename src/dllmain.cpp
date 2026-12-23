@@ -15,8 +15,10 @@
 #include <utility>
 
 #include "engine.h"
+#include "lan.h"
 #include "logger.h"
 #include "status.h"
+#include "ui.h"
 
 namespace metro_coop {
 
@@ -26,9 +28,10 @@ struct Config {
     bool keep_active = true;        // keep running while the window is unfocused (network play needs this)
     uint16_t engine_bind_port = 0;  // 0 = engine default 1000; e.g. 1001 for a second instance on the same PC
     uint32_t auto_spawn_s = 15;     // host: spawn a body for a joining player this many seconds after it connects (0 = off)
-    std::string join_address = "127.0.0.1";  // F11 joins this host
+    std::string join_address;       // the host joined last
+    std::string player_name;        // shown in the game list of other players; empty = the Steam name
     std::string mode;               // set by the launcher: "host" = host once a level is loaded, "join" = join join_address
-                                    // once the main menu is up; empty = only exec_on_start and the F9/F11 hotkeys
+                                    // once the main menu is up; empty = the player uses the co-op menu
 };
 
 static std::string trim(const std::string& s) {
@@ -45,7 +48,7 @@ static Config load_config(const std::string& path) {
         // [coop] lets the launcher use Get/WritePrivateProfileString; load_config skips the section line (no '=')
         out << "[coop]\n; Metro 2033 Redux co-op - see README for exec_on_start commands\n"
                "exec_on_start = \nexec_delay_s = 5\nkeep_active = true\nengine_bind_port = 0\nauto_spawn_s = 15\n"
-               "join_address = 127.0.0.1\nmode = \n";
+               "join_address = \nmode = \nmenu_key = F7\nplayer_name = \n";
         return c;
     }
     for (std::string line; std::getline(in, line);) {
@@ -59,19 +62,24 @@ static Config load_config(const std::string& path) {
         else if (k == "engine_bind_port") c.engine_bind_port = (uint16_t)strtoul(v.c_str(), nullptr, 0);
         else if (k == "auto_spawn_s") c.auto_spawn_s = (uint32_t)strtoul(v.c_str(), nullptr, 0);
         else if (k == "join_address") c.join_address = v;
+        else if (k == "player_name") c.player_name = v;
         else if (k == "mode") c.mode = v;
     }
     return c;
 }
 
 static std::atomic<bool> g_running{false};
+static std::string instance_dir();
 
 // Runs exec_on_start one command at a time. Handled here: "@wait <s>", "@wait_log <text> [timeout_s]" (until an
 // engine log line contains <text>, default 120 s) and "@skip_video [timeout_s]" (pad A every second until the engine
-// logs "^skip_video"). Everything else goes to engine_exec (console commands and the other @-commands).
+// logs "^skip_video") and "@pass_title" (past the intro video and the title screen, if we are not already). Everything
+// else goes to engine_exec (console commands and the other @-commands).
 class ExecRunner {
 public:
-    explicit ExecRunner(const Config& c) : cmds_(c.exec_on_start), next_ms_(GetTickCount64() + c.exec_delay_s * 1000ull) {}
+    bool host_next = false;  // "@host_next": run "@host" as soon as a story level runs (main loop)
+
+    explicit ExecRunner(Config& c) : cfg_(c), cmds_(c.exec_on_start), next_ms_(GetTickCount64() + c.exec_delay_s * 1000ull) {}
 
     void tick() {
         uint64_t now = GetTickCount64();
@@ -86,27 +94,45 @@ public:
             }
             return;
         }
+        if (pass_title_) {
+            // The first key at the title screen loads the player's profile (settings, key bindings, saves) and counts as the
+            // first level start. "Use" (E) also skips the intro video before it.
+            if (engine_level_starts()) { pass_title_ = false; next_ms_ = now + 1000; }
+            else if (now >= next_ms_) { ui_press_key(0x12, 100); next_ms_ = now + 1500; }
+            return;
+        }
         while (now >= next_ms_ && pos_ < cmds_.size()) {
             size_t q = cmds_.find(';', pos_);
             if (q == std::string::npos) q = cmds_.size();
             std::string c = trim(cmds_.substr(pos_, q - pos_));
             pos_ = q + 1;
-            // macros: "@host" (on a loaded single-player level) and "@join <ip>" expand in place
+            // macros: "@host" (on a loaded single-player level), "@join <ip>", "@leave" and "@reload" expand in place
             std::string macro;
-            // "gamesave coop_session" first: what a host death reloads until the first checkpoint while hosting
+            // "gamesave coop_session" first: what "@reload" loads until the first checkpoint while hosting
             if (c == "@host") macro = "@title Metro Redux [host];@place left;gamesave coop_session;@wait 1;@net_host;@wait 1;@players 1;@link_actor";
-            else if (c.rfind("@join ", 0) == 0)
-                macro = "@title Metro Redux [client];connect " + trim(c.substr(6)) +
+            else if (c.rfind("@join ", 0) == 0) {
+                cfg_.join_address = trim(c.substr(6));  // for joining again later
+                WritePrivateProfileStringA("coop", "join_address", cfg_.join_address.c_str(), (instance_dir() + "metro_coop.ini").c_str());
+                macro = "@title Metro Redux [client];@connect " + cfg_.join_address +
                         ";@wait_log mapstate_loaded_and_waiting 60;@mp 1;@wait 1;@finish_load;@wait 1;@unpause_all"
                         // both bodies spawn on one spot (the client then sees the host's gun inside its own view):
                         // once our body arrives, step next to the host
                         ";@wait_log pid== 60;@wait 1;@tohost;@place right";
+            } else if (c == "@leave" || c == "@reload") {
+                // To the main menu. A bare "disconnect" leaves the player in the console, and "change_map" (the game's own
+                // "quit to main menu") crashes after a failed join (RVA 0x6B8032). The rest passes "press start".
+                if (!engine_level_starts()) continue;  // still at the title screen: nothing has started yet
+                macro = "disconnect;@follow_done;server;map 2033\\000;@wait_log mapstate_loaded_and_waiting 30;@finish_load;@unpause_all";
+                if (c == "@leave") macro = "@bye;@wait 0.3;" + macro;
+                // The host's last checkpoint, and host again. Loading it right in the session crashes (RVA 0x3175A, FINDINGS 5.9).
+                else macro += ";gameload " + ui_newest_save() + ";@wait_log load save bin 60;@wait 1;@finish_load;@wait 1;@unpause_all;@host";
+            }
             if (!macro.empty()) {
                 if (pos_ > cmds_.size()) pos_ = cmds_.size();  // macro was the last command
                 cmds_.insert(pos_, macro + ";");
                 continue;
             }
-            if (c.rfind("@wait ", 0) == 0) { next_ms_ = now + atoi(c.c_str() + 6) * 1000ull; return; }
+            if (c.rfind("@wait ", 0) == 0) { next_ms_ = now + (uint64_t)(atof(c.c_str() + 6) * 1000); return; }
             bool skip = c.rfind("@skip_video", 0) == 0;
             if (skip || c.rfind("@wait_log ", 0) == 0) {
                 std::string text = skip ? "^skip_video" : c.substr(10);
@@ -125,7 +151,17 @@ public:
                 next_press_ = skip ? now : 0;
                 return;
             }
-            if (c == "@hb") LOG_INFO("heartbeat: " + engine_stats());  // tests: state now, not at the next 10 s beat
+            char* end = nullptr;
+            if (c == "@host_next") host_next = true;
+            else if (c == "@pass_title") { pass_title_ = !engine_level_starts(); next_ms_ = now + 500; if (pass_title_) return; }
+            else if (c == "@hb") LOG_INFO("heartbeat: " + engine_stats());  // tests: state now, not at the next 10 s beat
+            else if (c.rfind("@key ", 0) == 0) {  // "@key <code hex> <ms>"
+                const uint32_t key = strtoul(c.c_str() + 5, &end, 16);
+                ui_press_key(key, strtoul(end, nullptr, 10));
+            } else if (c.rfind("@mouse ", 0) == 0) {  // tests: "@mouse <x> <y>" in the co-op menu
+                const float x = strtof(c.c_str() + 7, &end);
+                ui_move_mouse(x, strtof(end, nullptr));
+            }
             else if (!c.empty()) engine_exec(c);
         }
     }
@@ -143,10 +179,21 @@ public:
         cmds_ += c;
     }
 
+    // forgets everything queued, a running "@wait_log" included
+    void clear() {
+        cmds_.clear();
+        pos_ = 0;
+        next_ms_ = wait_deadline_ = next_press_ = 0;
+        engine_wait_log("");
+        host_next = pass_title_ = false;
+    }
+
 private:
+    Config& cfg_;
     std::string cmds_;
     size_t pos_ = 0;
     uint64_t next_ms_, wait_deadline_ = 0, next_press_ = 0;
+    bool pass_title_ = false;
 };
 
 static std::mutex g_run_mtx;
@@ -183,80 +230,76 @@ static DWORD WINAPI main_thread(LPVOID) {
     }
     if (cfg.engine_bind_port) engine_set_bind_port(cfg.engine_bind_port);
     if (cfg.keep_active) engine_keep_active();
+    lan_init(cfg.player_name, cfg.engine_bind_port ? cfg.engine_bind_port : 1000);
+    ui_init(dir + "metro_coop.ini");
     engine_set_auto_spawn(cfg.auto_spawn_s);
 
     ExecRunner exec(cfg);
     // shortcut: "host at the first level start after the menu" assumes injection before the menu loads (the launcher
-    // injects ~3 s after launch, the menu comes ~14 s later); if injection is late, press F9 in the level
+    // injects ~3 s after launch, the menu comes ~14 s later); if injection is late, host from the co-op menu
     bool auto_done = cfg.mode != "host" && cfg.mode != "join";
-    // A host restarted after a death (or a test) loads this save itself: past the title screen, then gameload; the
-    // auto host below fires once the loaded level runs.
+    // tests: host from this save. Past the title screen, then gameload; the auto host below fires once the level runs.
     char load[64] = {};
     if (cfg.mode == "host" && GetEnvironmentVariableA("METRO_COOP_LOAD", load, sizeof(load)))
-        exec.push("@wait_log playing video 30;@wait 1;@pad 1000 0 0 200;@wait 2;@pad 0010 0 0 200;@wait 2;"
-                  "@pad 1000 0 0 200;@wait 2;gameload " + std::string(load) + ";@wait_log load save bin 30;@wait 1;@finish_load");
+        exec.push("@pass_title;gameload " + std::string(load) + ";@wait_log load save bin 30;@wait 1;@finish_load");
     if (!auto_done) LOG_INFO("mode: " + cfg.mode);
-    uint64_t start_ms = GetTickCount64();
+    uint64_t dead_since = 0;    // host: its player is dead
+    int hosted_level = 0;       // host: level starts counted when this game last hosted
+    bool in_session = false;    // client: in a session that nobody ended, so join again when the host is gone
+    uint64_t join_until = 0;    // client: keep asking the host until then
+    uint64_t asked = 0;         // client: when it asked last
+    uint64_t follow_since = 0;  // client: waits for the host's next level
+    bool leaving = false;       // "@leave" or "@reload" runs, the session it ends is still there
+    // What the player, the menu or a test asks for. What ends the session also drops all that is queued or would bring it back.
+    auto run = [&](std::string c) {
+        if (size_t at = (std::max)({c.rfind("@leave") + 1, c.rfind("@reload") + 1, c.rfind("@bye") + 1})) {  // npos + 1 = 0
+            c.erase(0, at - 1);
+            LOG_INFO("ending the session: " + c);
+            exec.clear();
+            in_session = false;
+            auto_done = leaving = true;
+            hosted_level = 0;
+            join_until = dead_since = follow_since = 0;
+        }
+        exec.push(c);
+    };
     g_running = true;
     for (uint64_t tick = 1; g_running; ++tick) {
-        // F9 = host (on a loaded single-player level), F11 = join join_address (F10 hung the client during connect: the game uses it),
         // F8 = client: jump to the host; only while our window is in front
-        static bool f8 = false, f9 = false, f11 = false;
+        static bool f8 = false;
         bool front = false;
         DWORD pid = 0;
         if (HWND fg = (HWND)engine_real_foreground_window()) GetWindowThreadProcessId(fg, &pid);
         front = pid == GetCurrentProcessId();
-        static uint64_t join_at = 0;  // when join mode connected (0 = not yet)
-        bool k9 = front && (GetAsyncKeyState(VK_F9) & 0x8000), k11 = front && (GetAsyncKeyState(VK_F11) & 0x8000);
-        if (k9 && !f9) { LOG_INFO("hotkey F9: host"); exec.push("@host"); }
-        if (k11 && !f11) { LOG_INFO("hotkey F11: join " + cfg.join_address); exec.push("@join " + cfg.join_address); }
         bool k8 = front && (GetAsyncKeyState(VK_F8) & 0x8000);
         if (k8 && !f8) { LOG_INFO("hotkey F8: to the host"); engine_exec("@tohost"); }
-        f8 = k8; f9 = k9; f11 = k11;
-        // the menu is the 1st level start, but only once someone presses a key at the title screen; joining from the
-        // title screen works too (smoke test), so "join" also fires after ~25 s
-        if (!auto_done && (engine_level_starts() >= (cfg.mode == "host" ? 2 : 1) ||
-                           (cfg.mode == "join" && GetTickCount64() - start_ms >= 25000))) {
+        f8 = k8;
+        uint64_t now = GetTickCount64();
+        // the menu is the 1st level start, but only once someone presses a key at the title screen ("@pass_title")
+        if (!auto_done && (cfg.mode == "join" || engine_level_starts() >= 2)) {
             auto_done = true;
             LOG_INFO("auto " + cfg.mode);
-            exec.insert_next(cfg.mode == "host" ? "@wait 2;@unpause_all;@host" : "@wait 2;@join " + cfg.join_address);
-            if (cfg.mode == "join") join_at = GetTickCount64();
+            if (cfg.mode == "host") exec.insert_next("@wait 2;@unpause_all;@host");
+            else join_until = now + 180000;
         }
-        // Restart this game through the launcher (args "--host" / "--join <ip> [--second]"); the new game inherits
-        // our environment (METRO_COOP_*). A fresh process is the only reliable way back into a network game: a
-        // second in-process reload crashed (RVA 0x3175A) and an in-process reconnect never loads the level (FINDINGS 5.9).
-        auto restart = [&](const std::string& args) {
-            std::string cmd = "\"" + dir + "MetroCoopLauncher.exe\" " + args;
-            STARTUPINFOA si = {sizeof(si)};
-            PROCESS_INFORMATION pi = {};
-            LOG_INFO("restarting: " + cmd);
-            if (CreateProcessA(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, dir.c_str(), &si, &pi)) {
-                CloseHandle(pi.hThread);
-                CloseHandle(pi.hProcess);
-                TerminateProcess(GetCurrentProcess(), 0);
-            }
-            LOG_ERROR("launcher start failed: " + std::to_string(GetLastError()));
-        };
-        uint64_t now = GetTickCount64();
-        // Host died: restart and load the last checkpoint this game wrote while hosting ("coop_auto_save", written
-        // loadable since FINDINGS 5.10), else "coop_session" (written by @host). The client loses the host and
-        // restarts too (below).
+        if (exec.host_next && coop_status().phase == CoopPhase::Level) {
+            exec.host_next = false;
+            exec.push("@wait 2;@host");
+        }
+        // Host died: load the newest save, a checkpoint this game wrote while hosting ("coop_auto_save", written loadable
+        // since FINDINGS 5.10) or "coop_session" (written by @host). The client loses the host and joins again (below).
         // shortcut: a down/revive system may replace this later.
-        static uint64_t dead_since = 0;
         if (engine_host_dead()) {
             if (!dead_since) dead_since = now;
             if (now - dead_since > 4000) {
-                const char* save = engine_checkpoint_saved() ? "coop_auto_save" : "coop_session";
-                LOG_INFO(std::string("host died: restarting from ") + save);
-                SetEnvironmentVariableA("METRO_COOP_LOAD", save);
-                restart("--host");
-                dead_since = 0;
+                coop_notice("You died. Loading the last checkpoint.");
+                run("@reload");
             }
         } else dead_since = 0;
         // Host: a story level change ("change_map") keeps the network session but loads a new level, so host again
-        // there (new restart save, slot 0 linked to the new level's player). The client rejoins by restarting.
-        static int hosted_level = 0;  // level starts counted when this game last hosted
-        if (engine_hosting()) {
+        // there (new "coop_session" save, slot 0 linked to the new level's player). The client follows, see below.
+        if (!engine_hosting() && !engine_client_in_session()) leaving = false;
+        if (engine_hosting() && !leaving) {
             int ls = engine_level_starts();
             if (!hosted_level) hosted_level = ls;
             else if (ls > hosted_level) {
@@ -265,38 +308,37 @@ static DWORD WINAPI main_thread(LPVOID) {
                 exec.push("@wait 2;@unpause_all;@host;@wait 2;@level_ready");  // clients follow on @level_ready
             }
         }
-        // Client lost the host, or join mode got no session within 90 s (the host wasn't up yet): restart in join mode.
-        static bool in_session = false;
-        static uint64_t lost_since = 0;
-        // restarts in a row without a session; inherited by the restarted game. Cap 3 (about 5 min) so a host that
-        // quit for good doesn't keep the client restarting.
-        static int retries = [] { char v[8] = {}; return GetEnvironmentVariableA("METRO_COOP_RETRY", v, 8) ? atoi(v) : 0; }();
-        // Client: the host changed the level. Once it says the new level is hosted, rejoin in this process (the
-        // join loads the host's world). If no "ready" comes within 4 min, fall back to the restart below.
-        static uint64_t follow_since = 0;
+        // Client: the host changed the level. Once it says the new level is hosted, join again (that loads the host's world).
+        if (!engine_level_following()) follow_since = 0;
         if (engine_level_ready()) {
-            LOG_INFO("host's new level is ready: rejoining in this process");
-            exec.push("disconnect;@follow_done;@wait 3;@join " + cfg.join_address);
+            LOG_INFO("host's new level is ready: rejoining");
             in_session = false;
-            join_at = now;  // no session within 90 s -> restart
-            follow_since = 0;
+            join_until = now + 180000;
+            asked = 0;
         } else if (engine_level_following()) {
             if (!follow_since) follow_since = now;
-            if (now - follow_since > 240000) {
-                LOG_INFO("host's new level never got ready: restarting");
-                follow_since = 0;
-                restart("--join " + cfg.join_address + (cfg.engine_bind_port ? " --second" : ""));
-            }
-        } else follow_since = 0;
-        if (engine_level_following()) lost_since = 0;  // waiting for the host's next level, handled above
-        else if (engine_client_in_session()) in_session = true, lost_since = 0, retries = 0;
-        else if (retries < 3 && (in_session || (join_at && now - join_at > 90000))) {
-            if (!lost_since) lost_since = now;
-            if (now - lost_since > 5000) {
-                SetEnvironmentVariableA("METRO_COOP_RETRY", std::to_string(in_session ? 1 : retries + 1).c_str());
-                restart("--join " + cfg.join_address + (cfg.engine_bind_port ? " --second" : ""));
-                in_session = false;
-                join_at = 0;
+            if (now - follow_since > 240000) in_session = false, join_until = now + 180000;
+        } else if (engine_client_in_session()) in_session = !leaving, join_until = 0;
+        else if (in_session) {  // the host is gone without a goodbye: it loads its last checkpoint, or it crashed
+            coop_notice("The host's game is gone. You join again as soon as it is back.");
+            in_session = false;
+            join_until = now + 180000;
+            asked = now;
+        }
+        if (join_until && now > join_until) {
+            coop_notice("The host does not answer any more.");
+            run("@leave");
+        } else if (join_until) {
+            // an unanswered "connect" gives up after 6.4 s; after an answer the level loads and then our body has to arrive
+            static bool answered = false;
+            if (coop_status().phase == CoopPhase::Loading && asked) answered = true, asked = now;
+            if (!engine_level_starts() && asked) asked = now;  // "@pass_title" still runs
+            if (now - asked > (answered ? 30000 : 8000)) {
+                LOG_INFO("asking the host: " + cfg.join_address);
+                asked = now;
+                answered = false;
+                exec.clear();
+                exec.push("@pass_title;disconnect;@follow_done;@join " + cfg.join_address);
             }
         }
         // tests: a cmd.txt written next to the DLL runs like exec_on_start, then it is deleted (write it elsewhere and
@@ -308,12 +350,16 @@ static DWORD WINAPI main_thread(LPVOID) {
             if (!all.empty()) {
                 DeleteFileA(file.c_str());
                 LOG_INFO("cmd.txt: " + all);
-                exec.push(all);
+                run(all);
             }
         }
         {
             std::lock_guard<std::mutex> lk(g_run_mtx);
-            if (!g_run_queue.empty()) exec.push(std::exchange(g_run_queue, {}));
+            if (!g_run_queue.empty()) {
+                auto_done = true;  // the player decides now, no automatic host or join any more
+                join_until = 0;
+                run(std::exchange(g_run_queue, {}));
+            }
         }
         exec.tick();
         engine_tick();

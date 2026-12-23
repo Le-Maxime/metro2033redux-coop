@@ -1,0 +1,50 @@
+// Self-check for what the LAN search takes from the network. Exit code 0 = fine.
+#undef NDEBUG
+#include <cassert>
+
+#include "../src/lan.cpp"
+
+namespace metro_coop {
+CoopStatus coop_status() { return {}; }
+
+static void check() {
+    Packet p = {};
+    memcpy(p.magic, kAnswer, 8);
+    p.protocol = kProtocol;
+    p.id = 7;
+    p.port = 1000;
+    p.players = 2;
+    set_text(p.level, "l04_riga");
+    set_text(p.name, "Artyom");
+    uint32_t id = 0;
+    LanGame g;
+    auto parse = [&](const Packet& packet, int len = sizeof(Packet)) {
+        char data[sizeof(Packet) + 1] = {};
+        memcpy(data, &packet, sizeof(packet));
+        return parse_answer(data, len, "10.0.0.5", id, g);
+    };
+    assert(parse(p) && id == 7 && g.address == "10.0.0.5" && g.name == "Artyom" && g.level == "l04_riga" && g.players == 2 && !g.loading);
+
+    Packet q = p;
+    q.port = 1002;
+    assert(parse(q) && g.address == "10.0.0.5:1002");
+    for (int len : {0, 7, 13, 14, (int)sizeof(p) - 1, (int)sizeof(p) + 1}) assert(!parse(p, len));
+    q = p; q.magic[0] = 'X'; assert(!parse(q));
+    q = p; q.port = 0; assert(!parse(q));
+    q = p; q.players = 0; assert(!parse(q));
+    q = p; q.players = 9; assert(!parse(q));
+    q = p; memset(q.name, 'a', sizeof(q.name)); assert(!parse(q));  // not terminated
+    q = p; q.level[3] = '\n'; assert(!parse(q));
+    q = p; q.name[0] = '\xFF'; assert(!parse(q));  // not UTF-8
+    q = p; q.protocol = kProtocol + 1;  // another version of the mod, whatever its packet looks like
+    assert(parse(q, 14) && !g.compatible && g.name.empty() && g.level.empty() && g.address == "10.0.0.5");
+
+    char cut[32] = {};
+    set_text(cut, std::string(30, 'a') + "\xC3\xA9");  // the last character needs two bytes, only one fits
+    assert(strlen(cut) == 30);
+    g_name = "\xE9";  // an ini file saved in another encoding
+    assert(player_name() == "Host");
+}
+}  // namespace metro_coop
+
+int main() { metro_coop::check(); }

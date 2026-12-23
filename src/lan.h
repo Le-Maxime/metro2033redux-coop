@@ -1,0 +1,28 @@
+#pragma once
+// Finds co-op games on the local network. A hosting game listens on UDP 2033 and answers broadcast questions with its
+// level, player count and player name. Nothing is sent unless a player opens the join page or asks this host.
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace metro_coop {
+
+struct LanGame {
+    std::string address;     // for "@join": "192.168.1.20", or "192.168.1.20:1002" if the host uses another game port
+    std::string name;        // the host's player name, UTF-8
+    std::string level;       // e.g. "l04_riga"
+    int players = 1;
+    bool loading = false;    // the host is loading a level right now
+    bool compatible = true;  // false: another version of the mod, only address is filled in
+};
+
+// player_name: what others see; empty = the Steam name, else "Host". game_port: the UDP port this game hosts on.
+void lan_init(const std::string& player_name, uint16_t game_port);
+
+// Hosts that answered in the last 4 s. Calling this keeps the search running (one question per second).
+std::vector<LanGame> lan_games();
+
+// This PC's address on its main network, to tell the other player. Empty without a network.
+std::string lan_own_address();
+
+}  // namespace metro_coop

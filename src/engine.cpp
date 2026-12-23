@@ -32,6 +32,8 @@ static get_console_t g_get_console = nullptr;
 using peek_t = BOOL(WINAPI*)(LPMSG, HWND, UINT, UINT, UINT);
 static peek_t g_peek_orig = nullptr;
 static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r);
+static uint16_t g_connect_port = 0;  // see host_connect_hook
+static void set_connect_port(uint16_t port);
 static bool install_player_slot_fix();
 static void install_netframe_counter();
 static bool g_minimal = false;  // `metro_coop/minimal`: automation hooks only (see engine_init)
@@ -286,6 +288,7 @@ static void level_loading(const char* path) {     // path = "2033\l04_riga\level
     size_t a = p.find('\\'), b = a == std::string::npos ? a : p.find('\\', a + 1);
     std::lock_guard<std::mutex> lk(g_status_mtx);
     g_level_name = b == std::string::npos ? "" : p.substr(a + 1, b - a - 1);
+    if (g_level_name == "000") g_level_name.clear();  // the main menu
     g_level_running = false;
 }
 
@@ -783,6 +786,10 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                 if (c == "@level_ready") {  // host, after re-hosting a new level: tell clients to rejoin now
                     engine_msg_send(4 /* MSG_LEVEL */, "", 0);
                     LOG_INFO("engine: level ready sent");
+                    continue;
+                }
+                if (c == "@bye") {  // host, before it leaves: clients leave too, instead of restarting to join again
+                    if (engine_hosting()) engine_msg_send(8 /* MSG_BYE */, "", 0);
                     continue;
                 }
                 if (c == "@follow_done") {  // client, right after its "disconnect": engine traffic flows again
@@ -1326,9 +1333,15 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                     if (g_loader_finish) g_loader_finish(g_loader);
                     continue;
                 }
+                if (c.rfind("@connect ", 0) == 0) {  // "@connect <ip>[:<port>]"
+                    const size_t colon = c.find(':');
+                    if (colon != std::string::npos) set_connect_port((uint16_t)atoi(c.c_str() + colon + 1));
+                    c = "connect " + c.substr(9, colon == std::string::npos ? colon : colon - 9);
+                }
                 void* console = g_get_console();
                 LOG_INFO("engine: exec '" + c + "' (main thread)");
                 (*(exec_t**)console)[0x40 / 8](console, c.c_str());
+                g_connect_port = 0;
             }
         }
     }
@@ -1346,6 +1359,21 @@ static host_create_t g_host_create_orig = nullptr;
 static void* __fastcall host_create_hook(uint32_t* addr, size_t peers, size_t channels, uint32_t in_bw, uint32_t out_bw) {
     if (addr && g_bind_port) ((uint16_t*)addr)[2] = g_bind_port;  // ENetAddress { u32 host; u16 port; }
     return g_host_create_orig(addr, peers, channels, in_bw, out_bw);
+}
+
+// "connect <ip>" always goes to UDP port 1000. "@connect <ip>:<port>" sets another one in enet_host_connect(host,
+// ENetAddress*) (RVA 0x93AF10), only while that command runs: the engine's peer mesh uses the same function.
+using host_connect_t = void*(__fastcall*)(void*, uint32_t*, uint64_t, uint64_t);
+static host_connect_t g_host_connect_orig = nullptr;
+static void* __fastcall host_connect_hook(void* host, uint32_t* addr, uint64_t a, uint64_t b) {
+    if (g_connect_port) ((uint16_t*)addr)[2] = g_connect_port;
+    return g_host_connect_orig(host, addr, a, b);
+}
+static void set_connect_port(uint16_t port) {
+    uint8_t* fn = (uint8_t*)GetModuleHandleA(nullptr) + 0x93AF10;
+    if (!g_host_connect_orig && (MH_CreateHook(fn, (LPVOID)&host_connect_hook, (LPVOID*)&g_host_connect_orig) != MH_OK || MH_EnableHook(fn) != MH_OK))
+        LOG_ERROR("engine: enet_host_connect hook failed");
+    g_connect_port = port;
 }
 
 // Port of MetroDeveloper's multiplayer_fix to the Next-Gen exe. net_core is a global (RVA 0xFD5020); its players
@@ -1770,7 +1798,7 @@ static std::atomic<uint64_t> g_sends{0};
 // Packet = kMsgMagic (4 bytes) + u8 type + payload. Reliable. Peers = the ones the engine itself sends to.
 // shortcut: no message before the engine's first send to a peer; fine, the engine sends every net frame.
 static const uint8_t kMsgMagic[4] = {0xFE, 'M', 'C', '1'};
-enum : uint8_t { MSG_PING = 1, MSG_PONG = 2, MSG_ACT = 3, MSG_LEVEL = 4 };
+enum : uint8_t { MSG_PING = 1, MSG_PONG = 2, MSG_ACT = 3, MSG_LEVEL = 4, MSG_BYE = 8 };
 static std::mutex g_msg_mtx;
 static std::vector<std::vector<uint8_t>> g_msg_out;  // queued by engine_msg_send, sent from peer_send_hook
 static void* g_msg_peers[4] = {};                    // only touched on the net thread (send/service hooks)
@@ -1844,6 +1872,9 @@ static void msg_handle(void* peer, const uint8_t* p, size_t len) {
     } else if (type == MSG_PONG && n >= 4) {
         g_ping_ms = (int)(GetTickCount64() - g_ping_at);
         if (logged++ < 20) LOG_INFO("coopmsg pong seq=" + std::to_string(*(const uint32_t*)body));
+    } else if (type == MSG_BYE) {
+        coop_notice("The host ended the session.");
+        coop_run("@leave");
     } else if (type == MSG_LEVEL) {  // host: its new level is up and hosted
         LOG_INFO(std::string("coopmsg level ready") + (g_level_follow ? "" : " (not following, ignored)"));
         if (g_level_follow) g_level_ready = true;
@@ -2389,7 +2420,9 @@ CoopStatus coop_status() {
         st.level = g_level_name;
     }
     st.host = engine_hosting();
-    st.players = g_players && g_mp_flag && *g_mp_flag ? (std::max)(1, (int)g_players->size) : 1;
+    uint32_t state;  // a player who left keeps its slot (state 6); 5 = has a body
+    for (int i = 0; g_players && g_mp_flag && *g_mp_flag && i < g_players->size; ++i)
+        if (i != local_slot() && safe_u32((uint8_t*)g_players->array + i * 0x70 + 0x68, &state) && ((state >> 16) & 7) == 5) ++st.players;
     st.ping_ms = g_ping_ms;
     if (g_level_follow || (!g_level_running && !st.level.empty())) st.phase = CoopPhase::Loading;
     else if (st.host) st.phase = st.players > 1 ? CoopPhase::Playing : CoopPhase::Hosting;

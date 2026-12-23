@@ -22,6 +22,7 @@ struct CoopStatus {
     int players = 1;     // players in the session, us included
     std::string level;   // e.g. "l04_riga"; empty in the menu
     int ping_ms = -1;    // round trip to the other player, -1 = unknown
+    bool partner_paused = false;  // Waiting because the other player paused, not because of loading
 };
 CoopStatus coop_status();
 
@@ -30,7 +31,7 @@ void coop_notice(const std::string& text);
 std::vector<std::string> coop_take_notices();
 
 // Runs ';'-separated commands like exec_on_start does, after whatever is still queued: "@host", "@join <ip>",
-// "@tohost", "gameload <save>", "disconnect;server;map 2033\\l04_riga" (dllmain.cpp).
+// "@nowait" (end Waiting: go on without the other player), "@tohost", "gameload <save>", "disconnect;server;map 2033\\l04_riga" (dllmain.cpp).
 void coop_run(const std::string& commands);
 
 }  // namespace metro_coop

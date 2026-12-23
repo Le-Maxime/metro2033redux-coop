@@ -1,0 +1,974 @@
+// The in-game co-op menu, drawn with Dear ImGui on the game's own swap chain.
+//
+// Drawing: the engine's present function is hooked and everything is drawn right before a frame is shown (render
+// thread). ImGui only draws text and shapes; the menu itself is below and handles one input event per frame.
+// Input: the engine sends every key, mouse move and stick to the receiver on top of a stack. While the menu is open our
+// receiver is on top, so the game gets nothing, from any device. That runs on the game's input thread; g_mtx guards
+// what both threads use.
+#include "ui.h"
+
+#include <windows.h>
+#include <d3d11.h>
+#include <algorithm>
+#include <atomic>
+#include <cfloat>
+#include <cmath>
+#include <cstring>
+#include <ctime>
+#include <deque>
+#include <mutex>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "MinHook.h"
+#include "engine.h"
+#include "imgui.h"
+#include "imgui_impl_dx11.h"
+#include "imgui_internal.h"  // font loader and user texture interfaces
+#include "lan.h"
+#include "logger.h"
+#include "status.h"
+
+namespace metro_coop {
+
+// RVAs in metro.exe (FINDINGS 6)
+constexpr uintptr_t kPresent = 0x825910;      // uint64 (renderer): shows the finished frame
+constexpr uintptr_t kNoPresent = 0xFBD89C;    // int, > 0 while the renderer shows no frames
+constexpr uintptr_t kContextLock = 0xFD7D70;  // CRITICAL_SECTION around the immediate context
+constexpr uintptr_t kInputUpdate = 0x948CB0;  // uint64 (input, bool* idle): polls all devices, once per frame
+constexpr uintptr_t kKeyDown = 0x94AAD0;      // void (input, key, extra): gives a pressed key to the receiver on top
+constexpr uintptr_t kKeyEvent = 0x94B1E0;     // void (input, key, down, extra): one key change from a device
+constexpr uintptr_t kKeyTable = 0x4AC;        // input + this: one byte per key, 1 = held
+constexpr uintptr_t kPadUsed = 0x5E6;         // input + this: byte, 1 = the last input came from a gamepad
+constexpr uintptr_t kLevel = 0xFBD820;        // the loaded level, null = none
+constexpr uintptr_t kState = 0xFBDFC0;        // int, 1 = a level loads (loading screen)
+constexpr uintptr_t kPauseMenu = 0xB236F0;    // "mainmenu default_mp": what opens the pause menu in a session
+constexpr uintptr_t kChangeMap = 0x54130, kGameload = 0x53DA0, kQuit = 0x51C10;  // console commands: uint64 (command, arguments)
+
+template <class T> static T& at(void* base, uintptr_t offset) { return *(T*)((uint8_t*)base + offset); }
+static uint8_t* g_exe = nullptr;
+static uint8_t* g_input = nullptr;  // the engine's input object
+static std::string g_ini;
+
+// Story levels in order, with the titles the game shows while it loads them. chapter: the level opens this chapter.
+static const struct { const char *id, *name; int chapter; } kLevels[] = {
+    {"l00_intro", "PROLOGUE"}, {"l01_hunter", "8 DAYS EARLIER"}, {"l02_exhibition", "LET THE JOURNEY BEGIN", 1}, {"l03_chase", "CHASE"},
+    {"l04_riga", "BOURBON", 2}, {"l05_lost_tunnel", "LOST TUNNELS"}, {"l08_market", "MARKET"}, {"l09_dead_city_1", "DEAD CITY"},
+    {"l11_dry", "KHAN", 3}, {"l12_ghosts", "GHOSTS"}, {"l14_cursed", "CURSED"}, {"l15_armory", "ARMORY"},
+    {"l16_frontline", "WAR", 4}, {"l17_trolley_combat", "TROLLEY COMBAT"}, {"l18_depot", "DEPOT"}, {"l19_defence", "DEFENSE"},
+    {"l21_nazi_outpost", "OUTPOST"}, {"l22_black", "BLACK STATION"},
+    {"l23_polis", "HOPE", 5}, {"l24_alley", "ALLEY"}, {"l26_depository", "DEPOSITORY"}, {"l27_archives", "ARCHIVES"},
+    {"l28_driving", "DRIVING TO SPARTA"},
+    {"l30_darkstar", "D6", 6}, {"l32_cave", "DUNGEON"}, {"l33_d6", "D6"},
+    {"l36_ostankino", "TOWER", 7},
+};
+static std::string chapter_name(int chapter) { return chapter ? "CHAPTER " + std::to_string(chapter) : ""; }
+static std::string level_name(const std::string& id) {
+    for (auto& l : kLevels) if (id == l.id) return l.name;
+    return id;
+}
+
+// ---- input (the game's input thread) ------------------------------------------------------------------------------
+
+enum Key : uint32_t {  // the engine's key codes: DirectInput scan codes, then mouse buttons and the gamepad
+    K_ESC = 0x01, K_ERASE = 0x0E, K_ENTER = 0x1C, K_V = 0x2F, K_F1 = 0x3B, K_F11 = 0x57, K_F12 = 0x58, K_NUM_ENTER = 0x9C,
+    K_UP = 0xC8, K_LEFT = 0xCB, K_RIGHT = 0xCD, K_DOWN = 0xD0, K_MOUSE_L = 0xF0, K_MOUSE_R = 0xF1,
+    K_PAD_UP = 0x101, K_PAD_DOWN, K_PAD_LEFT, K_PAD_RIGHT, K_PAD_START, K_PAD_BACK, K_PAD_A = 0x10B, K_PAD_B,
+};
+enum Event : uint32_t { EV_NONE, EV_UP, EV_DOWN, EV_LEFT, EV_RIGHT, EV_ERASE, EV_OK, EV_BACK, EV_CLICK };  // >= 0x20: a typed character
+enum Device { KEYBOARD, MOUSE, PAD };
+
+static std::mutex g_mtx;
+static std::deque<uint32_t> g_events;
+static Device g_device = KEYBOARD;  // used last: decides which key names and whether a cursor is shown
+static float g_mx = 0, g_my = 0;    // cursor, in pixels
+static float g_view_w = 1280, g_view_h = 720;
+static bool g_mouse_moved = false;
+static std::atomic<bool> g_open{false};
+static bool g_hosting = false, g_joining = false;  // the player picked it here and it has not happened yet
+static uint32_t g_menu_key = K_F1 + 6;
+static std::string g_menu_key_name = "F7";
+
+// The character a key types in the player's own keyboard layout.
+static uint32_t typed_character(uint32_t key, uint32_t mods) {
+    if (key >= 0x47 && key <= 0x53) return "789-456+1230."[key - 0x47];  // number pad
+    if (mods & 6) return 0;  // Alt, Ctrl
+    HKL layout = GetKeyboardLayout(0);
+    UINT scan = (key & 0x7F) | (key & 0x80 ? 0xE000 : 0), vk = MapVirtualKeyExW(scan, MAPVK_VSC_TO_VK_EX, layout);
+    BYTE state[256] = {};
+    if (mods & 1) state[VK_SHIFT] = 0x80;
+    WCHAR out[4] = {};
+    return vk && ToUnicodeEx(vk, scan, state, out, 4, 4 /* keep Windows' own keyboard state */, layout) == 1 ? out[0] : 0;
+}
+
+static void paste() {
+    if (!OpenClipboard(nullptr)) return;
+    HANDLE h = GetClipboardData(CF_TEXT);
+    if (const char* s = h ? (const char*)GlobalLock(h) : nullptr) {
+        for (size_t i = 0, n = strnlen(s, (std::min)(GlobalSize(h), (SIZE_T)64)); i < n; ++i)
+            if ((uint8_t)s[i] > 0x20) g_events.push_back((uint8_t)s[i]);
+        GlobalUnlock(h);
+    }
+    CloseClipboard();
+}
+
+static uint32_t event_for(uint32_t key, uint32_t mods) {
+    switch (key) {
+        case K_UP: case K_PAD_UP: return EV_UP;
+        case K_DOWN: case K_PAD_DOWN: return EV_DOWN;
+        case K_LEFT: case K_PAD_LEFT: return EV_LEFT;
+        case K_RIGHT: case K_PAD_RIGHT: return EV_RIGHT;
+        case K_ENTER: case K_NUM_ENTER: case K_PAD_A: return EV_OK;
+        case K_ESC: case K_PAD_B: case K_MOUSE_R: return EV_BACK;
+        case K_ERASE: return EV_ERASE;
+        case K_MOUSE_L: return EV_CLICK;
+    }
+    return key < K_MOUSE_L ? typed_character(key, mods) : EV_NONE;
+}
+
+// The engine's interface for whoever receives input: exactly these eight virtual functions, in this order.
+static struct MenuInput {
+    uint64_t repeat_at = 0, stick_at = 0;
+
+    virtual void key_down(uint32_t /*action*/, uint32_t key, uint32_t mods, uint32_t) {
+        std::lock_guard<std::mutex> lk(g_mtx);
+        g_device = key >= K_PAD_UP ? PAD : key >= K_MOUSE_L ? MOUSE : KEYBOARD;
+        repeat_at = GetTickCount64() + 400;
+        if (key == K_V && (mods & 4)) paste();
+        else if (uint32_t ev = event_for(key, mods)) g_events.push_back(ev);
+    }
+    virtual void key_up(uint32_t, uint32_t, uint32_t, uint32_t) {}
+    virtual void key_hold(uint32_t, uint32_t key, uint32_t mods) {  // every frame while a key is held
+        const uint64_t now = GetTickCount64();
+        uint32_t ev = now >= repeat_at ? event_for(key, mods) : EV_NONE;
+        if (!ev || (ev >= EV_OK && ev <= EV_CLICK)) return;
+        repeat_at = now + 70;
+        std::lock_guard<std::mutex> lk(g_mtx);
+        g_events.push_back(ev);
+    }
+    virtual void mouse_move(float dx, float dy, int wheel, uint32_t) {  // raw mouse counts
+        std::lock_guard<std::mutex> lk(g_mtx);
+        const float speed = (std::max)(1.f, g_view_h / 1080);
+        g_mx = std::clamp(g_mx + dx * speed, 0.f, g_view_w - 1);
+        g_my = std::clamp(g_my + dy * speed, 0.f, g_view_h - 1);
+        g_device = MOUSE;
+        if (wheel) g_events.push_back(wheel > 0 ? EV_UP : EV_DOWN);
+        else g_mouse_moved = true;
+    }
+    virtual void sticks(float /*lx*/, float ly, float, float, float, float) {
+        const uint64_t now = GetTickCount64();
+        if (fabsf(ly) < 0.5f) { stick_at = 0; return; }
+        if (now < stick_at) return;
+        stick_at = now + (stick_at ? 130 : 400);
+        std::lock_guard<std::mutex> lk(g_mtx);
+        g_device = PAD;
+        g_events.push_back(ly > 0 ? EV_UP : EV_DOWN);
+    }
+    virtual void activate() {}
+    virtual void deactivate() {}
+    virtual uint32_t wants_repeat(uint32_t, uint32_t) { return 0; }
+} g_receiver;
+
+struct Press { uint32_t key, ms; uint64_t until; };  // until: 0 = not pressed yet
+static std::vector<Press> g_presses;
+void ui_press_key(uint32_t key, uint32_t ms) {
+    if (key >= 0x120) return;  // size of the key table
+    std::lock_guard<std::mutex> lk(g_mtx);
+    g_presses.push_back({key, ms, 0});
+}
+void ui_move_mouse(float x, float y) { g_receiver.mouse_move((x - g_mx) / (std::max)(1.f, g_view_h / 1080), (y - g_my) / (std::max)(1.f, g_view_h / 1080), 0, 0); }
+
+using key_down_t = void(__fastcall*)(uint8_t*, uint32_t, uint32_t);
+static key_down_t g_key_down_orig = nullptr;
+static void __fastcall key_down_hook(uint8_t* input, uint32_t key, uint32_t extra) {
+    const uint8_t* held = input + kKeyTable;
+    if (key == g_menu_key || (key == K_PAD_START && held[K_PAD_BACK]) || (key == K_PAD_BACK && held[K_PAD_START])) {
+        g_device = key == g_menu_key ? KEYBOARD : PAD;
+        g_open = !g_open;
+        return;  // the game never sees it
+    }
+    g_key_down_orig(input, key, extra);
+}
+
+using update_t = uint64_t(__fastcall*)(uint8_t*, uint8_t*);
+static update_t g_update_orig = nullptr;
+static uint64_t __fastcall update_hook(uint8_t* input, uint8_t* idle) {
+    const uint64_t result = g_update_orig(input, idle);
+    g_input = input;
+    std::vector<std::pair<uint32_t, uint32_t>> changes;  // ui_press_key: key, down
+    bool menu;
+    {
+        std::lock_guard<std::mutex> lk(g_mtx);
+        const uint64_t now = GetTickCount64();
+        for (auto& p : g_presses) {
+            if (!p.until) { p.until = now + p.ms; changes.push_back({p.key, 0x80}); }
+            else if (now >= p.until) { changes.push_back({p.key, 0}); p.key = 0; }
+        }
+        std::erase_if(g_presses, [](const Press& p) { return !p.key; });
+        menu = g_open && !(g_joining && !engine_level_starts());  // joining: "@pass_title" presses keys for the game
+    }
+    for (auto [key, down] : changes) ((void(__fastcall*)(uint8_t*, uint32_t, uint32_t, uint32_t))(g_exe + kKeyEvent))(input, key, down, 0);
+
+    static bool on_top = false;
+    void** vtable = at<void**>(input, 0);
+    if (menu && !on_top) {
+        on_top = true;
+        ((void(__fastcall*)(void*, void*, uint32_t))vtable[0x40 / 8])(input, &g_receiver, 1000);  // the game uses 0, 1 and 100
+    } else if (!menu && on_top) {
+        // the button that closed the menu has to be released first, or the game would react to it
+        for (uint32_t key : {(uint32_t)K_ESC, (uint32_t)K_ENTER, (uint32_t)K_NUM_ENTER, g_menu_key, (uint32_t)K_MOUSE_L, (uint32_t)K_MOUSE_R,
+                             (uint32_t)K_PAD_A, (uint32_t)K_PAD_B, (uint32_t)K_PAD_START, (uint32_t)K_PAD_BACK})
+            if (input[kKeyTable + key]) return result;
+        on_top = false;
+        ((void(__fastcall*)(void*, void*))vtable[0x48 / 8])(input, &g_receiver);
+    }
+    return result;
+}
+
+// ---- drawing (render thread) --------------------------------------------------------------------------------------
+// Sizes and positions are in units of a 768 pixel high screen, like the game's menus were measured, and scale with it.
+
+constexpr uint32_t kPaper = 0xE3E9F1, kInk = 0x15181C, kBar = 0x343D45, kBlack = 0x060504, kRed = 0xD04020, kOrange = 0xFA6400,
+                   kWhite = 0xFFFFFF, kText = 0xDDDFE6, kGrey = 0x8B949C;
+static ImDrawList* g_dl = nullptr;
+static ImFont *g_medium = nullptr, *g_bold = nullptr;
+static ImTextureData g_dirt;
+static float g_scale = 1, g_wide = 1366;  // pixels per unit; screen width in units
+static float g_alpha = 1;
+
+static ImVec2 px(float x, float y) { return ImVec2(roundf(x * g_scale), roundf(y * g_scale)); }
+static ImU32 color(uint32_t rgb, float a = 1) { return IM_COL32(rgb >> 16, rgb >> 8 & 255, rgb & 255, (int)(a * g_alpha * 255)); }
+static void box(float x, float y, float w, float h, ImU32 c, float round = 0, ImDrawFlags flags = 0) {
+    g_dl->AddRectFilled(px(x, y), px(x + w, y + h), c, round * g_scale, flags);
+}
+static float text_width(float size, const std::string& t, ImFont* font = g_medium) {
+    return font->CalcTextSizeA(roundf(size * g_scale), FLT_MAX, 0, t.c_str()).x / g_scale;
+}
+// Returns the height it took.
+static float text(float x, float y, float size, ImU32 c, const std::string& t, ImFont* font = g_medium, float wrap = 0) {
+    const float s = roundf(size * g_scale), w = wrap * g_scale;
+    g_dl->AddText(font, s, px(x, y), c, t.c_str(), nullptr, w);
+    return font->CalcTextSizeA(s, FLT_MAX, w, t.c_str()).y / g_scale;
+}
+static bool mouse_in(float x, float y, float w, float h) {
+    const ImVec2 a = px(x, y), b = px(x + w, y + h);
+    return g_device == MOUSE && g_mx >= a.x && g_mx < b.x && g_my >= a.y && g_my < b.y;
+}
+
+// The game uses a condensed grotesque in two weights. Two fonts every Windows has look the same when they are squeezed:
+// Franklin Gothic Medium at 86% width and Arial Bold at 78%.
+static ImFont* load_font(const char* file, const char* fallback, float size_scale) {
+    static ImFontLoader narrow = *ImFontAtlasGetFontLoaderForStbTruetype();
+    static const auto load_glyph = ImFontAtlasGetFontLoaderForStbTruetype()->FontBakedLoadGlyph;
+    narrow.Name = "narrow";
+    narrow.FontBakedLoadGlyph = [](ImFontAtlas* atlas, ImFontConfig* src, ImFontBaked* baked, void* data, int glyph, ImFontGlyph* out, float* advance) {
+        const float width = src->DstFont == g_medium ? .86f : .78f;
+        if (!load_glyph(atlas, src, baked, data, glyph, out, advance)) return false;
+        if (out) { out->X0 *= width; out->X1 *= width; out->AdvanceX *= width; }
+        if (advance) *advance *= width;
+        return true;
+    };
+    ImFontConfig config;
+    config.FontLoader = &narrow;
+    config.ExtraSizeScale = size_scale;
+    config.Flags |= ImFontFlags_NoLoadError;
+    char dir[MAX_PATH] = {};
+    GetWindowsDirectoryA(dir, MAX_PATH);
+    for (const char* f : {file, fallback})
+        if (ImFont* font = ImGui::GetIO().Fonts->AddFontFromFileTTF((std::string(dir) + "\\Fonts\\" + f).c_str(), 0, &config)) return font;
+    return ImGui::GetIO().Fonts->AddFontDefault();
+}
+
+constexpr float kCardW = 417, kCardH = 595, kTop = 86, kRowH = 45, kList = kTop + 84;
+constexpr int kVisible = 9;
+
+// The scratches, ink specks and worn edges of a card, computed once instead of shipping a picture: white, the pattern is
+// in the alpha. It covers one whole card; everything on the card uses the part of it that lies there.
+static void make_dirt() {
+    constexpr int W = 512, H = 730;
+    uint32_t seed = 2033;
+    auto rnd = [&] { seed = seed * 1664525 + 1013904223; return (seed >> 8) / 16777216.f; };
+    float lattice[64][64];
+    for (auto& row : lattice) for (float& v : row) v = rnd();
+    auto noise = [&](float x, float y) {  // smooth value noise
+        const int ix = (int)floorf(x), iy = (int)floorf(y);
+        float fx = x - ix, fy = y - iy;
+        fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy);
+        auto v = [&](int i, int j) { return lattice[j & 63][i & 63]; };
+        return (v(ix, iy) * (1 - fx) + v(ix + 1, iy) * fx) * (1 - fy) + (v(ix, iy + 1) * (1 - fx) + v(ix + 1, iy + 1) * fx) * fy;
+    };
+    std::vector<float> a(W * H);
+    auto mark = [&](int x, int y, float strength) {
+        if (x >= 0 && y >= 0 && x < W && y < H) a[y * W + x] = (std::max)(a[y * W + x], strength);
+    };
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) {  // darker towards the edges, with dry brush strokes in a few places there
+            const float edge = (std::max)(0.f, 1 - (std::min)({x, y, W - x, H - y}) / 110.f), u = x * .8f + y * .6f, v = y * .8f - x * .6f;
+            const float stroke = noise(u / 130, v / 1.7f) * .3f + noise(u / 45, v / 4) * .3f + noise(x / 75.f, y / 75.f + 20) * .9f;
+            a[y * W + x] = .26f * edge * edge + .1f * noise(x / 90.f + 7, y / 90.f) + .6f * std::clamp((stroke + edge * .35f - 1.22f) * 4, 0.f, 1.f);
+        }
+    for (int i = 0; i < 34; ++i) {  // specks in clusters
+        const float cx = rnd() * W, cy = rnd() * H, spread = 14 + rnd() * 70;
+        for (int n = (int)(20 + rnd() * 90); n > 0; --n) {
+            const float x = cx + (rnd() + rnd() - 1) * spread, y = cy + (rnd() + rnd() - 1) * spread, t = rnd(), r = .4f + t * t * t * t * 1.8f, strength = .25f + rnd() * .55f;
+            for (int py = (int)(y - r); py <= y + r + 1; ++py)
+                for (int px = (int)(x - r); px <= x + r + 1; ++px) mark(px, py, strength * std::clamp(r + .5f - hypotf(px - x, py - y), 0.f, 1.f));
+        }
+    }
+    for (int i = 0; i < 26; ++i) {  // scratches: a fine line, the long ones with a soft shadow on one side
+        const bool is_long = i < 9;
+        const float x0 = rnd() * W, y0 = rnd() * H, angle = rnd() < .75f ? .55f + rnd() * .6f : 1.9f + rnd() * .5f, length = is_long ? 250 + rnd() * 450 : 20 + rnd() * 120;
+        const float strength = is_long ? .3f + rnd() * .3f : .2f + rnd() * .25f, dx = cosf(angle), dy = sinf(angle), shadow = is_long ? 8 + rnd() * 18 : 1;
+        for (float t = -length / 2; t < length / 2; t += .5f)
+            for (float k = 0; k < shadow; k += .5f)
+                mark((int)(x0 + dx * t + dy * k), (int)(y0 + dy * t - dx * k), strength * cosf(3.14f * t / length) * (k < 1 ? 1 : .55f * (1 - k / shadow)));
+    }
+    g_dirt.Create(ImTextureFormat_RGBA32, W, H);
+    for (int i = 0; i < W * H; ++i) ((uint32_t*)g_dirt.GetPixels())[i] = IM_COL32(255, 255, 255, (int)((std::min)(1.f, a[i]) * 255));
+    ImGui::RegisterUserTexture(&g_dirt);
+}
+static float g_card = 0;       // left edge of the card being drawn
+static bool g_flip = false;    // the second card uses the pattern upside down
+static void dirt(float x, float y, float w, float h, ImU32 c, float round = 0, ImDrawFlags flags = 0) {
+    ImVec2 a((x - g_card) / kCardW, (y - kTop) / kCardH), b((x + w - g_card) / kCardW, (y + h - kTop) / kCardH);
+    if (g_flip) { a = ImVec2(1 - a.x, 1 - a.y); b = ImVec2(1 - b.x, 1 - b.y); }
+    g_dl->AddImageRounded(g_dirt.GetTexRef(), px(x, y), px(x + w, y + h), a, b, c, round * g_scale, round ? flags : ImDrawFlags_RoundNone);
+}
+
+// A gamepad button in the game's style, a black name on white. Returns its width.
+static float pad_button(float x, float middle, float radius, const std::string& name) {
+    const float size = radius * 1.5f, tw = text_width(size, name, g_bold), w = (std::max)(2 * radius, tw + radius * 1.1f);
+    box(x, middle - radius, w, 2 * radius, color(kWhite), radius);
+    text(x + (w - tw) / 2, middle - size * .49f, size, color(kBlack), name, g_bold);
+    return w;
+}
+// "(Enter) SELECT" or the gamepad button instead of the key. Returns its width.
+static float prompt(float x, float middle, const char* key, const char* button, const std::string& action) {
+    const float x0 = x;
+    if (g_device == PAD) x += pad_button(x, middle, 11, button) + 5;
+    else { text(x, middle - 11.5f, 23, color(kText), key); x += text_width(23, key) + 3; }
+    text(x, middle - 11.5f, 23, color(kRed), action, g_bold);
+    return x + text_width(23, action, g_bold) - x0;
+}
+
+// ---- pages --------------------------------------------------------------------------------------------------------
+
+enum Page { P_MAIN, P_HOST, P_JOIN, P_CONNECT, P_FAILED, P_LEAVE };
+static Page g_page = P_MAIN;
+static uint32_t g_ev = EV_NONE;                          // this frame's input event
+static int g_sel = 0, g_row = 0, g_rows = 1, g_first = 0;  // selected row, next row to draw, rows of the page, first visible row
+static float g_x = 0, g_detail_y = 0;                    // left edge of the list card; next line of the detail card
+static std::string g_address;                            // the address field
+static std::string g_join_address, g_join_name;          // address and shown name of the host picked last
+static bool g_answered = false;                          // joining: the host answered, its level loads or is loaded
+static bool g_pick_level = false;                        // hosting: the player starts the level in the game's own menu
+static uint64_t g_started = 0;                           // when that began
+static bool g_session = false;                           // in a co-op session, also while a level loads
+
+static void go(Page page) { g_page = page; g_sel = g_first = 0; g_rows = 1; }
+
+// One card in the look of the game's "slides" (its Chapters and New Game menus).
+static void slide(float x, bool dark) {
+    g_card = x;
+    g_flip = dark;
+    box(x, kTop, kCardW, kCardH, color(kPaper, .97f), 12);
+    dirt(x, kTop, kCardW, kCardH, color(0x1C2935, .9f), 12);
+    box(x + 22, kTop, 90, 19, color(0x101316));
+    const ImVec2 arrow = px(x + 34, kTop + 9.5f);
+    const float s = g_scale;
+    g_dl->AddTriangleFilled(ImVec2(arrow.x, arrow.y), ImVec2(arrow.x + 10 * s, arrow.y - 4 * s), ImVec2(arrow.x + 10 * s, arrow.y + 4 * s), color(kText));
+    text(x + 60, kTop + 3, 13, color(kText), "CO-OP");
+    text(x + 122, kTop + 3, 13, color(0x434C54), dark ? "SLIDE 002.B" : "SLIDE 002.A");
+    if (!dark) return;
+    box(x + 18, kTop + 27, kCardW - 36, kCardH - 47, color(kBlack, .98f));
+    dirt(x + 18, kTop + 27, kCardW - 36, kCardH - 47, color(0xA9B7C4, .3f));
+}
+
+static void begin_page(const std::string& title) {
+    slide(g_x, false);
+    text(g_x + 51, kTop + 42, 25, color(kInk), title, g_bold);
+    box(g_x + 30, kList, 6, kVisible * kRowH, color(0x6C7780));
+    if (g_ev == EV_UP) g_sel = (g_sel + g_rows - 1) % g_rows;
+    if (g_ev == EV_DOWN) g_sel = (g_sel + 1) % g_rows;
+    g_sel = std::clamp(g_sel, 0, g_rows - 1);
+    g_first = std::clamp(g_first, (std::max)(0, g_sel - kVisible + 1), g_sel);
+    g_row = 0;
+}
+
+// Draws the next row and tells whether the player picked it (*clicked: with the mouse).
+static bool row(const std::string& label, const std::string& right = "", bool enabled = true, bool* clicked = nullptr) {
+    const int i = g_row++;
+    if (i < g_first || i >= g_first + kVisible) return false;
+    const float x = g_x + 43, y = kList + (i - g_first) * kRowH, w = 330;
+    const bool over = mouse_in(x, y, w, kRowH), click = over && g_ev == EV_CLICK;
+    if (over && (g_mouse_moved || click)) g_sel = i;
+    if (clicked) *clicked = click;
+    const bool selected = i == g_sel;
+    if (selected) {
+        box(x, y + 1, w, kRowH - 2, color(kBar, .96f));
+        dirt(x, y + 1, w, kRowH - 2, color(kWhite, .28f));
+    }
+    const ImU32 ink = !enabled ? color(selected ? 0xA9B2BA : 0x7C868E) : color(selected ? kWhite : kInk);
+    text(x + 10, y + 10, 25, ink, label);
+    if (!right.empty()) text(x + w - 10 - text_width(19, right), y + 13.5f, 19, ink, right);
+    return enabled && (click || (selected && g_ev == EV_OK));
+}
+
+// Footer with the key names. Returns true when the player wants to go back.
+static bool end_page(const char* ok, const char* back) {
+    g_rows = (std::max)(1, g_row);
+    const float mid = g_x + 208, s = g_scale;
+    auto more = [&](float y, float dir) {  // the list goes on in this direction
+        const ImVec2 p = px(mid, y);
+        g_dl->AddTriangleFilled(ImVec2(p.x, p.y + 7 * dir * s), ImVec2(p.x - 9 * s, p.y), ImVec2(p.x + 9 * s, p.y), color(kInk));
+    };
+    if (g_first > 0) more(kList - 5, -1);
+    if (g_first + kVisible < g_rows) more(kList + kVisible * kRowH + 5, 1);
+    const float y = kTop + kCardH - 82, middle = y + 42;
+    box(g_x, y, kCardW, 82, color(kBlack), 12, ImDrawFlags_RoundBottom);
+    dirt(g_x, y, kCardW, 82, color(0xB4531C, .45f), 12, ImDrawFlags_RoundBottom);
+    prompt(g_x + 62, middle, "(Enter)", "A", ok);
+    const float left = g_x + 246, w = prompt(left, middle, "(Esc)", "B", back);
+    return g_ev == EV_BACK || (g_ev == EV_CLICK && mouse_in(left - 10, y, w + 20, 82));
+}
+
+static void detail(const std::string& title) {
+    const float x = g_x + kCardW + 22;
+    slide(x, true);
+    text(x + 38, kTop + 44, 25, color(kWhite), title, g_bold);
+    box(x + 38, kTop + 78, kCardW - 76, 1.5f, color(kWhite, .35f));
+    g_detail_y = kTop + 96;
+}
+static void para(const std::string& t) {
+    g_detail_y += text(g_x + kCardW + 60, g_detail_y, 21.5f, color(kText), t, g_medium, kCardW - 80) + 14;
+}
+static void fact(const std::string& name, const std::string& value) {
+    text(g_x + kCardW + 60, g_detail_y, 21.5f, color(kGrey), name);
+    text(g_x + kCardW + 194, g_detail_y, 21.5f, color(kWhite), value);
+    g_detail_y += 29;
+}
+
+// The story as a metro line with one stop per level, on a map like the ones on the game's chapter cards.
+static void metro_line(int level) {
+    constexpr int n = (int)std::size(kLevels);
+    const float x = g_x + kCardW + 60, w = kCardW - 76, y = g_detail_y, h = 170;
+    const ImU32 grid = color(kWhite, .09f);
+    for (int i = 1; i < 4; ++i) g_dl->AddLineV(px(x + w * i / 4, 0).x, px(0, y).y, px(0, y + h).y, grid, g_scale);
+    for (int i = 1; i < 3; ++i) g_dl->AddLineH(px(x, 0).x, px(x + w, 0).x, px(0, y + h * i / 3).y, grid, g_scale);
+    g_dl->AddRect(px(x, y), px(x + w, y + h), color(kWhite, .35f), 0, 1.3f * g_scale);
+    auto stop = [&](int i) { const float t = i / (n - 1.f); return px(x + 20 + t * (w - 40), y + h * (.62f - .3f * sinf(t * 7 - 1) * (1.1f - t) - .22f * t)); };
+    for (int i = 1; i < n; ++i) g_dl->AddLine(stop(i - 1), stop(i), color(kWhite, i <= level ? .95f : .2f), 3.5f * g_scale);
+    for (int i = 0; i < n; ++i) g_dl->AddCircleFilled(stop(i), 3 * g_scale, color(i <= level ? kWhite : 0x4A4E52));
+    const ImVec2 p = stop(level);
+    for (auto [r, c] : {std::pair(11.f, kWhite), std::pair(7.5f, kBlack), std::pair(4.5f, kWhite)}) {
+        const float d = r * g_scale;
+        g_dl->AddQuadFilled(ImVec2(p.x, p.y - d), ImVec2(p.x + d, p.y), ImVec2(p.x, p.y + d), ImVec2(p.x - d, p.y), color(c));
+    }
+    g_detail_y += h + 18;
+}
+
+struct Save { std::string name; int64_t time = 0; };
+// The newest checkpoint: the game's own, one written while hosting, or the state saved when hosting began.
+static Save newest_save() {
+    Save best{"auto_save"};
+    HMODULE steam = GetModuleHandleA("steam_api64.dll");
+    auto time_of = steam ? (int64_t(*)(void*, const char*))GetProcAddress(steam, "SteamAPI_ISteamRemoteStorage_GetFileTimestamp") : nullptr;
+    void* storage = nullptr;
+    for (const char* version : {"SteamAPI_SteamRemoteStorage_v016", "SteamAPI_SteamRemoteStorage_v014"})
+        if (auto get = !storage && time_of ? (void* (*)())GetProcAddress(steam, version) : nullptr) storage = get();
+    if (!storage) return best;
+    for (const char* name : {"auto_save", "coop_auto_save", "coop_session"})
+        if (int64_t t = time_of(storage, (std::string("2033_") + name).c_str()); t > best.time) best = {name, t};
+    return best;
+}
+
+std::string ui_newest_save() { return newest_save().name; }
+
+static void host(const std::string& commands) {
+    g_hosting = true;
+    g_pick_level = commands == "@host_next";
+    coop_run("@pass_title;" + commands);
+    g_open = false;
+}
+
+static void join(const std::string& address, const std::string& name) {
+    g_join_address = address;
+    g_join_name = name;
+    g_joining = true;
+    g_answered = false;
+    g_started = GetTickCount64();
+    coop_run("@pass_title;@join " + address);
+    go(P_CONNECT);
+}
+
+static void leave() {
+    g_joining = g_hosting = false;
+    coop_run("@leave");
+}
+
+static const char* phase_text(const CoopStatus& st) {
+    switch (st.phase) {
+        case CoopPhase::Connecting: return "CONNECTING";
+        case CoopPhase::Loading: return "LOADING";
+        case CoopPhase::Waiting: return st.partner_paused ? "PAUSED" : "WAITING";
+        case CoopPhase::Hosting: return "WAITING FOR A PARTNER";
+        case CoopPhase::Playing: return "IN GAME";
+        default: return "STARTS WITH YOUR LEVEL";
+    }
+}
+
+static void page_main(const CoopStatus& st) {
+    const bool session = g_session || g_joining || g_hosting, loading = st.phase == CoopPhase::Loading;
+    begin_page(st.host || g_hosting ? "YOU ARE HOSTING" : session ? "YOU JOINED A GAME" : "PLAY WITH A PARTNER");
+    int about = 0;  // which row is selected, for the detail card
+    auto item = [&](int id, const char* label, bool enabled = true) { if (g_row == g_sel) about = id; return row(label, "", enabled); };
+    if (session) {
+        if (item(1, "RESUME")) g_open = false;
+        if (st.phase == CoopPhase::Waiting && item(2, "START WITHOUT WAITING")) { coop_run("@nowait"); g_open = false; }
+        if (!st.host && st.phase == CoopPhase::Playing && item(3, "GO TO MY PARTNER")) { coop_run("@tohost"); g_open = false; }
+        if (item(4, "LEAVE THE SESSION")) go(P_LEAVE);
+    } else {
+        if (st.phase == CoopPhase::Level && item(5, "HOST THIS LEVEL")) host("@host");
+        if (item(6, st.phase == CoopPhase::Level ? "HOST ANOTHER LEVEL" : "HOST A GAME", !loading)) go(P_HOST);
+        if (item(7, "JOIN A GAME", !loading)) go(P_JOIN);
+    }
+    if (end_page("SELECT", "CLOSE")) g_open = false;
+
+    if (session) {
+        detail("SESSION");
+        fact("STATUS", phase_text(st));
+        fact("LEVEL", level_name(st.level));
+        fact("PLAYERS", std::to_string(st.players) + " OF 2");
+        if (st.ping_ms >= 0) fact("PING", std::to_string(st.ping_ms) + " MS");
+        static std::string own;
+        static uint64_t next = 0;
+        if (GetTickCount64() >= next) { own = lan_own_address(); next = GetTickCount64() + 5000; }
+        if (st.host && !own.empty()) fact("ADDRESS", own);
+        g_detail_y += 12;
+        if (about == 2) para("The other player is still loading or has paused. The game goes on without them.");
+        else if (about == 3) para("Moves you next to your partner. Use it when you are stuck or left behind.");
+        else if (about == 4) para("Ends the co-op session and goes back to the main menu.");
+        else if (!st.host && g_hosting) para("Your partner can join as soon as your level runs.");
+        else if (st.host && st.players < 2)
+            para("Your partner opens this menu and picks JOIN A GAME. On the same network your game is in the list. Over the internet they "
+                 "need your public address, and your router must forward UDP port 1000 to this PC.");
+        return;
+    }
+    detail("CO-OP");
+    if (about == 5) para("Your partner can join you right here, in the level you are playing now.");
+    else if (about == 6) para("You play your story and your partner joins it. Go on from your last checkpoint or start any level.");
+    else para("Join your partner's story. Their game appears in a list if you are on the same network, or you type in their address.");
+}
+
+static void page_host() {
+    static Save save;
+    static uint64_t next = 0;
+    if (GetTickCount64() >= next) { save = newest_save(); next = GetTickCount64() + 2000; }
+    begin_page("HOST A GAME");
+    if (row("LAST CHECKPOINT", "", save.time != 0))
+        host("gameload " + save.name + ";@wait_log load save bin 60;@wait 1;@finish_load;@wait 1;@unpause_all;@host_next");
+    if (row("USE THE GAME'S MENU")) host("@host_next");
+    for (auto& l : kLevels)
+        if (row(l.name, chapter_name(l.chapter)))
+            host(std::string("disconnect;server;map 2033\\") + l.id +
+                 ";@wait_log mapstate_loaded_and_waiting 90;@wait 1;@finish_load;@wait 1;@unpause_all;@host_next");
+    if (end_page("START", "BACK")) go(P_MAIN);
+
+    if (g_sel == 0) {
+        detail("LAST CHECKPOINT");
+        if (!save.time) { para("There is no saved checkpoint yet."); return; }
+        char when[32] = {};
+        tm t = {};
+        const time_t time = (time_t)save.time;
+        if (!localtime_s(&t, &time)) strftime(when, sizeof(when), "%d.%m.%Y %H:%M", &t);
+        fact("SAVED", when);
+        g_detail_y += 8;
+        para("Go on with your story where you stopped. Your partner can join as soon as the level runs.");
+    } else if (g_sel == 1) {
+        detail("NEW GAME, CHAPTERS, CONTINUE");
+        para("Start the story in the game's own menu, with the difficulty you like. Your partner can join as soon as the level runs.");
+    } else {
+        const int level = (std::min)(g_sel - 2, (int)std::size(kLevels) - 1);
+        const std::string chapter = chapter_name(kLevels[level].chapter);
+        detail((chapter.empty() ? "" : chapter + ": ") + kLevels[level].name);
+        metro_line(level);
+        fact("LEVEL", std::to_string(level + 1) + " OF " + std::to_string(std::size(kLevels)));
+        g_detail_y += 8;
+        para("Starts this level from its beginning. Your partner can join as soon as it runs.");
+    }
+}
+
+static bool address_ok(const std::string& a) {
+    return !a.empty() && a.find_first_not_of("0123456789.:-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") == std::string::npos;
+}
+
+static void page_join() {
+    const std::vector<LanGame> games = lan_games();
+    begin_page("JOIN A GAME");
+    const LanGame* about = nullptr;
+    for (auto& g : games) {
+        if (g_row == g_sel) about = &g;
+        const std::string name = g.compatible ? g.name.empty() ? g.address : g.name : g.address;
+        if (row(name, g.compatible ? g.loading ? "LOADING" : level_name(g.level) : "OTHER VERSION", g.compatible && !g.loading)) join(g.address, name);
+    }
+    if (games.empty()) row("SEARCHING" + std::string(1 + GetTickCount64() / 400 % 3, '.'), "", false);
+
+    // typing goes to the address field, whatever is selected
+    const int field = g_row;
+    if (g_ev >= 0x20 && g_address.size() < 64 && address_ok(std::string(1, (char)g_ev)) && g_ev < 0x7F) { g_address += (char)g_ev; g_sel = field; }
+    if (g_ev == EV_ERASE && !g_address.empty()) { g_address.pop_back(); g_sel = field; }
+    const bool on_field = g_sel == field, caret = on_field && GetTickCount64() / 500 % 2;
+    bool clicked = false;
+    const bool picked = row(g_address + (caret ? "_" : ""), "ADDRESS", true, &clicked);
+    // a gamepad can't type: one row of keys, left/right picks one
+    static const char kKeys[] = "1234567890.<";
+    static int key = 0;
+    const bool on_keys = g_device == PAD && g_row == g_sel;
+    if (g_device == PAD) {
+        if (on_keys && g_ev == EV_LEFT) key = (key + 11) % 12;
+        if (on_keys && g_ev == EV_RIGHT) key = (key + 1) % 12;
+        const float y = kList + (g_row - g_first) * kRowH;
+        if (row("")) {
+            if (kKeys[key] != '<') g_address += kKeys[key];
+            else if (!g_address.empty()) g_address.pop_back();
+        }
+        for (int i = 0; i < 12; ++i) {
+            const float x = g_x + 51 + i * 26.5f;
+            if (on_keys && i == key) box(x - 5, y + 6, 24, 33, color(kRed));
+            text(x, y + 10, 25, color(on_keys ? kWhite : kInk), std::string(1, kKeys[i]));
+        }
+    }
+    const bool ok = address_ok(g_address);
+    if ((row("CONNECT", "", ok) || (picked && !clicked && ok))) join(g_address, g_address);
+    if (end_page(on_keys ? "TYPE" : "JOIN", "BACK")) go(P_MAIN);
+
+    if (about) {
+        detail(about->name.empty() ? about->address : about->name);
+        fact("ADDRESS", about->address);
+        if (!about->compatible) { para("This player has another version of the mod. Both players need the same one."); return; }
+        fact("LEVEL", level_name(about->level));
+        fact("PLAYERS", std::to_string(about->players) + " OF 2");
+        g_detail_y += 8;
+        if (about->loading) para("The host is loading a level. Wait a moment.");
+        return;
+    }
+    detail(g_sel < field ? "GAMES ON YOUR NETWORK" : "ADDRESS");
+    if (g_sel < field) {
+        para("Nobody on your network hosts right now. Your partner has to host first: their game shows up here as soon as their level runs.");
+        para("Not in the list? Type the address your partner sees in this menu on their PC.");
+    } else {
+        para("Type your partner's address, or paste it with Ctrl+V. Your partner finds it in this menu while hosting.");
+        para("Over the internet you need their public address, and their router must forward UDP port 1000 to their PC.");
+    }
+}
+
+static void page_connect() {
+    begin_page("JOIN A GAME");
+    bool cancel = row("CANCEL");
+    cancel |= end_page("SELECT", "CANCEL");
+    detail("CONNECTING");
+    fact("HOST", g_join_name);
+    g_detail_y += 8;
+    para("Waiting for the host's answer" + std::string(1 + GetTickCount64() / 400 % 3, '.'));
+    if (cancel) { leave(); go(P_JOIN); }
+}
+
+static void page_failed() {
+    begin_page(g_answered ? "CONNECTION LOST" : "NO ANSWER");
+    if (row("TRY AGAIN")) return join(g_join_address, g_join_name);
+    const bool back = row("BACK");
+    if (end_page("SELECT", "BACK") || back) go(P_JOIN);
+    detail(g_answered ? "THE CONNECTION BROKE" : "THE HOST DID NOT ANSWER");
+    fact("HOST", g_join_name);
+    g_detail_y += 8;
+    if (g_answered) {
+        para("The host answered, but the connection broke while the level was loading. Try it again.");
+        return;
+    }
+    para("Is your partner hosting, and is their level running? While it loads nobody can join.");
+    para("Is the address right? They see it in this menu.");
+    para("Does their Windows firewall let Metro through? The game uses UDP port 1000.");
+    para("Over the internet their router must forward UDP port 1000 to their PC.");
+}
+
+static void page_leave(const CoopStatus& st) {
+    begin_page("LEAVE THE SESSION?");
+    const bool stay = row("STAY");
+    if (row("LEAVE")) { leave(); g_open = false; }
+    if (end_page("SELECT", "BACK") || stay) go(P_MAIN);
+    detail("LEAVE");
+    para(st.host ? "The session ends for your partner too. You go back to the main menu. What you did since the last checkpoint is lost."
+                 : "You go back to the main menu. Your partner keeps playing and you can join again.");
+}
+
+// ---- without the menu: hint, waiting line, short messages ----------------------------------------------------------
+
+struct Toast { std::string text; uint64_t until; };
+static std::vector<Toast> g_toasts;
+
+static std::string waiting_line(const CoopStatus& st) {
+    const std::string other = st.host ? "PLAYER 2" : "THE HOST";
+    switch (st.phase) {
+        case CoopPhase::Connecting: return "CONNECTING TO " + (g_join_name.empty() ? "THE HOST" : g_join_name);
+        case CoopPhase::Loading:  // the game has its own loading screen; ours is only for players who share the level
+            return g_session || g_hosting || g_joining ? "LOADING " + level_name(st.level) : "";
+        case CoopPhase::Waiting: return st.partner_paused ? other + " PAUSED THE GAME" : "WAITING FOR " + other;
+        case CoopPhase::Menu: return g_hosting && g_pick_level ? "START YOUR LEVEL TO HOST IT" : "";
+        default: return "";
+    }
+}
+
+static void draw_messages(const CoopStatus& st) {
+    const uint64_t now = GetTickCount64();
+    if (st.phase == CoopPhase::Menu && !g_open) {  // same height and look as the game's own "Esc QUIT GAME" on the right
+        float x = 77;
+        const bool pad = g_input && at<uint8_t>(g_input, kPadUsed);
+        for (int shadow = 1; shadow >= 0; --shadow) {
+            const float d = shadow * 1.5f;
+            const std::string key = pad ? "BACK + START" : g_menu_key_name;
+            const float w = pad ? pad_button(77, 699, 16, key) + 5 : text_width(24, key, g_bold);
+            if (!pad) text(77 + d, 688.5f + d, 24, color(shadow ? 0 : kOrange, shadow ? .7f : 1), key, g_bold);
+            text(82 + w + d, 688.5f + d, 24, color(shadow ? 0 : kWhite, shadow ? .7f : 1), "CO-OP");
+        }
+    }
+    if (const std::string line = waiting_line(st); !line.empty() && !(g_open && (g_page == P_CONNECT || g_page == P_FAILED))) {
+        const float tw = text_width(24, line + "..."), x = (g_wide - tw) / 2;
+        box(x - 26, 30, tw + 52, 46, color(kBlack, .82f), 6);
+        box(x - 26, 30, 5, 46, color(kRed));
+        text(x, 41, 24, color(kWhite), line + std::string(1 + now / 400 % 3, '.'));
+    }
+    float y = 96;
+    for (auto& t : g_toasts) {
+        g_alpha = (std::min)(1.f, (t.until - now) / 400.f);
+        const float w = (std::min)(440.f, text_width(21, t.text)), x = g_wide - w - 60;
+        const float h = g_medium->CalcTextSizeA(roundf(21 * g_scale), FLT_MAX, 441 * g_scale, t.text.c_str()).y / g_scale + 24;
+        box(x - 22, y, w + 44, h, color(kBlack, .82f), 6);
+        box(x - 22, y, 5, h, color(kRed));
+        text(x, y + 12, 21, color(kWhite), t.text, g_medium, 441);
+        y += h + 8;
+    }
+    g_alpha = 1;
+}
+
+// ---- one frame ----------------------------------------------------------------------------------------------------
+
+// Follows what the player started here until it works or fails.
+static void track(const CoopStatus& st) {
+    const uint64_t now = GetTickCount64();
+    for (auto& text : coop_take_notices()) g_toasts.push_back({text, now + 6000});
+    std::erase_if(g_toasts, [&](const Toast& t) { return now >= t.until; });
+    if (g_toasts.size() > 4) g_toasts.erase(g_toasts.begin(), g_toasts.end() - 4);
+    if (st.phase != CoopPhase::Loading) g_session = st.phase != CoopPhase::Menu && st.phase != CoopPhase::Level;
+    if (g_joining) {  // phases: as before, Loading (the host answered), Connecting (until the player has a body), Playing
+        if (st.phase == CoopPhase::Playing || st.phase == CoopPhase::Waiting || (g_answered && st.phase == CoopPhase::Menu)) g_joining = false;
+        if (!engine_level_starts()) g_started = now;  // still at the title screen
+        if (st.phase == CoopPhase::Loading) {
+            g_started = now;
+            if (!g_answered && g_page == P_CONNECT) g_open = false;
+            g_answered = true;
+        }
+        // without an answer the engine gives up after about 6.4 s and says nothing (FINDINGS 6)
+        if (g_joining && now - g_started > (g_answered ? 30000 : 10000)) {
+            leave();
+            go(P_FAILED);
+            g_open = true;
+        }
+    }
+    static int players = 1;
+    if (st.phase == CoopPhase::Hosting || st.phase == CoopPhase::Playing) {
+        if (st.host && st.players != players) g_toasts.push_back({st.players > players ? "Player 2 joined." : "Player 2 left.", now + 6000});
+        players = st.players;
+    } else if (st.phase != CoopPhase::Loading && st.phase != CoopPhase::Waiting) players = 1;
+    if (g_hosting) {
+        if (st.phase != CoopPhase::Level) g_started = now;  // still loading, or the player picks a level in the game's menu
+        if (st.host) g_toasts.push_back({"You are hosting. Your partner can join now.", now + 8000});
+        else if (now - g_started > 20000) g_toasts.push_back({"Hosting did not start. Does another program use UDP port 1000?", now + 8000});
+        g_hosting = !st.host && now - g_started <= 20000;
+    }
+}
+
+// Between two levels, and while a join waits for the host's answer, the game shows its developer console. Cover it.
+static bool no_level() { return engine_level_starts() && !at<void*>(g_exe, kLevel) && at<int>(g_exe, kState) != 1; }
+
+static void draw(const CoopStatus& st, float width, float height) {
+    static bool was_open = false;
+    static uint64_t opened = 0;
+    const uint64_t now = GetTickCount64();
+    g_view_w = width;
+    g_view_h = height;
+    g_scale = (std::min)(height / 768, width / 900);  // 900: both cards still fit into a narrow window
+    g_wide = width / g_scale;
+    g_dl = ImGui::GetBackgroundDrawList();
+    g_alpha = 1;
+    if (g_open || no_level()) g_dl->AddRectFilled(ImVec2(0, 0), ImVec2(width, height), IM_COL32(0, 0, 0, no_level() ? 255 : 150));
+    if (!g_open) {
+        was_open = false;
+        go(P_MAIN);
+        g_events.clear();
+        draw_messages(st);
+        return;
+    }
+    if (!was_open) {
+        was_open = true;
+        opened = now;
+        if (g_joining && !g_answered) go(P_CONNECT);
+        g_events.clear();
+        g_mx = width * .3f;
+        g_my = height * .5f;
+        char last[80] = {};
+        GetPrivateProfileStringA("coop", "join_address", "", last, sizeof(last), g_ini.c_str());
+        if (address_ok(last)) g_address = last;
+    }
+    g_ev = EV_NONE;
+    if (g_joining && !engine_level_starts()) g_events.clear();
+    if (!g_events.empty()) { g_ev = g_events.front(); g_events.pop_front(); }
+    g_x = (g_wide - 2 * kCardW - 22) / 2;
+    draw_messages(st);
+    g_alpha = (std::min)(1.f, (now - opened) / 150.f);
+    switch (g_page) {
+        case P_MAIN: page_main(st); break;
+        case P_HOST: page_host(); break;
+        case P_JOIN: page_join(); break;
+        case P_CONNECT: page_connect(); break;
+        case P_FAILED: page_failed(); break;
+        case P_LEAVE: page_leave(st); break;
+    }
+    g_mouse_moved = false;
+    if (g_device == MOUSE) {  // the game's pointer: a yellow tip on black legs
+        const ImVec2 shape[] = {{0, 0}, {21, 32}, {16, 34}, {9, 24}, {9, 35}, {3, 27}, {3, 38}, {-2, 39}};
+        ImVec2 p[8];
+        for (int i = 0; i < 8; ++i) p[i] = ImVec2(g_mx + shape[i].x * g_scale, g_my + shape[i].y * g_scale);
+        g_dl->AddConcavePolyFilled(p, 8, color(kBlack));
+        const ImVec2 tip[] = {p[0], {g_mx + 9 * g_scale, g_my + 14 * g_scale}, {g_mx + 6 * g_scale, g_my + 21 * g_scale}, {g_mx - 1 * g_scale, g_my + 17 * g_scale}};
+        g_dl->AddConvexPolyFilled(tip, 4, color(0xF0B40C));
+        g_dl->AddPolyline(p, 8, color(0xE0940C), 1.4f * g_scale, ImDrawFlags_Closed);
+    }
+}
+
+static void render(ID3D11Device* device, ID3D11DeviceContext* context, float width, float height, const CoopStatus& st) {
+    static ID3D11Device* ready = nullptr;
+    static uint64_t last = 0;
+    if (!ImGui::GetCurrentContext()) {
+        IMGUI_CHECKVERSION();
+        ImGui::CreateContext();
+        ImGui::GetIO().IniFilename = nullptr;
+        g_medium = load_font("framd.ttf", "seguisb.ttf", 1.09f);  // scaled to the same letter height as the bold one
+        g_bold = load_font("arialbd.ttf", "segoeuib.ttf", 1);
+        make_dirt();
+    }
+    if (device != ready) {  // the game replaced its device, e.g. for another graphics card
+        if (ready) ImGui_ImplDX11_Shutdown();
+        ImGui_ImplDX11_Init(device, context);
+        ready = device;
+    }
+    const uint64_t now = GetTickCount64();
+    ImGuiIO& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(width, height);
+    io.DeltaTime = std::clamp((now - last) / 1000.f, .001f, .1f);
+    last = now;
+    ImGui_ImplDX11_NewFrame();
+    ImGui::NewFrame();
+    draw(st, width, height);
+    ImGui::Render();
+    ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+}
+
+using present_t = uint64_t(__fastcall*)(uint8_t*);
+static present_t g_present_orig = nullptr;
+static uint64_t __fastcall present_hook(uint8_t* renderer) {
+    auto* chain = at<IDXGISwapChain*>(renderer, 0x330);
+    auto* device = at<ID3D11Device*>(renderer, 0x338);
+    auto* context = at<ID3D11DeviceContext*>(renderer, 0x340);
+    if (at<int>(g_exe, kNoPresent) > 0 || !chain || !device || !context) return g_present_orig(renderer);
+
+    std::unique_lock<std::mutex> lk(g_mtx);
+    const CoopStatus st = coop_status();
+    track(st);
+    ID3D11Texture2D* back = nullptr;
+    const bool visible = g_open || !g_toasts.empty() || st.phase == CoopPhase::Menu || !waiting_line(st).empty() || no_level();
+    // the back buffer is asked for every frame, so nothing of ours is in the way when the game resizes its window
+    if (visible && SUCCEEDED(chain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&back))) {
+        D3D11_TEXTURE2D_DESC desc;
+        back->GetDesc(&desc);
+        ID3D11RenderTargetView* target = nullptr;
+        if (SUCCEEDED(device->CreateRenderTargetView(back, nullptr, &target))) {
+            auto* lock = (CRITICAL_SECTION*)(g_exe + kContextLock);
+            EnterCriticalSection(lock);
+            ID3D11RenderTargetView* old_targets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
+            ID3D11DepthStencilView* old_depth = nullptr;
+            context->OMGetRenderTargets((UINT)std::size(old_targets), old_targets, &old_depth);  // ImGui restores everything else
+            context->OMSetRenderTargets(1, &target, nullptr);
+            render(device, context, (float)desc.Width, (float)desc.Height, st);
+            context->OMSetRenderTargets((UINT)std::size(old_targets), old_targets, old_depth);
+            LeaveCriticalSection(lock);
+            for (auto* t : old_targets) if (t) t->Release();
+            if (old_depth) old_depth->Release();
+            target->Release();
+        }
+        back->Release();
+    }
+    lk.unlock();
+    return g_present_orig(renderer);
+}
+
+// ---- the game's own menus in a session ----------------------------------------------------------------------------
+// What a player picks in the pause menu or on the death screen ends in one of these console commands.
+
+using command_t = uint64_t(__fastcall*)(void*, const char*);
+static command_t g_change_map_orig = nullptr, g_gameload_orig = nullptr, g_quit_orig = nullptr;
+static bool in_session() { return engine_hosting() || engine_client_in_session(); }
+
+static uint64_t __fastcall change_map_hook(void* command, const char* level) {  // "Quit to main menu"
+    if (!in_session() || !level || !strstr(level, "\\000")) return g_change_map_orig(command, level);
+    coop_run("@leave");
+    return 0;
+}
+static uint64_t __fastcall gameload_hook(void* command, const char* save) {  // "Load last checkpoint"
+    if (!in_session()) return g_gameload_orig(command, save);
+    if (engine_hosting()) coop_run("@reload");
+    else coop_notice("Only the host can load a checkpoint.");
+    return 0;
+}
+static uint64_t __fastcall quit_hook(void* command, const char* args) {  // "Quit game", Alt+F4, the window's X
+    static bool said = false;
+    if (!engine_hosting() || said) return g_quit_orig(command, args);
+    said = true;
+    coop_run("@bye;@wait 0.3;quit");  // so the partner doesn't wait for this game to come back
+    return 0;
+}
+
+void ui_init(const std::string& ini) {
+    g_exe = (uint8_t*)GetModuleHandleA(nullptr);
+    g_ini = ini;
+    char key[8] = {};
+    GetPrivateProfileStringA("coop", "menu_key", "F7", key, sizeof(key), ini.c_str());
+    // F10 opens the window menu in Windows and stops the game's main loop (it hung once), so it can't be used
+    if (const int n = (key[0] | 32) == 'f' ? atoi(key + 1) : 0; n >= 1 && n <= 12 && n != 10) {
+        g_menu_key = n <= 9 ? K_F1 + n - 1 : n == 11 ? K_F11 : K_F12;
+        g_menu_key_name = "F" + std::to_string(n);
+    }
+    struct { uintptr_t rva; void* hook; void** orig; } hooks[] = {
+        {kPresent, (void*)&present_hook, (void**)&g_present_orig},
+        {kInputUpdate, (void*)&update_hook, (void**)&g_update_orig},
+        {kKeyDown, (void*)&key_down_hook, (void**)&g_key_down_orig},
+        {kChangeMap, (void*)&change_map_hook, (void**)&g_change_map_orig},
+        {kGameload, (void*)&gameload_hook, (void**)&g_gameload_orig},
+        {kQuit, (void*)&quit_hook, (void**)&g_quit_orig},
+    };
+    for (auto& h : hooks)
+        if (MH_CreateHook(g_exe + h.rva, h.hook, h.orig) != MH_OK || MH_EnableHook(g_exe + h.rva) != MH_OK) {
+            LOG_ERROR("ui: hook failed, no in-game menu");
+            return;
+        }
+    // In a session the game opens the pause menu of its old multiplayer mode: placeholder look, "Quit to main menu" does
+    // nothing. Without the menu's name in the command it opens the normal one.
+    char* pause = (char*)g_exe + kPauseMenu;
+    if (DWORD old; !strcmp(pause, "mainmenu default_mp") && VirtualProtect(pause, 20, PAGE_READWRITE, &old)) {
+        pause[8] = 0;
+        VirtualProtect(pause, 20, old, &old);
+    }
+    LOG_INFO("ui: menu on " + g_menu_key_name);
+}
+
+}  // namespace metro_coop

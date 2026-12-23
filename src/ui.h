@@ -1,0 +1,21 @@
+#pragma once
+// The in-game co-op menu, the hint that shows its key, the "waiting" line and the short messages (ui.cpp).
+#include <cstdint>
+#include <string>
+
+namespace metro_coop {
+
+// Hooks the game's present and input functions. ini: path of metro_coop.ini (reads menu_key and join_address).
+void ui_init(const std::string& ini);
+
+// Presses a key through the engine's own key handling, so it works without the window's focus. key: the engine's key
+// code, see the Key enum in ui.cpp. Used by the menu to pass the title screen, and by tests ("@key").
+void ui_press_key(uint32_t key, uint32_t ms);
+// Tests ("@mouse <x> <y>"): moves the menu's cursor to this pixel.
+void ui_move_mouse(float x, float y);
+
+// The save written last: the game's own checkpoint ("auto_save"), one from hosting ("coop_auto_save") or the state when
+// hosting began ("coop_session").
+std::string ui_newest_save();
+
+}  // namespace metro_coop

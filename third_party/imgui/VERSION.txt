@@ -1,0 +1,3 @@
+Dear ImGui v1.93.1 (tag v1.93.1, commit 1ddd7ee13d12cf2663ca175141e38398fab39711), unmodified files
+https://github.com/ocornut/imgui/archive/refs/tags/v1.93.1.zip
+SHA-256 46995be2b3185c6132491673635945b0b18b22a4d28f31ef0e6f331ac165a267
