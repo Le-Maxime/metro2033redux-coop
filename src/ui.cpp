@@ -33,7 +33,7 @@
 
 namespace metro_coop {
 
-// RVAs in metro.exe (FINDINGS 8)
+// RVAs in metro.exe (FINDINGS 10)
 constexpr uintptr_t kPresent = 0x825910;      // uint64 (renderer): shows the finished frame
 constexpr uintptr_t kNoPresent = 0xFBD89C;    // int, > 0 while the renderer shows no frames
 constexpr uintptr_t kContextLock = 0xFD7D70;  // CRITICAL_SECTION around the immediate context
@@ -1023,7 +1023,7 @@ static void draw_messages(const CoopStatus& st) {
 
 static bool session() { return g_session || g_joining || g_hosting; }
 
-// The lobby page comes up by itself, also after an invite or a finished game, and goes away when the game starts.
+// The lobby page comes up by itself, also after an invite, and goes away when the game starts.
 static void track_lobby(const CoopStatus& st) {
     static SteamLobby last;
     static bool show = false;
@@ -1034,7 +1034,6 @@ static void track_lobby(const CoopStatus& st) {
         show = has_lobby();
         g_pick = {};
     }
-    if (g_lobby.state == SteamLobby::Open && last.state > SteamLobby::Open && st.phase == CoopPhase::Menu) show = true;
     if (g_lobby.state == SteamLobby::Running) show = false;
     if (show && !session()) { go(P_MAIN); g_open = true; show = false; }
     if (g_open && g_lobby.host) steam_friends();  // so that the invite page has its list at once
