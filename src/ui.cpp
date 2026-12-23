@@ -898,7 +898,9 @@ static void page_join() {
     for (auto& g : games) {
         if (g_row == g_sel) about = &g;
         const std::string name = g.compatible ? g.name.empty() ? g.address : g.name : g.address;
-        if (row(name, g.compatible ? g.loading ? "LOADING" : level_name(g.level) : "OTHER VERSION", g.compatible && !g.loading)) join(g.address, name);
+        const bool full = g.players >= 2;
+        if (row(name, !g.compatible ? "OTHER VERSION" : g.loading ? "LOADING" : full ? "FULL" : level_name(g.level), g.compatible && !g.loading && !full))
+            join(g.address, name);
     }
     if (games.empty()) row("SEARCHING" + std::string(1 + GetTickCount64() / 400 % 3, '.'), "", false);
 
@@ -939,6 +941,7 @@ static void page_join() {
         fact("PLAYERS", std::to_string(about->players) + " OF 2");
         g_detail_y += 8;
         if (about->loading) para("The host is loading a level. Wait a moment.");
+        else if (about->players >= 2) para("This game has two players already.");
         return;
     }
     detail(g_sel < field ? "GAMES ON YOUR NETWORK" : "ADDRESS");
