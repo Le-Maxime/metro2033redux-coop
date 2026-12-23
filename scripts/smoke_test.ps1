@@ -15,9 +15,9 @@ $boot = "@wait_log playing video 30;@wait 1;@pad 1000 0 0 200;@wait 2;@pad 0010 
 # -Respawn: ~25 s after the strafe the host turns to slot 1's body and fires 3 s; the host respawns it 5 s after death
 $kill = if ($Respawn) { ";@wait 20;@aim s1 3000;@wait 4;@pad 0 0 0 3000 0 0 0 255" } else { "" }
 if ($Respawn -and $Wait -lt 150) { $Wait = 150 }
-if ($Steam) {
+if ($Steam) {  # Esc closes the lobby page, which opens by itself and would take the host's input
     $env:METRO_COOP_MOCK_NET = '40 1'
-    & "$PSScriptRoot\set_ini.ps1" host "exec_on_start=$($boot -replace 'gameload', '@steam create;@wait 15;gameload');@wait 55;@pad 0 -32000 0 2000$kill;@wait 60" exec_delay_s=0 | Out-Null
+    & "$PSScriptRoot\set_ini.ps1" host "exec_on_start=$($boot -replace 'gameload', '@steam create;@wait 2;@key 01 100;@wait 13;gameload');@wait 55;@pad 0 -32000 0 2000$kill;@wait 60" exec_delay_s=0 | Out-Null
     & "$PSScriptRoot\set_ini.ps1" client "exec_on_start=" exec_delay_s=0 | Out-Null
 } elseif ($Launcher) {  # the launcher sets mode / join_address / engine_bind_port; the DLL inserts @host after the load
     & "$PSScriptRoot\set_ini.ps1" host "exec_on_start=$boot;@wait 55;@pad 0 -32000 0 2000$kill;@wait 60" exec_delay_s=0 | Out-Null
@@ -46,10 +46,10 @@ $hb = Beats $hd; $cb = Beats $cd
 $hl = if ($hb.Count) { Slots $hb[-1] } else { @{} }
 $cl = if ($cb.Count) { Slots $cb[-1] } else { @{} }
 $c0 = if ($cb.Count) { Slots $cb[0] } else { @{} }
-$alive = @(Get-Process metro -ErrorAction SilentlyContinue | Where-Object {
-    $_.Path -in @("$env:METRO_HOST_DIR\metro.exe", "$env:METRO_CLIENT_DIR\metro.exe") }).Count
+$exes = "$env:METRO_HOST_DIR\metro.exe", "$env:METRO_CLIENT_DIR\metro.exe"  # other test installs may run too
+$alive = @(Get-Process metro -ErrorAction SilentlyContinue | Where-Object { $_.Path -in $exes }).Count
 $crashes = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Id = 1000; StartTime = $start } -ErrorAction SilentlyContinue |
-    Where-Object { $_.Message -match 'metro\.exe' }).Count
+    Where-Object { $m = "$($_.Message)"; $exes | Where-Object { $m -match [regex]::Escape($_) } }).Count
 $checks = [ordered]@{
     'both instances alive'                  = $alive -eq 2
     'no crash (event 1000)'                 = $crashes -eq 0
