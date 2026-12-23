@@ -290,6 +290,19 @@ static void hold(bool on) {  // game thread
     g_held = on;
     LOG_INFO(on ? "hold: waiting for the other player" : "hold: go");
 }
+// Takes every pause with this reason (null = every pause but our own) off that stack. A handle is a string object, its
+// characters are at +0x14.
+static void unpause(const char* reason) {  // game thread
+    if (!g_loader || !g_pause_pop) return;
+    auto* base = (uint8_t*)g_loader;
+    for (int i = *(uint16_t*)(base + 0x16FEA) - 1; i >= 0; --i) {
+        void* h = (*(void***)(base + 0x16FE0))[i];
+        const char* name = h ? (const char*)h + 0x14 : "?";
+        if (reason ? strcmp(name, reason) != 0 : h == g_hold_reason && g_held) continue;
+        LOG_INFO(std::string("engine: unpause '") + name + "'");
+        g_pause_pop(g_loader, &h);
+    }
+}
 static bool paused_by_player() {  // any pause reason but ours
     auto* st = (uint8_t*)g_loader + 0x16FE0;
     int n = g_loader ? *(uint16_t*)(st + 10) : 0;
@@ -325,6 +338,9 @@ static void __fastcall loader_finish_hook(void* engine) {
     memset(g_seen_actors, 0, sizeof(g_seen_actors));  // the last level's are gone, also when the player pressed "any key"
     if (want_hold()) hold(true);
     g_loader_finish_orig(engine);
+    // It took one "loader" pause off, but CONTINUE after a hosted session loads two levels: the one of the auto save the
+    // engine keeps in memory, then the one in the file (it differs, we save as "coop_auto_save"). The game stayed paused.
+    unpause("loader");
     g_report_loaded = local_slot() >= 1;
 }
 using level_signal_t = void(__fastcall*)(void*, void**, void*, uint32_t);
@@ -1440,21 +1456,8 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                     LOG_INFO(buf);
                     continue;
                 }
-                if (c == "@unpause_all") {
-                    // Pause stack on the engine object (g_loader): +0x16FE0 { void** handles; u16 cap; u16 size; },
-                    // handle -> string object, chars at +0x14. A pause pushed before we were injected is never popped
-                    // and keeps the game clock frozen; pop everything with the engine's POP PAUSE (RVA 0x664380).
-                    if (g_loader && g_pause_pop) {
-                        auto* base = (uint8_t*)g_loader;
-                        for (int i = *(uint16_t*)(base + 0x16FEA) - 1; i >= 0; --i) {
-                            void* h = (*(void***)(base + 0x16FE0))[i];
-                            if (h == g_hold_reason && g_held) continue;
-                            LOG_INFO(std::string("engine: unpause '") + (h ? (const char*)h + 0x14 : "?") + "'");
-                            g_pause_pop(g_loader, &h);
-                        }
-                    }
-                    continue;
-                }
+                // a pause pushed before we were injected is never popped and keeps the game clock frozen
+                if (c == "@unpause_all") { unpause(nullptr); continue; }
                 if (c == "@hold 1" || c == "@hold 0") { hold(c[6] == '1'); continue; }
 
                 if (c.rfind("@savectl ", 0) == 0) {  // diagnostics: the controlled player's first 0x2400 bytes into a file
