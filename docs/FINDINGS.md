@@ -54,9 +54,10 @@ document replaces is in the git history (`git show f528773:docs/FINDINGS.md`).
 - 4A starts every connection with a round trip of 50 ms (peer+0xA8; ENet's own value is 500). On a slower line every answer
   looks like congestion, and the packet throttle (peer+0x8C, 32 = open) steps down to 0 within 0.2 s. From then on one
   packet is under way per round trip, for 15 s and longer, and 31 of 32 unreliable packets are thrown away (read in RVA
-  0x93EA90: the counter at peer+0x94 goes up by 7 modulo 32 and has to stay at or below the throttle). At the connect event the mod opens it and sets the step (peer+0xA0) to 0, on both sides. Verified over the
-  stand-in for Steam: the world (440 KB) took 21 to 25 s at a round trip of 120 ms and 2 % loss, now 2 s, and 5.6 s at 240 ms
-  and 5 %. The window for reliable data is 32 KB per round trip (peer+0xC4).
+  0x93EA90: the counter at peer+0x94 goes up by 7 modulo 32 and has to stay at or below the throttle). At the connect event
+  the mod opens the throttle and sets its step (peer+0xA0) to 0, on both sides. Verified over the stand-in for Steam: the
+  world (440 KB) took 21 to 25 s at a round trip of 120 ms and 2 % loss, now 2 s, and 5.6 s at 240 ms and 5 %. The window for
+  reliable data is 32 KB per round trip (peer+0xC4).
 - ENet drops a peer that has not answered for 5 to 20 s (constants at RVA 0x93E96E and 0x93E949), and a game that loads a
   level does not answer. `peer_timeouts` raises both limits.
 - The client gives up a `connect` without an answer after 6.4 s and says nothing.
