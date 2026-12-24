@@ -611,13 +611,13 @@ static std::string pick_name(const Pick& p, const CoopStatus& st) {
         default: return kLevels[p.level].name;
     }
 }
-// wait: the level stands still on its first frame until the partner is in.
+// wait: the level stands still at its start until the partner is in.
 static void host(const Pick& p, bool wait) {
     g_alone = !wait;
     const std::string begin = wait ? "@lobby;" : "";
     switch (p.kind) {
         case Pick::Here: return host("@host");
-        case Pick::Checkpoint: return host(begin + "gameload " + checkpoint().name + ";@wait_log load save bin 60;@wait 1;@finish_load;@wait 1;@unpause_all;@host_next");
+        case Pick::Checkpoint: return host(begin + "gameload " + checkpoint().name + ";@wait_log mapstate_loaded_and_waiting 60;@wait 1;@finish_load;@wait 1;@unpause_all;@host_next");
         case Pick::GameMenu: return host("@host_next");
         default: return host(begin + "disconnect;server;map 2033\\" + kLevels[p.level].id +
                              ";@wait_log mapstate_loaded_and_waiting 90;@wait 1;@finish_load;@wait 1;@unpause_all;@host_next");
@@ -639,7 +639,7 @@ static void leave() {
     coop_run("@leave");
 }
 
-// Hosting, and the level stands still on its first frame until the partner is in ("@lobby").
+// Hosting, and the level stands still at its start until the partner is in ("@lobby").
 static bool in_lobby(const CoopStatus& st) { return st.phase == CoopPhase::Waiting && st.players < 2 && (st.host || g_hosting); }
 
 static const char* phase_text(const CoopStatus& st) {

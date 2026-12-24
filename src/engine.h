@@ -23,6 +23,10 @@ std::string engine_stats();
 void engine_wait_log(const std::string& text);
 bool engine_wait_log_hit();
 
+// A "gameload" has loaded the save's level and still reads the save itself. A save the game writes when a level starts has no
+// such second step.
+bool engine_reads_save();
+
 // Level starts seen since engine_init ("loader_finish: mapstate_running"; the main menu counts as one).
 int engine_level_starts();
 

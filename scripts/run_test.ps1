@@ -4,8 +4,11 @@
 # -Steam: as players have it: the mod is installed as dinput8.dll, so nothing is injected, and the two meet in a Steam lobby
 # (stand-in for Steam, target steam_mock). The host has to open one ("@steam create"); then the client is started with
 # "+connect_lobby <id>", as Steam does when somebody accepts an invite
-# usage: run_test.ps1 [-Client] [-Launcher | -Steam] [-Wait 80] [-HostDir <dir>] [-ClientDir <dir>]
+# -Join: address for the client with -Launcher. A second pair of installs can run beside the first with other ports
+# (engine_bind_port in both ini files, e.g. 1002 and 1003, and -Join 127.0.0.1:1002)
+# usage: run_test.ps1 [-Client] [-Launcher | -Steam] [-Join <address>] [-Wait 80] [-HostDir <dir>] [-ClientDir <dir>]
 param([switch]$Client, [switch]$Launcher, [switch]$Steam, [int]$Wait = 80, [int]$InjectDelay = 3, [int]$Tail = 30,
+      [string]$Join = '127.0.0.1',
       [string]$HostDir = $env:METRO_HOST_DIR, [string]$ClientDir = $env:METRO_CLIENT_DIR,
       [string]$Build = "$PSScriptRoot\..\build\Release")
 $Build = (Resolve-Path $Build).Path; $inj = "$Build\injector.exe"
@@ -41,7 +44,7 @@ foreach ($k in $installs.Keys) {
             $sign = if ($Steam) { 'steam: in a lobby as host' } else { 'engine: net_host' }
             for ($i = 0; $i -lt 120 -and -not ((Test-Path $hl) -and (Select-String $hl -Pattern $sign -Quiet)); $i++) { Start-Sleep 1 }
         }
-        [string[]]$la = if ($k -eq 'host') { '--host' } elseif ($Steam) { '--second', '+connect_lobby', '5001' } else { '--join', '127.0.0.1', '--second' }
+        [string[]]$la = if ($k -eq 'host') { '--host' } elseif ($Steam) { '--second', '+connect_lobby', '5001' } else { '--join', $Join, '--second' }
         & "$(LogDir $installs[$k])\MetroCoopLauncher.exe" @la | Out-Null  # Out-Null waits for the GUI exe
         "launcher $k exit $LASTEXITCODE"
         continue

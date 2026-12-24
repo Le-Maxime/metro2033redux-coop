@@ -378,6 +378,7 @@ static const uint32_t kLoadLimitMs = 120000;                  // nobody waits lo
 static std::atomic<bool> g_held{false};
 static std::string g_dump_dir;                                // folder of this DLL's logs, for "@savectl"
 static uint32_t* g_net_time = nullptr;                       // game clock in ms, RVA 0xFC1124
+static std::atomic<uint32_t> g_hold_from{0};                  // host: a new level is not held before this game time
 static void* g_hold_reason = nullptr;
 static void hold(bool on) {  // game thread
     uint8_t* exe = (uint8_t*)GetModuleHandleA(nullptr);
@@ -426,12 +427,19 @@ static int slot_state(int i) {  // 1 host starting, 2 connected, 3 has the host'
 }
 static bool in_lobby() { return local_slot() < 1 && !g_partner_here && GetTickCount64() < g_lobby_until; }
 static bool want_hold() {
-    if (g_hold_off || !g_mp_flag || !g_players) return false;
+    if (!g_mp_flag || !g_players) return false;
+    // The host died or left: the world stands still until we join again or leave. Without the host our own scripts and
+    // creatures would run, and they killed the player in a world that is about to be thrown away.
+    if (g_host_gone) return true;
+    if (g_hold_off) return false;
+    if (g_net_time && (int32_t)(*g_net_time - g_hold_from) < 0) return false;
     if (in_lobby()) return true;
-    if (local_slot() >= 1) return *g_mp_flag && !g_host_gone && !g_level_follow && (!has_body() || g_partner != RUNNING);
+    if (local_slot() >= 1) return *g_mp_flag && !g_level_follow && (!has_body() || g_partner != RUNNING);
     return engine_hosting() && (g_partner_here ? g_partner != RUNNING : GetTickCount64() < g_expect_until);
 }
-// RVA 0x69E4C0: a loaded level starts to run. Hold from its first frame if the other player isn't there yet.
+// RVA 0x69E4C0: a loaded level starts to run. Hold it if the other player isn't there yet: the client from its first frame,
+// the host after 200 ms. The level's scripts set the scene in the first frames, and a car has no position before the game
+// ran: held from the first frame, l33_d6 attached the players to a car at (0, 0, 0) and they fell to their death.
 static loader_finish_t g_loader_finish_orig = nullptr;
 static std::atomic<bool> g_report_loaded{false};  // client: see engine_tick
 static uint8_t* g_seen_actors[4] = {};   // actors seen by aim_hook
@@ -442,6 +450,7 @@ static void __fastcall loader_finish_hook(void* engine) {
     }
     g_hold_off = false;
     memset(g_seen_actors, 0, sizeof(g_seen_actors));  // the last level's are gone, also when the player pressed "any key"
+    g_hold_from = local_slot() >= 1 || !g_net_time ? 0 : *g_net_time + 200;
     if (want_hold()) hold(true);
     g_loader_finish_orig(engine);
     // It took one "loader" pause off, but CONTINUE after a hosted session loads two levels: the one of the auto save the
@@ -471,6 +480,10 @@ void engine_wait_log(const std::string& text) {
     g_wait_hit = false;
 }
 bool engine_wait_log_hit() { return g_wait_hit; }
+bool engine_reads_save() {
+    uint8_t* mgr = *(uint8_t**)((uint8_t*)GetModuleHandleA(nullptr) + 0xFBD7A8);
+    return mgr && *(uint32_t*)(mgr + 0x1D90) >= 5;  // 5 to 7: reading, 1 to 4: writing
+}
 
 // Count of "loader_finish: mapstate_running" lines = level starts since injection (the main menu is one too).
 static std::atomic<int> g_level_starts{0};
@@ -1077,6 +1090,7 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                 if (c == "@follow_done") {  // client, right after its "disconnect": engine traffic flows again
                     g_level_follow = false;
                     g_host_gone = false;  // our own disconnect may have looked like the host leaving
+                    hold(false);
                     g_partner_here = false;  // and it gives us no ENet event: without this the next "@lobby" would not hold
                     g_partner = RUNNING;
                     g_expect_until = 0;
@@ -1384,7 +1398,8 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                     continue;
                 }
                 if (c.rfind("@health ", 0) == 0) {  // tests: "@health <v>" sets our own body's health float (+0x308)
-                    if (uint8_t* e = controlled()) *(float*)(e + 0x308) = (float)atof(c.c_str() + 8);
+                    // not a dead one's: the engine cannot bring a player back to life (crash at RVA 0x2F13D7)
+                    if (uint8_t* e = controlled(); e && *(float*)(e + 0x308) > 0) *(float*)(e + 0x308) = (float)atof(c.c_str() + 8);
                     LOG_INFO("engine: " + c.substr(1));
                     continue;
                 }
@@ -1587,10 +1602,10 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                     LOG_INFO("engine: level loaded reported late, slot state " + std::to_string(slot_state(local_slot())));
                     continue;
                 }
-                if (c == "@nowait") { g_hold_off = true; g_lobby_until = 0; hold(false); continue; }
+                if (c == "@nowait") { g_hold_off = true; g_lobby_until = 0; hold(want_hold()); continue; }
                 if (c.rfind("@lobby", 0) == 0) {
-                    // "@lobby [s]", before a level is loaded to host it: the level stands still from its first frame until the
-                    // partner is in, at most <s> seconds (none = no limit, 0 = off). "@nowait" ends it.
+                    // "@lobby [s]", before a level is loaded to host it: the level stands still at its start until the partner
+                    // is in, at most <s> seconds (none = no limit, 0 = off). "@nowait" ends it.
                     int sec = c.size() > 7 ? atoi(c.c_str() + 7) : -1;
                     g_lobby_until = sec < 0 ? UINT64_MAX : sec ? GetTickCount64() + sec * 1000ull : 0;
                     continue;
@@ -1770,7 +1785,7 @@ void engine_tick() {  // the mod's own thread
         }
         bool want = want_hold();
         if (want != g_held && g_level_running) engine_exec(want ? "@hold 1" : "@hold 0");
-        if (!g_held || g_partner == PAUSED || in_lobby()) held_since = GetTickCount64();
+        if (!g_held || g_partner == PAUSED || in_lobby() || g_host_gone) held_since = GetTickCount64();
         else if (GetTickCount64() - held_since > kLoadLimitMs) {
             coop_notice("The other player is taking too long. Going on.");
             engine_exec("@nowait");
@@ -1800,6 +1815,25 @@ void engine_tick() {  // the mod's own thread
         engine_exec("@spawn_player " + std::to_string(slot) + (g_spawn_force.exchange(false) ? " force" : ""));
 }
 
+// Client: a new body starts with the gas mask off, also where the host wears one (levels that begin on the surface, a death out
+// there). Then it puts the mask on with what the mask key calls. It stops once the mask was on: from there the player decides.
+static void wear_mask_like_host(uint8_t* me, bool new_body) {
+    static uint64_t next = 0, until = 0;
+    const uint64_t now = GetTickCount64();
+    if (new_body) next = now + 1000, until = now + 60000;  // a scene can refuse the key for a while
+    if (now < next || now > until || g_held) return;
+    next = now + 4000;  // longer than putting it on takes: the key takes it off again
+    uint8_t* exe = (uint8_t*)GetModuleHandleA(nullptr);
+    uint8_t* host = host_body();
+    if (!host || memcmp(exe + 0x1E4BB0, "\x48\x83\xEC\x28\x48\x8B\x89\x70\x0B\x00\x00", 11) || memcmp(exe + 0x272C50, "\x48\x8B\x89\x70\x0B\x00\x00", 7)) return;
+    auto wears = (uint64_t(__fastcall*)(uint8_t*))(exe + 0x1E4BB0);
+    if ((uint32_t)wears(me)) until = 0;
+    else if ((uint32_t)wears(host)) {
+        LOG_INFO("engine: the host wears a gas mask, putting ours on");
+        ((void(__fastcall*)(uint8_t*))(exe + 0x272C50))(me);
+    }
+}
+
 static void game_tick() {  // every frame on the game thread: what walks or changes game objects
     guns_sync();
     if (g_bodies_at && GetTickCount64() >= g_bodies_at) {
@@ -1814,7 +1848,9 @@ static void game_tick() {  // every frame on the game thread: what walks or chan
     // Client: holster the stray drawn weapons of a new body (see holster_stray), 0.3, 3 and 6 s after it arrives.
     static uint64_t wpn_fix_at = 0;
     static int wpn_fix_left = 0;
-    if (ctl && ctl != last_ctl && local > 0 && engine_client_in_session()) {
+    const bool new_body = ctl && ctl != last_ctl && local > 0 && engine_client_in_session();
+    if (ctl && local > 0 && engine_client_in_session()) wear_mask_like_host(ctl, new_body);
+    if (new_body) {
         engine_exec("@tohost");
         wpn_fix_at = GetTickCount64() + 300; wpn_fix_left = 3;
     }
@@ -1968,6 +2004,15 @@ static void __fastcall remove_cb_hook(uint8_t* e) {
     LOG_INFO("engine: skipped removal timer of a freed entity");
 }
 
+// RVA 0x2F7A10 / 0x2F7A40 (slots +0x378 / +0x388 of an NPC's mind): tell its current task (+0x8D8) to drop its path. On the
+// joining client an NPC has no task before its first update, and the host's 'actions/npc[Q]/play cover path' can come
+// earlier than that: crash at RVA 0x2F7A21 in l28_driving after a level change (verified). No task, nothing to drop.
+using drop_path_t = uint64_t(__fastcall*)(uint8_t*, uint64_t, uint64_t, uint64_t);
+static drop_path_t g_drop_path_orig[2] = {};
+template <int i> static uint64_t __fastcall drop_path_hook(uint8_t* mind, uint64_t x, uint64_t y, uint64_t z) {
+    return *(void**)(mind + 0x8D8) ? g_drop_path_orig[i](mind, x, y, z) : 0;
+}
+
 using lookup_t = void*(__fastcall*)(void*, void***);
 static lookup_t g_lookup_orig = nullptr;
 static void* __fastcall lookup_hook(void* net_core, void*** handle) {
@@ -2042,6 +2087,11 @@ static bool install_player_slot_fix() {
         MH_EnableHook((LPVOID)*ac) == MH_OK)
         LOG_INFO("engine: ammo count guard installed");
     else LOG_ERROR("engine: ammo count guard pattern not found");
+    auto dp = find("C7 81 E0 09 00 00 00 00 00 00 48 8B 89 D8 08 00 00 48 8B 01 48 FF A0 A0 00 00 00"),
+         dp2 = find("C7 81 E0 09 00 00 00 00 00 00 48 8B 89 D8 08 00 00 48 8B 01 48 FF A0 C8 00 00 00");
+    if (!dp || !dp2 || MH_CreateHook((LPVOID)*dp, (LPVOID)&drop_path_hook<0>, (LPVOID*)&g_drop_path_orig[0]) != MH_OK || MH_EnableHook((LPVOID)*dp) != MH_OK ||
+        MH_CreateHook((LPVOID)*dp2, (LPVOID)&drop_path_hook<1>, (LPVOID*)&g_drop_path_orig[1]) != MH_OK || MH_EnableHook((LPVOID)*dp2) != MH_OK)
+        LOG_ERROR("engine: path guard failed");
     auto rc = find("40 53 48 83 EC 30 8B 05 ? ? ? ? 48 8B D9 39 81 04 02 00 00 76 48 E8");
     if (rc && MH_CreateHook((LPVOID)*rc, (LPVOID)&remove_cb_hook, (LPVOID*)&g_remove_cb_orig) == MH_OK &&
         MH_EnableHook((LPVOID)*rc) == MH_OK)
@@ -2332,7 +2382,10 @@ static int __fastcall service_hook(void* host, uint8_t* ev, uint32_t timeout) {
             if (*(uint32_t*)(ev + 20) == kFull) g_refused = true;
             // the partner's crashed game can time out after its new one has joined
             if (local_slot() != 0 || peer == partner_peer) g_partner_here = false;
-            if (local_slot() >= 1) g_host_gone = true;
+            if (local_slot() >= 1) {
+                g_host_gone = true;
+                hold(true);  // before the engine takes the event and the next frame runs, see want_hold
+            }
             for (void*& p : g_msg_peers) if (p == peer) p = nullptr;
         }
         uint8_t* pkt = *(uint8_t**)(ev + 24);
@@ -2988,6 +3041,12 @@ static void blends_forward(float s) {
     g_act_blends.clear();
 }
 
+// The host's action meets our copy of the world, which can lack something it takes for granted. Better without the action
+// than without the game.
+static bool act_call(act_slot_t f, uint8_t* block) {
+    __try { f(block, 0, 0, 0); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
 // Client, game thread: run the host's action on our copy of the block. What the host's own player script does, we do to
 // our player, plus to our copy of the host's player if it shows (actions/player/ always means the local player).
 static void act_run_local(const std::string& args) {
@@ -3030,7 +3089,7 @@ static void act_run_local(const std::string& args) {
         if (!f) continue;  // the host has only patched slots to send, so this is another build
         g_act_from_host = o;
         g_act_age_ms = age;
-        f(o, 0, 0, 0);
+        if (!act_call(f, o)) LOG_ERROR(std::string("act host ") + kActSlotName[code] + act_str(name, mine) + " failed");
         blends_forward(age / 1000.0f);
         g_act_from_host = nullptr;
         g_act_age_ms = 0;
@@ -3328,7 +3387,7 @@ CoopStatus coop_status() {
     st.players = g_partner_here || (local_slot() >= 1 && !g_host_gone) ? 2 : 1;
     st.ping_ms = g_ping_ms;
     if (g_level_follow || (!g_level_running && !st.level.empty())) st.phase = CoopPhase::Loading;
-    else if (g_held) st.phase = CoopPhase::Waiting, st.partner_paused = g_partner == PAUSED;
+    else if (g_held && !g_host_gone) st.phase = CoopPhase::Waiting, st.partner_paused = g_partner == PAUSED;
     else if (st.host) st.phase = st.players > 1 ? CoopPhase::Playing : CoopPhase::Hosting;
     else if (engine_client_in_session()) st.phase = CoopPhase::Playing;
     else if (g_mp_flag && *g_mp_flag) st.phase = CoopPhase::Connecting;

@@ -196,6 +196,10 @@ is already gone (crash RVA 0x74C6CB); a hook checks the table first.
   gets vtbl+0xE8 and +0x240).
 - Its guns have the slot of their type, not the one they had on the host: two rifles share slot 2, and a key finds only the
   first. The mod deals the slots anew (9.3).
+- A player reaches hands, knife, torch and timer through links with an entity id (+0x1740, +0x1750, +0x1760, +0x1780). The
+  opening scenes of `l01_hunter` and `l30_darkstar` take hands, knife and timer away from the host, so a body copied then has
+  none, and its links lead to the host's. In `l30` the partner still had a gun with arms on the screen. When the script of
+  `l01` gives the hands back to "the player", each game gives the same object to its own player; both walk freely then.
 
 ### 3.3 Death and respawn (verified)
 - A dead client stays dead in the engine. The host gives the slot a new body 5 s later (`@respawn`); the client's game
@@ -204,7 +208,12 @@ is already gone (crash RVA 0x74C6CB); a hook checks the table first.
 - Verified: breathing bad air kills through a script in every player's own prefab (`actions/engine/show death menu`), with
   the health still at 1.00. The client tells the host (message 6), and only then the host replaces the body.
 - Verified on `l09_dead_city_1`: a mask that is put on late saves host and partner. The filter's time runs down (mask+0x44C
-  left, +0x454 full; RVA 0x3290C0), but in MP mode an empty filter chokes nobody: the time stops just above 0.
+  left, +0x454 full; RVA 0x3290C0), but in MP mode an empty filter chokes nobody: the time stops just above 0. Each game
+  counts down only its own player's mask, the host's copy of the partner's keeps its time. The partner can take a loose
+  filter and change it (T); without a spare one T does nothing.
+- A new body starts with the mask off, while the host comes into a surface level wearing one. The client now puts its mask on
+  when the host's is on: RVA 0x1E4BB0 tells whether a player wears it (mask+0x658 = 3), 0x272C50 is the mask key. Verified in
+  `l27_archives` after joining and after a respawn; it takes 5 to 7 s, because the key is refused while the weapon comes up.
 - The engine's own slot reset (RVA 0x6B8E30) makes the client reload the level and crashed. Not used.
 - Right after a respawn the weapon's HUD view can be created twice (RVA 0x2496A0 returns none, used at 0x249390). Seen
   once; the guard's branch has not been seen running.
@@ -217,11 +226,18 @@ for a while; the hook falls back to the single-player answer.
 
 ### 4.1 The hold
 - Both games stand still until both have loaded. It is a pause with our own reason ("coop") on the engine's pause stack
-  (push RVA 0x664480, pop 0x664380), taken before the level's first frame in a hook on RVA 0x69E4C0.
+  (push RVA 0x664480, pop 0x664380). The client takes it before the level's first frame, in a hook on RVA 0x69E4C0, the host
+  200 ms of game time later: the level's scripts set the scene in the first frames, and something that never moved has no
+  position yet. Held from the first frame, `l33_d6` attached both players to a railcar at (0, 0, 0). Once the car had its real
+  place they stood 130 m beside it, fell and died, after every change from `l32_cave`.
 - Each side sends its state (message 5) on every change and once a second. A game holds while the other one loads or is
   paused, so one player's pause menu stops both.
 - The clocks of both games start within about 0.3 s of each other. After 120 s nobody waits any more (`@nowait`).
-- `@lobby <s>` makes a host wait on the first frame for a player who has not connected yet.
+- When the host's connection ends (it died, left or crashed) the client's world stands still too, until it has joined again.
+  Left to itself it ran the level's scripts and creatures without the host, and they killed the player.
+- Verified with the host's process killed: ENet reports it after 12 to 18 s. The client asks for the host every 8 s, came back
+  by itself once the host's game ran and hosted again, and without a host went to the main menu after 3 minutes.
+- `@lobby <s>` makes a host wait at the start of the level for a player who has not connected yet.
 
 ### 4.2 Joining late
 The client gets the host's quick save, which has the world but no running animations, sounds and effects. The host sends
@@ -240,18 +256,24 @@ the actions of the last seconds with their age (7.2), and the client starts them
   own messages alive, waits for message 4 and then joins again in the same process (`disconnect; @join`).
 - Every level's end also runs `save_player <next level>` (RVA 0x2082F0), NEW GAME does it for the prologue (0x6843A0), and the
   game's list of chapters is made from these files (0x678C40).
+- A level's end first sets level+0x140. With it, `save_player` (0x3C9DB0) gives the player back what a scene has taken away
+  (hands, knife, torch, timer: 0x1D80F0). The console command `nextlevel` goes the same way, to the level named at level+0xE0;
+  `save_player` typed by hand does not. Verified from `l28_driving` to `l33_d6`: both players keep everything.
 - `<level>.player` holds the player's belongings. RVA 0x3CA400 puts them on the new level's player, with ids below 0x100.
   A client that loads such a world crashes, so while hosting three patches in RVA 0x6A5B90 give them normal ids. Without a
   controlled entity the whole function is skipped (client).
-- A `.player` file written in the middle of a scene (seen with Riga's bar) crashes the next start of its level
-  (RVA 0x1DE083), in single player too.
+- A `.player` file without hands, as `save_player` typed by hand in the middle of a scene writes it (seen with Riga's bar),
+  crashes the next start of its level (RVA 0x1DE083 or 0x6A5F86), in single player too.
 - A level's end leads to where the story goes on with the right belongings. Starting a surface level directly without a gas
   mask in its `.player` file kills both players after about 14 s.
 
 ## 6. Saves and the host's death (verified)
 - `gamesave [name]` and the checkpoints call vtbl+0x110 of the save manager, which only queues the save (RVA 0x672130).
-  RVA 0x6756D0 writes it in a later frame, once the network's event queue is empty (net_core+0x112). The file is on disk
-  about 5 s after the log line `total : gamesave`.
+  RVA 0x6756D0 writes it in a later frame, once the network's event queue is empty (net_core+0x112). The file reaches the disk
+  5 s of game time after the log line `total : gamesave` (timed call 0x675660), and never if the player is dead by then. While
+  a save waits for that, the next one is refused. State at save manager+0x1D90: 1 make, 2 pack, 3 wait, 4 write, 5 to 7 load.
+- When a level's end leads into the next level, the game writes `auto_save` as a copy of that level's `.player` file (it begins
+  with "artm", a full save with "DEZP"). `gameload` starts the level anew from it, without the log line `load save bin`.
 - A save written with the MP flag set cannot be loaded (crash RVA 0x3174B or 0x3175A), nor one with a joiner's body in
   it. The hook clears the flag while the save is written, and a jump at RVA 0x3CD59C leaves the joiner's bodies out.
 - RVA 0x7531B0 (entity id, name, index, silent) finds the script block a save refers to. For a missing entity it stops the
@@ -484,12 +506,14 @@ All of them are game code that relies on one player who always exists. Every one
 | 0x7534B5 | host saves for a joiner; a timed call belongs to a deleted script | such calls are removed before the save; not seen running |
 | 0x65856A | leaving while a level loads | `disconnect` waits for the level (10.4) |
 | 0x674ECA | the host's save arrives after leaving, or after a bare `disconnect` | the load fails cleanly (10.4) |
+| 0x2F7A21 | the host's `play cover path` reaches an NPC that had no update yet on the client (its task, brain+0x8D8, is null); seen after the change to `l28_driving` | RVA 0x2F7A10 and 0x2F7A40 skipped without a task |
+| any | an action of the host's scripts that fails on the client | exception handler, the action is logged and left out; not seen running |
 
 ## 12. Test levels and saves
 
 Saves are made with the console command `gamesave <name>` in single player and loaded with `gameload <name>`. `gameload` does
-nothing until a profile is signed in (pad A, START, A at the title). After it, wait for the log line `load save bin` before
-`@finish_load`.
+nothing until a profile is signed in (pad A, START, A at the title). After it, wait for the log line
+`mapstate_loaded_and_waiting` and a second more before `@finish_load`.
 
 | save | where |
 |---|---|
@@ -507,7 +531,10 @@ nothing until a profile is signed in (pad A, START, A at the title). After it, w
   there without a filter: set +0x44C and +0x454 to 150 with `@poke`.
 - `@blocks <text>` lists the running level's script blocks whose class name contains the text, `@blocks #<id>` those of one
   entity; the first use also logs all class names with their vtables.
-- A crash in a test can come from the test. Repeat it in single player before looking for a cause in the mod.
+- To the story's next level: `nextlevel`, then the same wait. Not `save_player` and `change_map` typed by hand: that can leave
+  the player without hands (5), and then loading a save can crash too (RVA 0x512E6).
+- A crash in a test can come from the test. Repeat it in single player before looking for a cause in the mod. A dead player whose
+  health was set above 0 crashed both games at RVA 0x2F13D7, so `@health` leaves the dead alone.
 
 ## 13. Dead ends
 

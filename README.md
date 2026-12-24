@@ -4,7 +4,7 @@ Play the story of **Metro 2033 Redux** (Steam, PC) with a friend. 4A Games left 
 wakes it up and makes it run the story levels for two players. The mod is one DLL. It changes no game file, and this repo
 contains none.
 
-## Status (2026-12-23)
+## Status (2026-12-24)
 
 An early build. Everything below was tested with two copies of the game on one PC, with a stand-in for Steam that follows
 Steam's documentation. **Not tested yet: real Steam accounts, two PCs.** Back up your saves first.
@@ -24,7 +24,7 @@ What works:
 - **Level changes**: the partner follows into the next level without doing anything. The host's belongings are kept, and
   the partner gets a copy.
 - **Death**: the partner is back after 5 seconds. When the host dies, both go back to the last checkpoint, which takes about
-  20 seconds.
+  20 seconds. The partner's game stands still until then.
 - **Saves**: the host's checkpoints go to a save of their own. The partner's game writes none.
 
 Known limits:
@@ -117,7 +117,7 @@ Whatever does not start with `@` goes to the game's console: `map 2033\l01_hunte
 | `@host` | host the level that is running |
 | `@join <ip>[:port]` | join a host |
 | `@leave` / `@reload` | end the session / host: load the last checkpoint for both |
-| `@lobby [s]` | before a level load: stand still on the first frame until the partner is in, at most `s` seconds |
+| `@lobby [s]` | before a level load: stand still at the start of the level until the partner is in, at most `s` seconds |
 | `@nowait` | stop waiting for the partner |
 | `@tohost` | partner: go to the host (F8) |
 | `@steam create`, `join`, `ready`, `invite` | the Steam lobby without the menu; `join` and `invite` take the first friend |

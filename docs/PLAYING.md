@@ -42,11 +42,12 @@ While you play
   pick things up. What takes over your hands and view, such as a wheel or a seat, only the host can start.
 - Your shots hurt your partner.
 - The friend gets a copy of what the host carries: when joining, in every new level, and with every new body after a death.
-- Where the air is bad each of you needs a gas mask and puts it on (G). Filters do not run out in co-op.
+- Where the air is bad each of you needs a gas mask and puts it on (G). When the host already wears one, the friend's new body
+  puts it on by itself. Filters do not run out in co-op.
 - When one player opens the pause menu, the game stands still for both.
 - When the host reaches the next level, the friend follows without doing anything.
 - When the friend dies, a new body appears next to the host after 5 seconds. When the host dies, both go back to the last
-  checkpoint, which takes about 20 seconds.
+  checkpoint, which takes about 20 seconds. The friend's game stands still until then.
 - Friend: F8, or GO TO MY PARTNER in the co-op menu, takes you to the host. Use it when you are stuck, or behind a door that
   has closed. It happens by itself when you are more than 60 m away for 6 seconds.
 - To stop: F7, LEAVE THE SESSION, or quit in the game's pause menu. When the host leaves, the session ends for both.

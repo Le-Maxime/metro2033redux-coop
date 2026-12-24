@@ -130,8 +130,8 @@ public:
                 if (c == "@leave") macro = "@bye;@wait 0.3;" + macro;
                 // The host's last checkpoint, and host again. Loading it right in the session crashes (RVA 0x3175A, FINDINGS 6).
                 // With a partner in the session it stands still until they are back.
-                else macro += (coop_status().players > 1 ? ";@lobby 120;gameload " : ";gameload ") + ui_newest_save() + ";@wait_log load save bin 60;@wait 1;@finish_load;@wait 1;@unpause_all;@host";
-            }
+                else macro += (coop_status().players > 1 ? ";@lobby 120;gameload " : ";gameload ") + ui_newest_save() + ";@wait_log mapstate_loaded_and_waiting 60;@wait 1;@finish_load;@wait 1;@unpause_all;@host";
+            } else if (c == "@finish_load" && engine_reads_save()) macro = "@wait 0.1;" + c;  // a save follows right after its level
             if (!macro.empty()) {
                 if (pos_ > cmds_.size()) pos_ = cmds_.size();  // macro was the last command
                 cmds_.insert(pos_, macro + ";");
@@ -283,7 +283,7 @@ static DWORD WINAPI main_thread(LPVOID) {
     // tests: host from this save. Past the title screen, then gameload; the auto host below fires once the level runs.
     char load[64] = {};
     if (cfg.mode == "host" && GetEnvironmentVariableA("METRO_COOP_LOAD", load, sizeof(load)))
-        exec.push("@pass_title;gameload " + std::string(load) + ";@wait_log load save bin 30;@wait 1;@finish_load");
+        exec.push("@pass_title;gameload " + std::string(load) + ";@wait_log mapstate_loaded_and_waiting 30;@wait 1;@finish_load");
     if (!auto_done) LOG_INFO("mode: " + cfg.mode);
     uint64_t dead_since = 0;    // host: its player is dead
     int hosted_level = 0;       // host: level starts counted when this game last hosted
