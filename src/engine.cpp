@@ -2366,6 +2366,13 @@ static int __fastcall service_hook(void* host, uint8_t* ev, uint32_t timeout) {
         uint32_t type = *(uint32_t*)ev;
         void* peer = *(void**)(ev + 8);
         static void* partner_peer = nullptr;
+        if (type == 1) {
+            // 4A starts a connection with a round trip of 50 ms (ENet itself with 500), so a slower line looks congested from the
+            // first packet on. The throttle fell to 0: at 120 ms the world (440 KB) took 25 s, one packet per round trip, and 31 of
+            // 32 unreliable packets were thrown away. Start open and never step down.
+            *(uint32_t*)((uint8_t*)peer + 0x8C) = 32;  // packetThrottle
+            *(uint32_t*)((uint8_t*)peer + 0xA0) = 0;   // packetThrottleDeceleration
+        }
         if (type == 1 && local_slot() == 0) {
             static uint32_t partner_ip = 0;
             const uint32_t ip = *(uint32_t*)((uint8_t*)peer + 0x24);  // ENetPeer::address
