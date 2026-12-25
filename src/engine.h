@@ -18,6 +18,7 @@ void engine_keep_active();
 
 // One-line diagnostics for the heartbeat: MP flag (1 = network game), net frame count, players vector size.
 std::string engine_stats();
+void engine_log_acts_again();  // tests: the log stops after 20000 script actions; count from 0 again
 
 // Arm a wait for an engine log line containing text; engine_wait_log_hit() turns true once one is logged.
 void engine_wait_log(const std::string& text);
@@ -26,6 +27,8 @@ bool engine_wait_log_hit();
 // A "gameload" has loaded the save's level and still reads the save itself. A save the game writes when a level starts has no
 // such second step.
 bool engine_reads_save();
+// "gameload <save>" is about to run.
+void engine_save_chosen(const char* save);
 
 // Level starts seen since engine_init ("loader_finish: mapstate_running"; the main menu counts as one).
 int engine_level_starts();
@@ -44,6 +47,7 @@ bool engine_level_following();
 bool engine_level_ready();
 // This game runs the network server (it hosted; the ENet host survives story level changes).
 bool engine_hosting();
+bool engine_hosts_here();  // and it is the running level that is hosted
 
 // Hooks the creation of the engine's network host. port: its local UDP port, for a second copy on the same PC; 0 = the
 // engine's own, 1000.

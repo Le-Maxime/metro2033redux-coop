@@ -6,7 +6,7 @@
 
 namespace metro_coop {
 
-constexpr unsigned short kCoopProtocol = 3;  // raise it when two builds of the mod can't play together any more
+constexpr unsigned short kCoopProtocol = 4;  // raise it when two builds of the mod can't play together any more
 
 enum class CoopPhase {
     Menu,        // title screen or main menu, no session

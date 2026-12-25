@@ -4,7 +4,7 @@ Play the story of **Metro 2033 Redux** (Steam, PC) with a friend. 4A Games left 
 wakes it up and makes it run the story levels for two players. The mod is one DLL. It changes no game file, and this repo
 contains none.
 
-## Status (2026-12-24)
+## Status (2026-12-25)
 
 An early build. Everything below was tested with two copies of the game on one PC, with a stand-in for Steam that follows
 Steam's documentation. **Not tested yet: real Steam accounts, two PCs.** Back up your saves first.
@@ -18,11 +18,17 @@ What works:
   same happens when one player pauses.
 - **One story for both**: the host's game runs the scripts. Scenes, camera moves, sounds, effects, objects in the hands and
   what happens to the player are sent to the partner. Who joins late gets the scene that is running.
-- **Both can act**: doors, levers, cases and lockers work for both players, and so does picking things up. Enemies see and
-  attack both. Damage counts on both sides, also between the players.
-- **Guns**: each player has three slots and swaps, drops and picks up guns of their own, by the story's rules.
-- **Level changes**: the partner follows into the next level without doing anything. The host's belongings are kept, and
-  the partner gets a copy.
+- **Both can act**: doors, levers, wheels, switches, cases, lockers, shops and diaries work for both players, and so does
+  picking things up. Whoever uses something that takes over the hands and the view plays that scene; the other one stays free.
+- **Fights**: enemies see and attack both. A monster or a trap grabs the player it catches, who then has to fight free. Both can
+  take an enemy from behind, to kill or to knock out. The players cannot hurt each other.
+- **Enemies and people look the same in both games**: where they are, what they do, how they aim, take cover, fall and lie. The same
+  goes for things that are pushed, thrown or shot to pieces.
+- **Each player has their own things**: three slots for guns, rounds, medkits, grenades, money. They swap, drop, buy and pick up by the
+  story's rules, and keep it all over deaths, level changes and checkpoints.
+- **Air and water**: each player has a mask and filters of their own, and they run out as in the story.
+- **Vehicles**: handcar, railcar, trolley, trains and lifts move in step in both games, and the partner can fire the mounted gun.
+- **Level changes**: the partner follows into the next level without doing anything.
 - **Death**: the partner is back after 5 seconds. When the host dies, both go back to the last checkpoint, which takes about
   20 seconds. The partner's game stands still until then.
 - **Saves**: the host's checkpoints go to a save of their own. The partner's game writes none.
@@ -30,10 +36,8 @@ What works:
 Known limits:
 
 - Two players. More has not been tried.
-- Enemies far from both players do not move on the partner's screen until they come closer.
-- Wheels, seats and other places where the game takes over the player's hands and camera work for the host only.
-- Vehicles are not shared: each game moves its own.
-- Gas mask filters do not run out in co-op.
+- The story follows the host: a scene that begins when somebody walks into a place waits for the host.
+- No slow motion.
 - All 27 story levels start for both players, but none has been played from start to end yet. Expect scripts in the middle of a
   level that treat the partner badly.
 
@@ -80,12 +84,12 @@ Self-checks: `cmake --build build --config Release --target lan_test steam_mock 
 2. Set `METRO_HOST_DIR` and `METRO_CLIENT_DIR` to the two folders.
 3. Make the save the test starts from, once: start a new game with one copy, play the intro of `l01_hunter`, and enter the
    console command `gamesave coop_start` (or put it into `metro_coop\cmd.txt`, see below).
-4. Run the smoke test. It starts both copies, plays, and checks 8 facts from the logs, 10 with `-Respawn`:
+4. Run the smoke test. It starts both copies, plays, and checks 11 facts from the logs, 15 with `-Respawn`:
 
    ```
    scripts\smoke_test.ps1 -Steam                              # mod as dinput8.dll, lobby, invite, packets over the stand-in
-   scripts\smoke_test.ps1 -Launcher                           # join by address
-   scripts\smoke_test.ps1 -Launcher -Save <save> -Respawn     # a save with a gun: the host also shoots the partner
+   scripts\smoke_test.ps1                                     # join by address
+   scripts\smoke_test.ps1 -Save <save> -Respawn               # a save with a gun: the host also shoots the partner
    ```
 
 The scripts use `MetroCoopLauncher.exe`, which starts a second copy next to the first (the game allows one) and loads
@@ -129,6 +133,7 @@ Whatever does not start with `@` goes to the game's console: `map 2033\l01_hunte
 | `@hb` | log the state line now |
 | `@respawn [slot]` | host: a new body for the partner |
 | `@teleport <dx> <dy> <dz>`, `@goto <id>`, `@aim <id> [ms]`, `@use <id>`, `@health <v>` | move, turn, use, hurt our own player |
+| `@enemy <creature id> <id>` | host: the creature hunts that player |
 | `@dump [name]`, `@ids <from> <to>`, `@blocks <text>`, `@tracks`, `@inv <id>`, `@links <id>`, `@slotdump` | log entities, script actions, camera tracks, inventories, player slots |
 | `@hexdump`, `@poke`, `@setflag`, `@watch`, `@track` | look at and change memory; described at the code in `src/engine.cpp` |
 
@@ -143,9 +148,8 @@ Whatever does not start with `@` goes to the game's console: `map 2033\l01_hunte
 | `src/ui.cpp` | the co-op menu, and the game's own menus during a session |
 | `src/status.h` | what engine code and menu share |
 | `tests/` | self-checks, and the stand-in for Steam (`steam_mock.cpp`) |
-| `injector/` | the launcher for tests, and a plain injector |
+| `injector/` | the launcher for tests |
 | `scripts/` | package, test runner, smoke test, screenshots |
-| `tools/re/` | small static analysis helpers for the exe (Python, capstone) |
 | `docs/` | findings, guide for players |
 
 The repo holds only source that the build uses: no game files, saves, logs or personal data. A claim is written down as

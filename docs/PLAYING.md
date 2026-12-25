@@ -38,12 +38,17 @@ Play without Steam's lobby (same network, or by address)
 - Over the internet this way needs the host's public address and UDP port 1000 forwarded to the host's PC.
 
 While you play
-- The host's game runs the story. Both players see the scenes, and both can open doors, cases and lockers, use levers and
-  pick things up. What takes over your hands and view, such as a wheel or a seat, only the host can start.
-- Your shots hurt your partner.
-- The friend gets a copy of what the host carries: when joining, in every new level, and with every new body after a death.
+- The host's game runs the story. Both players see the scenes, and both can open doors, cases and lockers, turn wheels, use
+  levers and switches, buy and sell in shops, read diaries and pick things up.
+- The story goes on where the host is. When nothing happens, let the host walk ahead.
+- A few doors move both of you. They wait until you stand together.
+- You cannot hurt each other. Your own grenades still hurt you.
+- A monster or a trap grabs the one it catches. Tap the use key (E) to get free, as in the story.
+- Both of you can take an enemy from behind: V kills, E knocks out.
+- A friend who joins for the first time gets a copy of what the host carries. From then on each of you has your own things. The
+  friend keeps them in the next level, after a death, and when you go back to a checkpoint.
 - Where the air is bad each of you needs a gas mask and puts it on (G). When the host already wears one, the friend's new body
-  puts it on by itself. Filters do not run out in co-op.
+  puts it on by itself. Filters run out: change yours with T, and look for new ones. Each of you has your own.
 - When one player opens the pause menu, the game stands still for both.
 - When the host reaches the next level, the friend follows without doing anything.
 - When the friend dies, a new body appears next to the host after 5 seconds. When the host dies, both go back to the last
@@ -57,7 +62,8 @@ Saves
   your newest checkpoint, whether you played it alone or together.
 - When the host reaches the next level, the game notes the host's equipment for that level, as it does in a story played
   alone. It is one more reason to back up your saves first.
-- The friend's game saves nothing during co-op.
+- The friend's game saves nothing during co-op. What the friend carries is kept with the host's checkpoints, in the files ending
+  in .kit in the host's metro_coop folder.
 
 If something breaks
 - Both players: F7, LEAVE THE SESSION, then make a new lobby and go on from the last checkpoint. If that does not help, start

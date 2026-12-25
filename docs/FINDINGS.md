@@ -48,9 +48,13 @@ document replaces is in the git history (`git show f528773:docs/FINDINGS.md`).
   (RVA 0x6B4D00) stops, because it is driven by the game clock.
 - The engine sends only on ENet channel 0. Every received packet goes into one queue, whatever its channel
   (RVA 0x6B5D00).
-- ENet sends reliable data first and then drops every unreliable packet of the same channel that was queued before it.
-  Each reliable message of ours costs the engine one of its own world updates. Fine for events; a 60 Hz stream froze the
-  client's world.
+- One run of the send job sends the queued engine messages (list at net_core+0x150, count +0x15A), then what each player did
+  (type 1), then the state of the world (type 0), and has ENet send it all (RVA 0x93DE50, derived). Everything goes through RVA 0x6B1D60 (net,
+  peer, type, data, size, channel) with the ENet flags of the table at RVA 0xC04050: type 0 unreliable, 1 to 13 reliable, 14 unsequenced.
+- ENet sends reliable data first, and an unreliable packet that was queued before it on the same channel is then thrown away. A
+  reliable message of ours that is queued after the state of the world costs that update; a 60 Hz stream froze the client's
+  world. The mod's messages therefore go out just before the state of the world. In `l36_ostankino`, where a script fires 100 signals a
+  second, 12 of the host's 30 updates per second arrived before that, with gaps up to 219 ms, and 27 after it, with gaps up to 66 ms.
 - 4A starts every connection with a round trip of 50 ms (peer+0xA8; ENet's own value is 500). On a slower line every answer
   looks like congestion, and the packet throttle (peer+0x8C, 32 = open) steps down to 0 within 0.2 s. From then on one
   packet is under way per round trip, for 15 s and longer, and 31 of 32 unreliable packets are thrown away (read in RVA
@@ -67,7 +71,8 @@ document replaces is in the git history (`git show f528773:docs/FINDINGS.md`).
 
 ### 1.3 net_core and its players (verified)
 net_core: +0 ENet host (1 = local only), +8 this game's player number (0 = server), +0x18 players `{array, u16 cap, u16
-size}`, +0x168 networked entities. A player is 0x70 bytes:
+size}`, +0x168 networked entities, +0x1CB difficulty (0 to 5, 3 and up = ranger), +0x1CC ranger mode, +0x1D8 round trip in ms, +0x1DC and
++0x1E0 bytes per second in and out (filled by RVA 0x6AA930, which empties ENet's own totals). A player is 0x70 bytes:
 
 | offset | content |
 |---|---|
@@ -79,27 +84,43 @@ size}`, +0x168 networked entities. A player is 0x70 bytes:
 
 - `link_actor(player*, u16 id)` RVA 0x6B89F0 gives a slot its body. Only the server's own spawner calls it, so for the
   host's single-player body `@link_actor` does.
+- `@net_host` cuts the list back to the host's own entry. Run a second time while a partner was coming in, it threw them out, and they
+  waited for their body for good. `@host` now does nothing in a level that is hosted already, and a partner without a body for 30 s asks
+  again (verified: back after 34 s).
 - The client's end of a level load (RVA 0x69E4C0, 0x6BA5E0) reports "level loaded" only if its own slot is in state 3 by
   then. If the state comes later, the host waits forever; the mod then sends the report itself (`@loaded`).
+- The host's difficulty reaches the client with its slot (RVA 0x4C6F0, 0x6B32F0): a client set to 4 and ranger mode played with the host's 1
+  and no ranger mode as soon as it had joined.
 - Looking up the player of an entity (RVA 0x6B78F0) can return a slot without a body, which the aim code then uses
   (crash RVA 0x39A2FD). The hook returns null instead, but only while networked.
 
 ### 1.4 Our own messages (verified)
-Packets with the prefix `FE 'M' 'C' '1'` and a type byte travel on the engine's connection, reliable, channel 0. The hook
-on `enet_host_service` (RVA 0x9410E0) takes them out before the engine sees them; sending happens after the engine's own
-`enet_peer_send` (RVA 0x93DB60).
+Packets with the prefix `FE 'M' 'C' '1'` and a type byte travel on the engine's connection, channel 0. All are reliable
+except types 15 to 18 and 20, which come again and again. The hook on `enet_host_service` (RVA 0x9410E0) takes them out before the
+engine sees them. The hook on `enet_peer_send` (RVA 0x93DB60) sends them before the engine's state of the world (1.2), so they come
+after the events they may refer to.
 
 | type | content |
 |---|---|
-| 1, 2 | ping, pong |
-| 3 | a script action the host ran (7.2) |
+| 1, 2 | ping with the sender's game clock, pong |
+| 3 | a script action the host ran (7.2); from either side, what a player's own script does to somebody else (3.5) |
 | 4 | the host's new level is ready (5) |
 | 5 | what this game is doing: running, loading, paused (4.1) |
 | 6 | a script killed the client's player (3.3) |
 | 7 | script actions for a client that joins late, with their age (7.2) |
 | 8 | goodbye: the player leaves on purpose |
 | 9 | a key that a script waited for (7.7) |
-| 10 | the guns a player carries, with their slots (9.3) |
+| 10 | the guns a player carries, with their slots and parts (9.3) |
+| 11 | which player a script belongs to now (7.8) |
+| 12 | a link between two blocks of such a script that the other game has to run (7.8) |
+| 13 | this scene moves both players, wait for the other one (7.8) |
+| 14 | the client's player bought, sold or traded something in: the host makes or removes it (9.4) |
+| 15 | one bullet of a mounted gun (7.5) |
+| 16 | once a second: which script motion people and monsters near the players play, and its second (7.3) |
+| 17 | people and monsters: the state of the body and the inputs of its animation graph; 10 times a second near the partner, less often further away (7.3) |
+| 18 | where things are that fall or get pushed, and bodies on the ground (2.8) |
+| 19 | how many rounds, medkits, minutes of air and so on a carried thing holds (9.1) |
+| 20 | what this player rides and its place there (7.5) |
 
 ### 1.5 Steam (verified with a stand-in for Steam, not with real accounts)
 - The game loads `steam_api64.dll` itself and takes its functions by name. Its object at RVA 0xFBD768 holds them: +8 type
@@ -122,44 +143,87 @@ on `enet_host_service` (RVA 0x9410E0) takes them out before the engine sees them
 ## 2. Entities
 
 ### 2.1 Layout (verified)
-An entity handle is `{entity + 0xA0, reference count}`. Offsets from the entity:
+An entity handle is `{entity + 0xA0, reference count}`. A freed one has the count 0xBFFFFFFD, and its first field is the next
+free handle (list at RVA 0xF41C68, release 0x324E0). A crash at the address BFFFFFFD means that somebody released a handle once
+too often. Offsets from the entity:
 
 | offset | content |
 |---|---|
+| +0x34 | middle of its box (3 floats); the box of a zone can be metres away from the zone's own place |
 | +0xA0 | its handle object |
 | +0xC0 | 4×4 matrix, translation at +0xF0; set with vtbl+0x190(entity, matrix, 0) |
 | +0x100, +0x110 | visual, name |
 | +0x108, +0x10C | id (u16), flags (u32) |
+| +0x10A | the id in the level file, 0xFFFF for what was made during the game; a copy takes over the one of its source |
 | +0x118, +0x120 | parent handle, parent bone (0xFFFF = none) |
 | +0x150, +0x15A | children, count |
 | +0x308, +0x321 | health (float), team (byte) |
-| +0x4C8, +0x4F8 | animation system, movement component |
+| +0x4F8 | movement component |
 | +0x640 | cameras; active one at +0x68 (0 first person, 5 = attached to a bone by a script) |
 | +0xB70 | inventory |
 
 - The player class has its vtable at RVA 0xA81F08.
-- Flags: 0x1 active, 0x2 visible, 0x4 can be networked, 0x8 networked, 0x100 in use by the other player, 0x200 hidden,
-  0x10000 a copy made at run time.
+- Flags: 0x1 can be hit (needs a shape at +0x110; set by RVA 0x6D8BF0), 0x2 visible, 0x4 can be networked, 0x8 networked, 0x100 in
+  use by the other player, 0x200 hidden, 0x400 scenery, 0x10000 a copy made at run time.
+- After loading a save many trigger zones and carried things have 0x1 that lack it in a level started afresh. A joiner loads a
+  save, so the two games differ in up to 1500 entities. After a checkpoint reload they are equal, so it is harmless.
+- Players, humans and monsters have RVA 0x235750 at vtbl+0xD40 (verified in `l09_dead_city_1` and `l33_d6`); items, weapons,
+  lamps and traps don't. The friend-or-foe function at vtbl+0x318 (2.5) does not tell them apart, those have it too.
 - An entity is drawn only if `(flags & 0x202) == 2`; RVA 0x6D7F10 is that question, and the hook on it hides the
-  partner's body. Hiding the bones does not hide the model.
+  partner's body. Hiding the bones does not hide the model. +0x30 bit 0 = in the drawing list.
+- An entity that is drawn draws what hangs on it as well, without that question (RVA 0x6D73B0). At the table of `l04_riga` both players
+  hang on a prop of the scene, and the host's sleeve was in the partner's picture until that function got the hook too.
 
 ### 2.2 Parents (verified)
 - Attach is RVA 0x6DD360 `(entity, &out, &parent handle, &flags)`. A null parent detaches at once.
 - A body with a parent ignores the network position. The client's copy of the host's body gets its parent from the
-  host's quick save, so it has to be detached when the host stands up (7.5).
+  host's quick save, so it has to be detached when the host stands up or steps off a platform (7.5).
+- Derived: to a bone goes RVA 0x6D4690 (entity, parent, bone, offset of 3x4 floats). The bone is at entity+0x120, the offset at
+  +0x160. 0x6DDA60 (&child handle, &parent handle, &bone name, offset or null = stay in place) queues it for the end of the frame
+  (list at server+0xE0, plain ones +0xA8, carried out by 0x6A3D90), 0x6D3790 (&handle) queues a detach.
 
 ### 2.3 Removing (verified)
 RVA 0x6A9710 `(g_server, handle*, 0)` removes an entity with its children on both sides. The host uses it for the body of a
-player who left. The engine removes corpses itself with a timed callback (RVA 0x74C570) that also runs for an entity that
+player who left, and for the partner's old body 2 s after the new one has come: a dead body kept about 34 children and all its
+scripts. The engine removes corpses itself with a timed callback (RVA 0x74C570) that also runs for an entity that
 is already gone (crash RVA 0x74C6CB); a hook checks the table first.
 
 ### 2.4 What the engine replicates (verified unless marked)
 - net_core+0x168 lists the networked entities: `{u16 id, …, handle at +8}`, count at +0x172, at most 256. An entity
-  gets in when it becomes active (RVA 0x747F60) and out when it goes inactive.
+  gets in when it becomes active (RVA 0x747F60, engine log `* relevant: <name>`) and out when it goes inactive.
+- It gets in only with the flag 0x4, and not while hidden (0x200) or dead. The level data leaves 0x4 out for a few creatures:
+  in `l09_dead_city_1` `watch_mother`, her three young and `dark_0000`. The partner saw the mother stay in her nest while she
+  killed the host 8 m away. The mod sets the flag for every creature before it starts the server, and the joiner's copies
+  get it with the save. Creatures with 0x400 are scenery (flying bats, bugs) and are left alone.
 - That is players and active NPCs. Doors, vehicles, items and effects are not in it.
-- Each frame the entities get a priority from distance and view direction, and the top ones go into packets of about 128
-  bytes. An NPC 140 m away got no update within 15 s.
-- Damage between players arrives on both sides. The host sees the client's shots, and the other way round.
+- RVA 0x6B4D00 sends the world, unreliably, every 66 ms (step at RVA 0x6B4D64). For each client RVA 0x747630 sorts the networked
+  entities by a priority (weight vtbl+0x170, distance, view direction) that adds up until they are sent. The packet takes them
+  in this order (id, vtbl+0x168, length, data from vtbl+0x180) until it has 128 bytes (RVA 0x6B592C), which is about seven
+  creatures.
+- In the fight of `l19_defence` with 41 networked creatures the partner saw running monsters 1.7 m, at worst 14 m, away from where
+  the host had them. The mod sends every 33 ms and up to 1024 bytes: 0.5 m, at worst 1.9 m, 160 ms behind.
+- The host then sends 20 kB per second, 40 in the worst second, the client 1.2 to 1.9. In that fight the monsters of the partner's game
+  are 150 to 210 ms behind and 0.3 to 0.7 m off on average, 3.0 m at worst; over the stand-in for Steam with 60 ms each way and 2 %
+  loss 160 to 360 ms and 0.5 to 1.2 m, 7.2 m at worst. A fight in `l21_nazi_outpost` over that line: 45 creatures, 155 ms behind, 0.17 m
+  off on average, 0.7 m at worst, another body state for at most 1 % of the time, all guns and rounds the same afterwards.
+- A game keeps the received states of an entity in a vector (object+0x290, 0x40 bytes each, time at +0x30, count +0x29A). It has room for ten
+  and moves to the heap when more come in while the game's clock stands.
+- A game shows what comes from the network 50 ms in the past (0x32, e.g. in RVA 0x1C9A00 for players and 0x1C9F1C), so that a late
+  packet does not stop it. The states of one entity are at entity+0x1C0 (up to 10, a new one drops those older than 110 ms), slot 0
+  of that object interpolates between them and keeps its answer (time +0x310, places +0x2A0 and +0x2E0).
+- On top of that another player's copy eases towards the interpolated place at 10 per second (RVA 0x1F61F0, turning 30 per second),
+  so it is about 150 ms late, plus the line. Its legs move by the speed over its last 8 places (RVA 0x2406A0).
+- What is active but not in the list in `l19` are sleeping templates that scripts clone, and scenery.
+- Hits travel both ways: the host sees the client's shots, and the other way round (2.7).
+- A creature's state message is written by RVA 0x3B6C20 and read by 0x3B6E50, which sets the enemy (0x3B7530) and calls
+  0x3B7060 (brain, message) for the rest. First dword: bits 13 to 20 command, 21 to 25 its number (brain+0xA39); a new number
+  starts the command. Second dword: bits 0 and 1 kind (2 = jump), 2 to 6 the jump's number (brain+0xA3A), 7 loops, bit 9 = the
+  upper half is the enemy's id (sent every 150 ms), otherwise the number of a jump, a motion or a body state (7.3).
+- Commands: 0x43 and 0x59 play a motion, 0x4B and 0x58 take a body state, 0x49 a sound, 0x4A a gesture. In a melee they
+  arrive after 76 to 127 ms (median), 90 % within 0.56 s, at worst after 1.6 s.
+- Rats, bats, manta bats and bugs are not networked. Each game runs its own, and no save holds their motion. Manta bats and bugs
+  only get it from a script at the start of the level on the host, so a joiner saw them stand still. The host now tells a
+  joiner the last motion a script gave them.
 - The client's message 0, about 15 times a second, has its movement and a byte for its hands: the low 5 bits are the slot of
   the weapon, 0x20 is the gas mask. The host applies it to the partner's body with RVA 0x25DB20, so it sees the right weapon
   (checked with rifle and revolver in `l19_defence`).
@@ -174,13 +238,56 @@ is already gone (crash RVA 0x74C6CB); a hook checks the table first.
   +0x8A, 16 bytes: handle, strength), remembered `*(+0xA0)`. How well a target is seen depends on its light value, vtbl+0x420
   (RVA 0x1E6F10), and that works for the partner's body too.
 
+- Verified: brain+0x890 is the creature's group (members at `*(+0x20)`+0x10, 64 bytes each, count +0x810). Both players share
+  one.
+
 ### 2.6 Creating (derived)
+- Verified: only the server makes and removes entities. On a client RVA 0x6951C0 (gives somebody a copy of an entity),
+  0x6A9A80, 0x6BA940 and 0x6BA440 (remove) return at once.
 - RVA 0x6A7A00 reads an entity from a stream, 0x6A50F0 creates one with a given id, 0x6A62A0 creates a level's entities
   from records. New ids come from 0x4BAC0 (0x100 and up), which goes round 254 groups of 256 ids, so an id can be used again
   after about 254 new entities.
 - Copying: RVA 0x6A9A80 builds a list of `{source id, new id, parent}` for an entity and its children, 0x6BA940 sends it as
   a spawn event, 0x6B2490 executes it on both sides, 0x6A85C0 writes the source to a stream and reads it back under the
   new id.
+- Verified: the list ends with the entity itself, its children come before it. 0x6BA940 copies the list and empties it. Each game
+  makes the things from the end of the list and stops at the first source it does not have. The sources may come from different
+  bodies or lie loose, which is how a new body gets its own things (3.1).
+- A stream is an archive of 0xB8 bytes (constructor RVA 0x50C30, vtable 0xE28D20) on a buffer from 0x3C900, joined by 0x6BB3A0
+  (&archive, &buffer, 1 = write, flags, dictionary); without a dictionary and with flag 0x10 it holds names as text and fits into
+  a file. 0x6A6760 writes an entity with its header, 0x6A8A10 makes one from it.
+
+### 2.7 Hits and death (derived, what they do verified)
+- vtbl+0x1B0 (entity, hit) hits something. Creatures end in RVA 0x224360, players in 0x1E3110. The hit: +0 handle of who did
+  it, +0x14 damage, +0x18 impulse, +0x32 type, +0x36 flags: 4 by a script, 8 came through the network, 0x10 deadly, 0x20 does
+  nothing here.
+- In MP mode every hit goes into the network's event queue first (RVA 0x6D4F10, 0x6B10D0), also on the host, and is carried out
+  from there on both sides (0x6B2490). The packed form keeps only three of the flags. A client's scripted hits do nothing.
+- `actions/entity/death protection` sets a lowest health (entity+0x418), and only a scripted hit gets below it (0x21EB60). The
+  queue loses that flag, so nobody could be killed from behind in MP mode, not even by a host alone. The host now carries out a
+  scripted hit on a protected creature at once.
+- At health 0 the death travels as an event of its own, and both sides run it: RVA 0x241BF0 for creatures, 0x27D230 for
+  players. It calls the triggers that wait for it (`entity/die`, list at entity+0x3A0, count +0x3AA).
+- `triggers/npc/zombie` waits in a list of the creature (entity+0x700, count +0x70A; in with RVA 0x3E90C0, out with
+  0x3E9120). A creature that dies while one waits there does not fall (entity+0x314 & 4) and stays in the script's hands
+  until it leaves.
+- No friendly fire: RVA 0x1E3110 is skipped for a hit by the other player. Own grenades still hurt. Checked with guns, knife
+  and dynamite in both directions.
+
+### 2.8 Things that fall and bodies on the ground (verified unless marked)
+- The engine sends neither. Each game let them fall on its own, and a pushed barrel or a body ended up to several metres apart. The
+  host now tells where what moves near the players is, and the partner's copy goes there.
+- The physical part is the shell at entity+0x318: vtable RVA 0xE4A1B8 for things, 0xE48F50 for bodies (16 parts, 15 joints). A living
+  person's is at +0x4D8 and moves to +0x318 at death. Only read +0x318 of creatures and of classes with RVA 0x21F140 at vtbl+0xDC0;
+  in others it is something else.
+- Shell: flags +0x18, parts +0x40 (count +0x4A), joints +0x50 (count +0x5A); vtbl+0x40 speed, +0x58 turn, +0x68 fix, +0x110 part 0
+  to the entity's matrix, +0x118 all parts to the skeleton, +0x120 push. Part (vtable RVA 0xE48738): flags +0x18 (0x40000 free, 8
+  fixed), bone +0x1E, PhysX actor +0x40, place +0x60. PhysX is 3.3.1; its scene must be locked for reading (vtbl+0x308) and
+  writing (+0x318).
+- Moving an entity with vtbl+0x190 moves its physical part too.
+- Many things sleep a few centimetres above the ground, and waking them moves them. Only what moves is corrected.
+- Checked: bodies after a fight 0 to 7 cm apart, pushed barrels 0, all 1321 loose things of `l21_nazi_outpost` equal, breakables
+  and all 171 lamps there equal, also after the partner shot some.
 
 ## 3. The joiner's body
 
@@ -188,9 +295,28 @@ is already gone (crash RVA 0x74C6CB); a hook checks the table first.
 - When a client's slot reaches state 4, the host copies its own player (`@spawn_player`: RVA 0x6A9A80, then 0x6BA940 with
   is_player = 1 and the slot number). The client's `*(g_level+0x38)` is then the new body, and its movement is its own:
   the host takes the client's position as it is.
+- Afterwards the partner has its own things. Before a level change, a respawn, or when the partner leaves or a checkpoint is written
+  the host packs what the partner's body carries (2.6). A new body is made of the host's body and these things: they are
+  first made loose, 50 m below the host, because the other game needs the sources too, and removed after 5 s. Only a partner
+  who joins for the first time gets copies of the host's things. How much is in each (rounds, medkits, air) goes separately (9.1).
+- Next to the log there is a file `<save>.kit` for each save of a hosted game, with the partner's things at that moment. The save
+  itself leaves out what the partner carries then. What it took from the world is therefore gone from there after a load, and what
+  it dropped lies there. Checked in `l21_nazi_outpost`: the partner swapped its shotgun for a rifle from the ground, checkpoint,
+  the host died twice in a row, and each of the 64 guns was there once, in the same hands or at the same place.
+- If the host has a gas mask and the partner has none, the partner gets one: whole levels can't be survived without.
 - The copy stands exactly on the host's spot. `go_to_host` moves it to one of the host's last footsteps, which is free
   floor; if the host has not walked yet, or sits or rides, it stays on the spot.
-- The partner's body is not drawn when it is closer than 0.9 m or while a script holds the camera.
+- The partner's body is not drawn when it is closer than 0.4 m to our camera or 0.3 m to our own body, or while a script holds the
+  camera (2.1).
+
+- RVA 0x6A7D70 makes the copies of the spawn event from the end of the list, and it stops at the first source that is not there.
+  Everything after that was missing too, and links between the new things (hand to gun) kept pointing at the old ones. In
+  `l22_black`, where a scene holds the host's hands, the partner's second body came without torch, lighter, timer and map. The
+  mod takes a missing source and what hangs on it out of the list, in both games.
+- Things of the level can hang on a body: the voice in the player's ear, a child on its back, the host's hands after a scene gave
+  them to "the player". They would be removed with the partner's old body. Flag 0x10000 in entity+0x10C tells them apart: every copy from
+  a spawn event has it, things of the level and of a save don't. The client moves them to the new body or back to the
+  host's before the old one goes. Checked after two deaths in a row in `l19`, `l22` and `l33`.
 
 ### 3.2 What the copy lacks (verified)
 - The two games use different inventory classes. The controlled body has the single-player one (vtable RVA 0xB2D218), the
@@ -208,16 +334,27 @@ is already gone (crash RVA 0x74C6CB); a hook checks the table first.
   none, and its links lead to the host's. In `l30` the partner still had a gun with arms on the screen. When the script of
   `l01` gives the hands back to "the player", each game gives the same object to its own player; both walk freely then.
 
+- RVA 0x25E5F0, which makes the single-player inventory in MP mode, leaves out fields that the story's loading function
+  (0x4E1AA0) sets. inv+0x8B0 means "the hands are taken". It held whatever was in that memory before, and after some respawns
+  a player could not take an enemy from behind any more. The mod sets these fields.
+
 ### 3.3 Death and respawn (verified)
 - A dead client stays dead in the engine. The host gives the slot a new body 5 s later (`@respawn`); the client's game
   switches to it by itself.
-- The dead body stays where it is, on both sides.
+- The dead body stays where it is until the host removes it (2.3).
+- Ids come again when a level or checkpoint is loaded: in `l36_ostankino` the partner's body is 0x106 after every reload. The mod remembered
+  the last dead body over a reload, took the next one for it and removed it before its things were copied. The partner's game then
+  crashed in its HUD (RVA 0x52546C). It now forgets with the level. Verified: partner, host and partner again die within 20 s, four times in a row.
+- The weapon HUD (`*(*(0xFBD7A8)+8)`, its weapon part at +0x190) keeps its player as a bare pointer at +0x6D8, and after a
+  respawn that was still the old body. RVA 0x528A70 (weapon part, player, 1) resets it; the mod calls it for every new body.
 - Verified: breathing bad air kills through a script in every player's own prefab (`actions/engine/show death menu`), with
   the health still at 1.00. The client tells the host (message 6), and only then the host replaces the body.
 - Verified on `l09_dead_city_1`: a mask that is put on late saves host and partner. The filter's time runs down (mask+0x44C
-  left, +0x454 full; RVA 0x3290C0), but in MP mode an empty filter chokes nobody: the time stops just above 0. Each game
-  counts down only its own player's mask, the host's copy of the partner's keeps its time. The partner can take a loose
-  filter and change it (T); without a spare one T does nothing.
+  left, +0x454 full; RVA 0x3290C0). In MP mode it stopped just above 0; now an empty filter chokes as in the story (9.2).
+  Each game counts down only its own player's mask and tells the other one the time left. The partner can take a
+  loose filter and change it (T); without a spare one T does nothing.
+- As in the story, a mask without air and without a spare filter can't be put on, and bad air kills after about 30 s with an
+  empty mask, 12 s without one. Checked for each player alone in `l09_dead_city_1`: the other one is not harmed.
 - A new body starts with the mask off, while the host comes into a surface level wearing one. The client now puts its mask on
   when the host's is on: RVA 0x1E4BB0 tells whether a player wears it (mask+0x658 = 3), 0x272C50 is the mask key. Verified in
   `l27_archives` after joining and after a respawn; it takes 5 to 7 s, because the key is refused while the weapon comes up.
@@ -229,6 +366,59 @@ is already gone (crash RVA 0x74C6CB); a hook checks the table first.
 Script blocks ask RVA 0x4307C0 for the player. In MP mode it can return the slot of this game's number, which has no body
 for a while; the hook falls back to the single-player answer.
 
+### 3.5 A player's own scripts (verified)
+- Every player body carries the same 18 graphs in all levels: deaths and their scenes (66 blocks), taking enemies from behind
+  (1240, see 7.10), water (193), gas, mask and filters (67), fire (32), radiation (37), rain and fog on the mask (25), hints
+  (232), the next level (11), music and hit sounds (123), and smaller ones for achievements, karma, keys, tasks and the like.
+- Both games have both bodies, so a private scene used to run for both players: when the host fell into the water, the partner
+  drowned too. Now they run only in the game that controls the body. The music is left alone, it is the level's mood.
+- What such a script does to somebody else has to happen in the other game as well. Actions with a creature as their target,
+  and the partner's own hits and protections, are sent with the target's id (message 3) and run on the same block of the
+  copy. The host accepts only the partner itself and creatures within 10 m of it.
+- "The one in front of the player" is an entity list of its own (vtable RVA 0xBCA860, 0x421CA8), read from the body's `has
+  target` triggers. In a copy it answers with the target sent last.
+- An entity's graphs are listed at entity+0x3B0 (24 bytes each, graph at +16, sometimes one pointer deeper), count +0x3BA.
+
+### 3.6 What level scripts leave on a player (verified unless marked)
+A new body of the partner is a copy of the host's spawn data and the partner's own things (3.1), without any running state
+(derived: 0x6A85C0 writes it through vtbl+0x150). Its scripts start fresh, and everything a level had set on the player before is
+missing. That happens after a respawn and after every load, because the host's save has no partner in it. In `l08_market` the
+new body could draw its guns, had no tasks on its map and no way point.
+
+| what | where |
+|---|---|
+| "civil mode" (no guns, no torch) | list at inventory+0x6B8, count +0x6C2, 32 bytes each: script block at +0x10, 22-bit mask at +0x18 |
+| movement limits | player+0x16CC now, +0x16EC wanted (7 floats each), +0x1708 on, +0x170C speed; set by RVA 0x271BD0 |
+| way point | handle at player+0x1090, set by 0x2721C0 |
+| friend mode, no "use" | bytes player+0x1351 and +0x10B6 |
+| tasks | map item+0x668, count +0x672, 0xD0 bytes each; add 0x33B940, remove 0x33BAF0, +0x678 = draw again |
+| looping camera tracks | camera manager, not the body (7.4); a save keeps them for the player it was written for |
+
+- Civil mode is switched by RVA 0x272750 and 0x4E20A0. "On" from a block that is in the list already does nothing, and "off"
+  ends the last entry, whoever made it. Only the inventory of a game's own player has this list (3.2).
+- Some level signals change a player's own scripts until the next one: `civil_station_on` and `_off`, `always_emerge` and
+  `no_way_back` (water), `fire_zone_*`, `player_rain_*`, `heavy_player_rain_*`, `no_electro_anom`, `gas_on` and `gas_off`.
+- The mod tells a new body all this again. The client copies tasks, way point and friend mode from its copy of the host's body.
+  Both sides remember the lasting actions in their order; the client runs them again with only its own body's scripts
+  listening, so that nothing in the level happens twice. A joiner gets the host's list with the replay (7.2).
+- Verified by comparing both players after a respawn, a new connection and a reload: `l08_market` (civil mode, station, tasks,
+  way point, movement limits), `l09_dead_city_1`; after a respawn and a new connection `l24_alley`; the fire signals in
+  `l19_defence`, the rain in `l16_frontline`.
+- In a station the player's own script sets movement limits too and looks from 20 cm higher, half a second after the body has come.
+  What the level said about both comes after it. After loading a save nobody knows which block set the host's limits: the mod
+  looks for the block of a level script with the same seven numbers (block+0x98).
+- A scene that holds the camera sends `camera_attach_scene_start` and `_end`, and the station's script listens to them. The last of
+  the two is told to a new body as well.
+- Camera tracks that loop (flag 4 of the track's definition) shake a ride, blur a dream, or raise the view: in `l19_defence`
+  the track `up_camera_20` lifts the story player's eyes from 1.80 m to 2.00 m for a whole scene. The save gave it back to the
+  host only, so the partner saw the world from 20 cm lower. A track is started and stopped by name (find RVA 0x6C2F10, start
+  0x271230, stop 0x271640) and only for the player its game controls. The host now names a joiner the blocks of the loops that
+  run; the client starts them again with a new body. Loops that one of the host's own scripts may be playing are left out
+  (of 98 in level scripts six are used there too: station, death, water, radiation, fire, takedown). Verified in
+  `l19_defence` after joining into a save, a respawn and a checkpoint reload.
+- Death protection from an own script (vtbl+0xE40) must end when the partner's body goes while the script runs, or the guard it was
+  taking from behind can never be killed again.
+
 ## 4. Loading in step (verified)
 
 ### 4.1 The hold
@@ -239,7 +429,11 @@ for a while; the hook falls back to the single-player answer.
   place they stood 130 m beside it, fell and died, after every change from `l32_cave`.
 - Each side sends its state (message 5) on every change and once a second. A game holds while the other one loads or is
   paused, so one player's pause menu stops both.
-- The clocks of both games start within about 0.3 s of each other. After 120 s nobody waits any more (`@nowait`).
+- After a respawn the id of the new body reaches the partner's game a frame or two before the body. That does not count as "loading"
+  (300 ms are allowed), otherwise both games stood still for 20 to 50 ms at most respawns.
+- The clocks of both games start within about 0.3 s of each other. After 120 s the host stops waiting (`@nowait`). The client waits as
+  long as the host loads, also while it stands at "press any key": without the host its world would run on alone. Verified with a host that
+  stood there for 164 s.
 - When the host's connection ends (it died, left or crashed) the client's world stands still too, until it has joined again.
   Left to itself it ran the level's scripts and creatures without the host, and they killed the player.
 - Verified with the host's process killed: ENet reports it after 12 to 18 s. The client asks for the host every 8 s, came back
@@ -247,8 +441,8 @@ for a while; the hook falls back to the single-player answer.
 - `@lobby <s>` makes a host wait at the start of the level for a player who has not connected yet.
 
 ### 4.2 Joining late
-The client gets the host's quick save, which has the world but no running animations, sounds and effects. The host sends
-the actions of the last seconds with their age (7.2), and the client starts them at that point.
+The client gets the host's quick save, which has the world with the running motions of people and things (7.3), but no sounds
+and effects. The host sends the actions of the last seconds with their age (7.2), and the client starts them at that point.
 - The quick save has a different layout for the host's own body than the client expects for somebody else's. A player's own
   inventory (vtable RVA 0xB2D218, save 0x4E1FE0, load 0x4E1E50) ends with one byte more, `_fsm_update_mode`, than the one of
   another player's body (vtable RVA 0xB2CF10, save 0x25B680, load 0x25B410). The client then reads the rest of the host's
@@ -278,16 +472,33 @@ the actions of the last seconds with their age (7.2), and the client starts them
 - `gamesave [name]` and the checkpoints call vtbl+0x110 of the save manager, which only queues the save (RVA 0x672130).
   RVA 0x6756D0 writes it in a later frame, once the network's event queue is empty (net_core+0x112). The file reaches the disk
   5 s of game time after the log line `total : gamesave` (timed call 0x675660), and never if the player is dead by then. While
-  a save waits for that, the next one is refused. State at save manager+0x1D90: 1 make, 2 pack, 3 wait, 4 write, 5 to 7 load.
+  a save waits for that, the next one is refused. State at save manager+0x1D90: 1 make, 2 pack, 3 wait, 4 write (RVA 0x6753F0, name
+  at +0x1D98 with `2033_` in front), 5 to 7 load. The engine also refuses while the player chokes ("'player' rejects the save").
 - When a level's end leads into the next level, the game writes `auto_save` as a copy of that level's `.player` file (it begins
   with "artm", a full save with "DEZP"). `gameload` starts the level anew from it, without the log line `load save bin`.
 - A save written with the MP flag set cannot be loaded (crash RVA 0x3174B or 0x3175A), nor one with a joiner's body in
-  it. The hook clears the flag while the save is written, and a jump at RVA 0x3CD59C leaves the joiner's bodies out.
+  it. The hook clears the flag while the save is written, and a jump at RVA 0x3CD59C leaves the joiner's bodies out, with what
+  hangs on them (3.1). An entity that a save does not list is gone after loading.
 - RVA 0x7531B0 (entity id, name, index, silent) finds the script block a save refers to. For a missing entity it stops the
   game ("invalid entity in deserialize_vs_block", crash RVA 0x93A50B) unless `silent` is set. A checkpoint of `l11_dry` with a
   partner in the level held a timed script call for the partner's body, which saves leave out, and could not be loaded. With
   `silent` always set the same file loads, and a partner can join.
+- Derived: an entity writes spawn data with vtbl+0x150 and reads it with +0x148, its running state with +0x160 and +0x158. The
+  running state has every script's (graph vtbl+0x70 save, +0x68 load; each block's +0x10 and +8).
+- RVA 0x3CD210 writes a level's entities. One without a state of its own (vtbl+0xB88 returns 0) that does not hang on a creature gets
+  only a record {u16 id in the level file, u32 0x80000000 or 0xC0000000, u16 id}, and the loader (0x3CBD70) looks that id up in the
+  level's table (RVA 0xF5F3C0, count 0xF5F3CA, 0x28 bytes each). Things made during the game are not in the table and are gone
+  after a load, in single player too. That hit magazines, butts and silencers (class 0xAFF750) of guns lying on the ground, and the
+  joiner's game then stopped making a new body at the first missing part (2.6). The mod has them written in full.
+- vtbl+0xB80 not 0 = never saved.
+- What the host carries comes over a level change (`.player` file, written by RVA 0x3C9DB0, read by 0x3CA400), except from `l00` to
+  `l01`. The partner's things: 3.1.
+- Lockers (`logic/locker`) save only their count, not whether they are locked. After any load they are back at their default,
+  in single player too.
 - Checkpoints go to `coop_auto_save` while hosting, so the player's own `auto_save` stays as it is. A client writes none.
+- A script that starts a loop at `triggers/game/loaded` starts one more with every load of a save in which it is running already. In
+  `l36_ostankino` script 1D57 (blocks 473, 472, 475) then sends one signal more, 9 times a second. In single player that takes a save after each load. The mod
+  wrote its own save after every checkpoint reload, and seven deaths of the host made seven loops. It now saves only when a level starts.
 - A host's death reloads the last checkpoint for both. `gameload` twice in one process crashes unless the main menu was
   loaded in between (10.4).
 
@@ -308,30 +519,110 @@ the actions of the last seconds with their age (7.2), and the client starts them
 - The client's copy of the scripts lags behind, waits for signals only the host's NPCs give, and rolls its own dice. So
   283 of the 302 action classes are hooked: the host sends each action it runs (message 3), the client runs it on its
   copy of the block and ignores its own scripts' actions.
-- What the host's script does to its player, the client does to its own.
-- Not sent: quick saves, pause, console, achievements, `actions/net*`. Actions on the partner's body from its copied
-  scripts are not run on the host (`actions/player|hud|ui`), or every effect comes twice.
+- What a level's script does to the host's player, the client does to its own. The scripts of a player's own body run in that
+  player's game only (3.5).
+- Not sent: quick saves, pause, console, achievements, `actions/net*`.
 - For a late joiner the host keeps the last action of each block: motions and attachments for 120 s, effects and sounds
-  3 s, everything about the player until the level ends. Signals and toggles are in the quick save and are not repeated.
+  3 s, everything about the player until the level ends. Turning the head in a scene (`attach camera`, "rot on" and "rot off") is
+  kept beside the "on" of the same block; when it replaced it, a joiner stood next to the table of `l04_riga` instead of sitting at
+  it. Signals and toggles are in the quick save and are not repeated,
+  except the ones that change a player's own scripts (3.6). Actions of the host's own scripts are left out.
 - A replayed animation starts at the host's position (RVA 0x6D27E0 returns its state: +8 time, +0xC length).
 
-### 7.3 Animations (verified, inner workings derived)
-- NPC motions go through an animation system (entity+0x4C8, tick RVA 0x7C2590) that waits for a good frame to change
-  into the next motion. Each game finds its own, so the same motion starts 0.1 to 1.7 s apart.
+### 7.3 Animations (verified unless marked)
+The chain is entity+0x100 (visual), visual+0x100 (skeleton). In the skeleton: +0x50 the matrices of the bones (3x4 floats each),
++0x89 their number (byte), `*(+0x40)`+0x18 the motions, +0x8C the history of random variants, +0xA0 the animator, which comes in
+two kinds.
+
+**Simple objects** (doors, gates, lamps; vtable RVA 0xE4B420) have a list of states at +0xF8, count +0x178, each with type +0,
+time +8, length +0xC, motion +0x10, part +0x12, speed +0x1C, flags +0x67 (2 = loops, 4 = ending). A quick save carries them:
+after a late join 591 of 591 such objects of `l00_intro` stood at the same point.
+
+**People and monsters** (vtable RVA 0xE4FF00, tick 0x7C2590, at most 1100 ms per tick) have a graph:
+- Parameters: vector at animator+0x30 (data pointer +0x100), 0x20 bytes each, type at +0x18. Names at motions+0x9A8, 24 bytes each.
+  The one called `default` is the motion a script or the network asks for: motion number u16, loop u16 (0 = as the motion itself
+  says, 1 = yes, 2 = no), speed as a float at +8. Set by RVA 0x4C4090 and 0x4C4450. The graph takes a new `default` only when the
+  number changes (0x7EC030).
+- State memory: animator+0x218, size +0x220. The player of a motion (names as the engine saves them, RVA 0x7EE0A0): cur_time in
+  ms at +8, as float +0x10, total_time +0x18, speed +0x30, flags +0x35 (1 = playing, 2 = loops), loop override +0x98. For
+  people the main one is at +0x7A0. Without the loop flag it stands still at the end. The quick save has all of this.
+- Motion names: `t = *(motions+0x9B8)`, array +0x28, 16 bytes each, name at +8, count u16 +0x32.
+- A script's `play/motion` ends in vtbl+0xAE8 (RVA 0x233C50), which puts commands into the brain's queue (entity+0x848, count
+  +0x852, 0x90 bytes each). Command 0x59 = play this motion. The name of the script's motion is at entity+0x840.
+
+How it travels:
+- The state message (2.4) has a counter, the command and the number of the motion, but not where the motion is. Each game waits for
+  a good frame to change over, so the same motion ran 0.1 to 1.7 s apart, and after a late join up to 21 s. Once a second the host
+  now tells the second of every script motion (message 16). Up to 1 s off the client catches up in steps of 0.1 s, else it
+  jumps. `l11_dry`: the same motion within 0.3 s for 96 % of the time.
+- "Loops" is bit 7 of the message's second dword. For people RVA 0x513850 then uses the same bit for "is shooting" (read in
+  0x513930), so on the client every looping motion of a person stopped at its end. The host now sends it in bit 15 as well, which
+  is free.
+- Many motions are groups of variants. RVA 0x5EAD0 (motions, out number, name, history) picks one with the engine's global random
+  numbers (0xF41D4C), so each game picked its own. The mod picks by entity, name and time, on the host's clock.
 - An action fired by an animation event (`triggers/event/anim`, vtable RVA 0xE41F18, links at +0x30, count +0x3A) has to
   follow the client's own animation, or a mug is let go in mid-air. The host's message only makes sure it happens, 3 s
-  later at the latest.
+  later at the latest. What such an action sets off waits with it: in `l09_dead_city_1` "take the mask from Bourbon's hand" sets
+  off "put it on Bourbon's head", and in the wrong order the mask lay on the ground for the rest of the level.
+- That holds for the one input the event leads to, not for the whole block: 471 blocks in the 27 levels have other inputs as well. In
+  `l30_darkstar` an event stops the railcar and a signal starts it; while the start waited for the event too, the partner's car left 3 s late.
+  A link is `{block, function}`, and the function tells the input: RVA 0x6ED9C on, 0x6EE50 off, 0x6EE5C "activate", 0x46734 "deactivate",
+  for motion control the six functions of 7.5 themselves.
+
+**Body states.** What a person or monster does without a script is a state of its body, one of 302 names (table from RVA
+0x382700, names from +8 on): 1 idle, 4 reset, 5 transition, 6 a script's motion plays, 57 move, 66 to 72 cover, 85 to 90 reload, 91 to 96
+look out, 97 to 102 attack, 171 to 173 at a mounted gun, 174 to 182 and 216 wounded, 291 jump and so on.
+- brain+0x858 = now, +0x860 = wanted; the graph's own at entity+0x468. Set with brain vtbl+0x4A8 (RVA 0x3BC4A0 people, 0x2F9030
+  animals), requested from the graph with 0x39E3A0 and 0x2250A0, wanted states carried out by 0x2F9340.
+- On a client the command 0x4B only sets the wanted state, and nobody carried it out: in `l11_dry` Bourbon held his hand up
+  for 29 s. The client now does it. What follows by itself under one command (attack, idle, reload) is in no message of the engine, so
+  the host sends the state itself (message 17).
+- Sleeping templates show "reset" in one game and "idle" in the other. They are not drawn.
+
+**Inputs of the graph.** People have 87, harpies 14; the brain sets them, and it runs on the host only. The container is
+`*(animator+0x30)`: slots at +0x100, count +0x10A, 0x20 bytes each, type byte at +0x18: 0 empty, 4 number, 6 text, 9 a cover, 0xC motion, 0xD
+attach point. The host sends them with the state (message 17), except those each game works out from where it looks or
+from a hit (`aim_*`, `hit_*`, `crit_*`, the clock) and attach points.
+- The cover is a handle to a place of the AI map (array at `*(0xF46B30)`, count 0xF46B3A, 0x40 bytes each, place at +0x10). It is the same list
+  in both games (1674 of 1674 in `l21_nazi_outpost`), so its number is sent. Without it a soldier who shot sitting stood upright in
+  the partner's game.
+- Checked in a melee in `l21`: of 43 people 9 differed for at most 2 % of the time, the longest for 0.6 s.
+
+Compared bone by bone at the start of `l19_defence`, 28 of 31 animated people had the same motion in both games, most of them
+within 3 mm once the delay of 60 to 100 ms is taken out.
 
 ### 7.4 Camera tracks (verified)
 Class vtable RVA 0xA249F0, start RVA 0x6C5060 (start point as a fraction), set time 0x755F20. The camera manager's list is
-at +0x18, count +0x22. A track that starts late is moved to the host's time.
+at +0x18, count +0x22. A track that starts late is moved to the host's time. A track that is over is not started again for a
+joiner.
 
 ### 7.5 Seats and vehicles (verified)
 - A script seats the player with `actions/entity/attach` (vtable RVA 0xB9EAD8). In a seated scene both players play the one
   Artyom: each camera sits in its own body on the same seat, and the partner's body is hidden.
 - `actions/entity/detach` (vtable RVA 0xB9ED00) frees the client's own body. The client's copy of the host's body has to
   be freed with it, or it stays in the seat for the rest of the level.
-- `l03_chase`'s handcar is not networked; each game moves its own. `ride_follow` keeps the client's body on it.
+- Rail vehicles are a class of their own (`drezina`, vtable RVA 0xA73F58, user at +0x4C0) and are not networked. Each game
+  moves its own through `station/drezina/*` blocks and `play/motion control` (vtable 0xE33C40). The inputs of motion control
+  (forward, back, pause, stop, faster, slower: RVA 0x6D7E0 to 0x6D960) are mirrored. The two games were 76 ms apart in `l03`,
+  42 to 108 ms in `l17`, 2 to 139 ms in `l18`. `ride_follow` keeps the client's body on its vehicle.
+- These inputs only queue a timed call (0x6D6E0, 0x6D760, 0x6D720, 0x6D7A0), which runs 0x758EB0 (play) or 0x759540 (pause) for each
+  target. If the motion plays already, 0x758EB0 only sets its speed, so repeating one does no harm. The quick save has the running
+  state. Who joins while the handcar of `l03_chase` moves is 81 ms behind, while it stands 0.
+- Trains and lifts one walks about on are platforms (`l05`, `l18`, `l30`, `l32`, `l33`): the block `actions/player/platform_attach` (vtable
+  RVA 0xB9F6D8) gives the body's movement controller (player+0x4F8, its physics part at +8) the platform (RVA 0x3910C0; handle at
+  physics part+0x90) and hangs the body on it with its place kept; `platform_detach` (0xB9F8E0) is RVA 0x3914F0. The player then walks
+  in the platform's axes. A save keeps it (`_platform`, `_connected2platform`).
+- Each game puts only its own body on the platform; the copy of the other one must not hang there, or it ignores the network (2.2). A new
+  body, or one that joins during the ride, was put on by no script, so the mod does it when the host is on a platform within 5 m.
+- Both games run the same train up to 100 ms apart, and the other player's copy is 150 ms late in the world's axes: on the trolley of `l18`
+  (5.3 m/s) the host's copy hung 1.06 m behind (median), the partner's 0.51 m, and both ran on the spot. Message 20 tells the
+  place in the axes of what the player rides, 30 times a second while it changes. Now the median is 0.01 m, also on the handcar of
+  `l03`, and the legs take their speed in the same axes. Somebody who hangs on a thing stands still for its legs.
+- Measured that way: `l30_darkstar` 73 m on the railcar, 0.01 m (0.30 m while walking on it), both got off at the stop in the same moment; the
+  partner died on the way and stood on the car again after its respawn. `l33_d6` lift of 46 m, 0.00 m. `l32_cave`: the host alone stepped into the
+  train at the end, the partner was brought along, and both rode it into `l33_d6`.
+- Mounted guns (`kulemet`, vtable RVA 0xA75EF8) are not networked either. All bullets come from RVA 0x278F40. The client sends
+  those of a mounted gun one by one (message 15), and the host fires them 50 to 70 ms later.
 
 ### 7.6 Doors and levers (verified on l01_hunter)
 The client's use key reaches the host by itself (RVA 0x6B0F90). There the triggers ask whether the user is "the player"
@@ -346,27 +637,96 @@ back to both.
 - Most `triggers/player/*` classes wait in lists on the body of the controlled player: `has target` at +0x14F8 (count
   +0x1502), the others between +0x1358 and +0x1528. A client's scripts start before it has a body, so none of them was in
   any list: no hand and no way to open a case. The mod starts them again once the client has a body, and after every new body.
-  The player's own scripts lack `gasmask`, `player die`, `medkit` and gold triggers for the same reason; only the death menu,
-  music and achievements depend on them.
 - `input` and `ladder` wait in lists of the level (g_level+0x2A570, +0x152B0) and are not affected.
+- An `input` block without links that has byte +0xD4 = 0 swallows its key (action id at +0xD0): scripts take jump, crouch,
+  sprint and others away with it. The level offers a key to the list in g_level vtbl+0x148 (RVA 0x3D2F30), before the player
+  gets it. The client runs the triggers of a level's scripts but not their actions, so a zone in `l19_defence` (E0A) took five
+  keys from the partner and nothing gave them back. Such a block now goes on in the client's game only when the host's does,
+  and off when either does (message 3, codes 14 and 15). 28 scripts in 14 levels have them; verified with E0A.
 - A key press runs `triggers/player/input` in one game only: RVA 0x40A7F0 (block, action, 1 pressed / 2 released). Message 9
   makes the other game run the same block, so a case opens for both.
 - Only the use key is sent this way, and never for a script that belongs to a player's own body.
-- Scripts that move the player's camera or take the weapon away for a scene (`actions/player/attach camera`,
-  `actions/player/civil mode`, `actions/ui/show_diary`) know one player. Started by the partner they would hold the host. So
-  the partner gets a notice instead. Seen in the scripts, not played: a door each in `l00_intro` (2602), `l02_exhibition`
-  (2408), `l08_market` (250A) and `l11_dry` (2700), two in `l09_dead_city_1` (6602, 2801), the wheel in `l00_intro` (6E00), the
-  barman in `l08_market` (B300) and the bomb in `l14_cursed` (2200).
-- The door 290E in `l09_dead_city_1` has the same actions, but its `triggers/entity/use` takes anyone. Whoever opens it, both
-  players are led through and are free afterwards.
 - Taking an item works for both without help: it moves to the right body in both games.
+
+### 7.8 Scripts that take hold of a player (verified)
+About 145 scripts in the 27 levels wait for the use key and then take the player's hands or camera: metal doors that are
+pushed open, wheels, switches, switchboards, shops, diaries, barmen, the bomb in `l14_cursed`. "The player" in them was
+always the host.
+- The player who starts one owns it until it lets go. Its personal blocks (hands, camera, keys, menus, hints, the player's own
+  place) run in the owner's game, all others on the host.
+- Blocks are joined by links: an output `{+0x10 pins, +0x1A count}` points to pins `{block, function}` that lie inside the
+  block they lead to. The second vtable of a block (block+8) tells its inputs (slot 1) and outputs (slot 2) to a callback,
+  with names. RVA 0x735D60 runs an output, but about 40 functions have a copy of that loop, so the mod does not hook it. It
+  puts pins of its own in place of those between the two kinds. Their first field has to stay the real block: RVA 0x7364B0
+  calls it.
+- When the owner is the client, such a pin sends its call to the other game (message 12): the host's call of a personal block
+  goes to the client, and what that block sets off comes back.
+- When the owner dies or leaves, the host plays the script to its end alone, as if the keys were pressed. Otherwise the door
+  would stay shut for good.
+- The use trigger (`triggers/entity/use`, vtable RVA 0xBBFE18) asks "is it the player" (0x40EDF0) also for the hand on the
+  screen. Only the question from its key press (0x40EA68) counts as a start.
+- A few scripts move both players. They start only when both are within 10 m (message 13).
+- Scenes of a level that take the camera run for both players, each with its own camera and hands. Checked: rolling under the gate of
+  `l32_cave` (D09 `under_the_gate`: signal of that name, then zone C07; 15.4 s, both behind the gate in the same moment), the visions of
+  `l36_ostankino` (1A2 `dark_0004`), the opening scenes of `l22`, `l33` and `l36`.
+- Pins have to be put back before a graph is emptied (graph vtbl+8, RVA 0x752AD0), which happens before its destructor.
+- Checked with the partner: metal door (`l02` 2408), wheel (`l00` 6E00), switch and switchboard (`l00` FA01, FC00), bomb (`l14`
+  2200), diaries (`l08` B901, BA0F), barman (`l08` B300), shops (9.4).
+
+### 7.9 Monsters and traps that grab a player (verified unless marked)
+- Nosalises, arachnids and watchmen (145 graphs) begin with `scripts/triggers/start script` (vtable RVA 0xBB9C48, callback
+  0x730530), which the creature's brain runs when it attacks (RVA 0x3BE950). Other traps wait for a zone
+  (`triggers/zone/player`, RVA 0x407874 asks "is it the player"), for a player close by or for a blow.
+- Such a script belongs to the player the creature is after, or to the one who walked into the trap. The rest is as in 7.8: the
+  victim fights free with the use key in its own game.
+- In the story a lost fight ends with loading the save, so these scripts never clean up. Lockers stay locked, the attacker
+  immortal, and saving switched off (`actions/engine/disable save`, byte +0x1D80 of the object at 0xFBD7A8). After the
+  partner's death the mod puts back what the script remembers (locker: bit 0 of +0x52, counter +0x20, and/or +0xC0 to +0xC2,
+  delay) and ends the actions that were left on.
+- "A player close by" is `triggers/player/object is close` (vtable RVA 0xBBEF98; start 0x746A0, stop 0x746F0): objects at
+  block+0x68, players at +0xC0. If the script names no player, RVA 0x4A3BEC gives it the level's own one, and 28 other places
+  ask there too. The question itself waits in a list of the player's body (+0x408, count +0x412, 24 bytes each: callback, object,
+  last squared distance, squared distance to fire at), which every living body checks in each frame (0x21E250). It works on the
+  partner's body too, so the mod only gives the script the player it belongs to.
+- Demons (`l09`, `l21`, `l24`; scripts of about 110 blocks) wait like that, at 30 m and at 3 m. They lift the player, carry them 7 to
+  14 s and drop them, for 0.4 of the player's health in all. The mother of `l09_dead_city_1` (D29) wakes only while the host is in her zone
+  C034 and comes within 2 m, or hits her; then she goes for both players.
+- Seen: nosalis (`l12_ghosts`, more than 40 grabs of the partner, some fought off, some deadly), lurker hole (`l19` 9F03),
+  anomaly (`l33` DF5B), falling floor (`l09` 7601 and 7603), the demons of `l21_nazi_outpost`, the mother of `l09`, watchmen (`l36`).
+- RVA 0x3BE950 (brain) starts a creature's attack script. Its attacks are at `*(brain+0x1A70)`, 72 bytes each, count +0x1A7A: flags +0x14 (2
+  chosen, 4 runs, 8 script started), script handle +0x40. What they are is the same for all of a kind, at `*(*(brain+0x1288)+0x50)`,
+  0x90 bytes each: name +0, distance from +0x20 to +0x24, angle +0x30 (cosine), pause +0x58.
+- A watchman of `l36_ostankino` has 12 attacks. The long grab is `watch_melee_attack_1`, from 2.5 to 4.5 m straight ahead (103 blocks: camera,
+  hands, knife, then the use key). A signal of the level forbids it to the first wave. Checked with the second wave: both players
+  were grabbed within a second of each other and fought free, camera and hands were theirs again 10 s later; without the key the
+  partner died and got a new body.
+- A provoked librarian (`l26` 193) kills with blows within 4 s, host, partner and single player alike. Its grab was not seen.
+
+### 7.10 Taking an enemy from behind (verified on `l16_frontline`, guard 4301)
+- The script is the 1240-block one of the player's body (3.5). Its `has target` trigger looks for an unaware enemy; V kills,
+  the use key knocks out. The enemy is protected, a scripted hit kills it, a `zombie` trigger keeps it on its feet (2.7), and
+  the scene goes on with the dying body until an event of its animation ends it.
+- The copy in the other game has to take hold of the enemy too, so entering and leaving that list is sent like an action.
+  Without it the body dropped there at once.
+- The enemy's motions come from the owner's script. While one of its own triggers holds a creature, the client ignores the
+  host's motion numbers (2.4). A late one used to replace the scene's animation, and the scene never ended.
+
+### 7.11 Zones with a type (verified)
+Fire, water, gas and the like are zones that every player's own scripts ask about (3.5).
+- The level lists them at level+0x160, count +0x16A. In a zone, +0x288 is the type and +0x278 the list of who is inside
+  (16 bytes each, count +0x282). RVA 0x6956C0 (level, handle, type) tells whether somebody is in a zone of that type.
+- `triggers/zone spec/player_npc` (vtable RVA 0xBBB948, callback 0x409BAC) waits for the type at block+0x98.
+- Types, told from the scripts that wait for them: 1 fire, 2, 13 and 14 radiation (14 the strongest), 3 gas, 4, 5, 6 and 17
+  water, 15 shelter from rain, 19 electric anomaly.
+- Fire and water were checked with each player alone in the zone: only that player was hurt.
 
 ## 8. Movement, collision and input
 
 ### 8.1 Walking (derived, checked against memory)
 RVA 0x1E1850 per frame: wanted directions at +0x134C, filtered by 0x276C10 into +0x1348 (an item in the hands can forbid
 walking), then the displacement (0x276F00) and the capsule's move (0x79FAB0). Speed factors on the player: walk +0x16CC, run
-+0x16D0, sprint +0x16D4, crouch +0x16D8, jump +0x16DC; a script can set them to 0 for a scene.
++0x16D0, sprint +0x16D4, crouch +0x16D8, jump +0x16DC; a script can set them to 0 for a scene. Crouched = bit 0x10 of +0x1348
+(verified). The eyes are at player+0x1238: 1.80 m above the feet, 1.26 m crouched, before camera tracks (3.6).
 
 ### 8.2 The capsule
 - Capsule = `*(*(entity+0x4F8)+8)`: flags +0x98, PhysX controller +0xC8, centre +0xE0, height +0x11C.
@@ -379,8 +739,15 @@ walking), then the displacement (0x276F00) and the capsule's move (0x79FAB0). Sp
 - The object at RVA 0xFBD7B0 has one byte per key at +0x4AC and a stack of receivers at +0x5D0 (count +0x5DA). The top
   one gets everything.
 - `@pad` fakes pad 0 through `XInputGetState`. Mouse and keyboard are DirectInput and need the focus.
+- Keys become actions with a number: 1 to 4 walk, 0xB jump, 0xC crouch (while held), 0xD crouch (switch), 0xE and 0xF sprint,
+  0x18 to 0x1C weapons, 0x1D fire, 0x1E aim, 0x1F reload, 0x22 torch, 0x23 use, 0x34 knife, 0x37 dynamite (names near RVA
+  0xF2D070). The player's handler for them is 0x273CA0.
 - The game pauses without the focus. `keep_active` answers `GetForegroundWindow` for calls from `metro.exe` only; other
   modules in the process (DirectInput, the graphics driver) must get the true answer.
+
+### 8.4 Ladders (verified on `l19_defence`)
+Class vtable RVA 0xA77F30, names `ladder_*`, in `l16`, `l19`, `l21`, `l32`, `l33` and `l36`. Each game lets its own body climb (player+0x1298 =
+the ladder), the other one sees the copy go up about 0.3 s later. Host and partner both climbed 3.7 m and got off at the top.
 
 ## 9. Weapons, inventory and damage
 
@@ -393,12 +760,31 @@ walking), then the displacement (0x276F00) and the capsule's move (0x79FAB0). Sp
   a stack of up to three weapon states, 0x1E0 bytes each, at inv+0x100 (count +0x6A0). A state's first u16 is the weapon index;
   RVA 0x4EBE00 maps it to a slot: 0 to slot 1, 1 to 2, 2 to 16, 3 to 6, anything else to 22 = empty hands. RVA 0x4EB890 is
   the game's own select path, 0x4E95F0 takes an item.
+- The same class has a table from slot to item at inv+0x38, valid while the u32 at inv+0xE8 is 1 (RVA 0x4F97C0 fills it).
+  Whoever changes item+0xAA has to set inv+0xE8 to 0.
+- A player has one item of each kind, and how many it stands for depends on its class:
+
+  | class (vtable RVA) | where |
+  |---|---|
+  | ammunition, money 0xA66500 | u16 +0x4F4 |
+  | grenades, dynamite 0xADD7C0, sticky dynamite 0xAE0558, throwing knives 0xAED058 | u32 +0xB2C |
+  | medkits 0xB09950 | one bit each in bits 0 to 4 of +0x478, so 5 at most; +0x448 is only the number in the level file |
+  | filters 0xB0BFA0, gas mask 0xAFAA90 | seconds, float: +0x680; +0x44C of +0x454 |
+  | arrows 0xA67B78, claymores 0xAE66E0 | u32 +0x5BC; +0x74C |
+  | guns | rounds with the one in the chamber: vtbl+0x1358(1, 0), set with +0x1350(n, 1), then +0x10E0 and +0x10D8 with the number shown |
+
+- Each game counts what its own player carries and tells the other one when it changes (message 19). Before, the copies drifted, and a
+  new body was made from them. The number of medkits is not in what the engine writes when it copies one.
+- The throwable that the key throws is the byte at inventory+0x8A8, an item slot: 3 dynamite, 9 sticky, 13 incendiary, 22 none
+  (getter vtbl+0x98, setter +0x90). The key goes through 0x273CA0, 0x274780 and 0x4E86C0 to the request byte inventory+0x6CB.
 - Item vtbl+0xD0 draws, +0xE8 holsters, +0x240 hides. An item that is holstered but not hidden stays in the view, lit like a
   world object. The item in hand is inventory vtbl+0x68, the ammo of a type vtbl+0xD0.
 - In the game: tapping E on a loose gun takes its ammo, holding E for 1.5 s takes the gun, into a free slot or in place of
   the one in hand.
-- The rounds in the magazine are the u32 at entity+0x448. The other game's copy of the gun counts on its own and drifts; the
-  damage does not depend on it (a copy with an empty magazine still hurt).
+- The rounds in the magazine are the u32 at entity+0x448. The damage of a shot does not depend on it.
+- How a body holds its gun is the animation parameter `player_weapon` (7.3), set from the gun's type (gun vtbl+0x260: rifle 0,
+  revolver 1, other 2) by RVA 0x27DD80 and 0x27DFC0. Each type has two values, 3 apart, that alternate so that the draw motion
+  plays again: 0 and 3 are the same stance. Both games agree.
 - Judge held weapons from full-size, brightened frames. In small thumbnails of dark scenes a held revolver looks like empty
   hands.
 
@@ -409,6 +795,12 @@ always 0 (`story_rules` has the list), so that these follow the story again:
 - The network class (take = RVA 0x25C410) throws out an item when another one comes with the same slot (0x25C571). The
   partner's body kept one gun and one of 12 kinds of ammo.
 - What a player drops was deleted after 10 s (RVA 0x748B60).
+- An empty filter chokes (0x329301, 0x329379).
+- The weapon wheel shows the player's guns (0x528DA8, 0x528EA2).
+- Things in shops cost their `cost` and not their `mp_cost`, which is 0 everywhere (RVA 0x20D3A0, check at 0x20D4DA).
+- A shop can be left: in MP mode the event for it names no player (0x40A4F0).
+- The first throwable a player picks up becomes the one the key throws (0x4E969E). Without it neither player could throw what it
+  had found.
 - What a hit does to a player (RVA 0x1E3110, bullets that miss 0x1E3860). The difficulty (byte at RVA 0xFD51EB) picks a
   record of 0x34 bytes from `*(*(type+0xC68))`; its numbers are u16 / 128:
 
@@ -417,7 +809,8 @@ always 0 (`story_rules` has the list), so that these follow the story again:
   | +0x10 | damage by people | 0.40 | 0.50 |
   | +0x14 | damage by creatures | 0.30 | 0.50 |
   | +0x16 | chance that a bullet misses; 0 from difficulty 2 on (derived, misses were not counted in a game) | 0.59 | 0.20 |
-  | +0x2A | how fast the full damage is back after a hit, x 1000 per ms; at least 0.8 of it, for some body parts 0.1 | 100 | 150 |
+  | +0x2A | how fast the full damage is back after a hit, x 1000 per ms; at least 0.8 of it, for some body parts 0.1 | 100 |
+  150 |
 
   The first two count in both modes, the others did not count in co-op. The last one is about the pellets of one shot. It
   still has no effect: the host only queues a hit and applies it with the next network frame, so the time of the last hit
@@ -425,16 +818,29 @@ always 0 (`story_rules` has the list), so that these follow the story again:
   damage, which was not worth a hook.
 - Derived: the gas mask cracked with every hit, in the story by chance (RVA 0x1E3C10).
 
-Left as they are, all derived: the filter's time stops above 0 (3.3); the slots in the weapon HUD (0x528DA0, 0x528EA0), the
-closing of gaps between slots (0x4F7ED0) and the visible rounds on some guns (0x2AAEF0, 0x2D04B0) are not updated; creatures
+Left as they are, all derived: the closing of gaps between slots (0x4F7ED0) and the visible rounds on some guns (0x2AAEF0,
+0x2D04B0) are not updated; there is no slow motion (0x676750, 0x69B900, 0x829510, 0x864130); creatures
 get other states (0xD3, 0xD4) where the story has 1, 7 or 0x10 (0x587450, 0x5876F0, 0x587BF0, 0x587DC0). What the states do is
 unknown.
 
 ### 9.3 The guns in both games (verified)
 The engine tells the other game which items a player takes, and the slot number in hand. It does not tell which slot a gun
-has, or that one was dropped for another. Each game sends the list of its own player's guns with their slots when it
-changes (message 10). The other game sets the slots on its copy of the body, and a gun that is no longer on the list is let go
-(queued detach, RVA 0x6D3790).
+has, or that one was dropped for another. Each game sends the list of its own player's guns with their slots and parts when it
+changes (message 10). The other game sets them on its copy of the body, and a gun that is no longer on the list is let go
+(queued detach, RVA 0x6D3790). The parts of a gun are one 64-bit mask at entity+0xBB8, set with vtbl+0x10F0 (RVA 0x2ADA40).
+A gun left for another lies exactly where the other one was, without a physical part (2.8), so its place is sent with it; before,
+it hung in the air in the other game.
+
+### 9.4 Shops (verified)
+- A shop's page belongs to the player who opened it (7.8). Buying copies the thing on the shelf (RVA 0x6951C0), selling and
+  trading in remove the old gun (0x6A9710), and neither does anything on a client (2.6). So the client pays and the host does
+  the rest (message 14).
+- RVA 0x548EE0 buys a gun, 0x546BA0 sells one, 0x549FF0 and then 0x54A180 trade one in for the difference, 0x54DA20 pays for a
+  part, 0x54EA40 fits it. Ammunition only changes counters (9.1).
+- The pages tell the scripts about it with events (RVA 0x3D3320, `triggers/menu/menu event`): 2F bought, 30 sold, 3C traded
+  in, 37 and 45 part, 31, 33 and 44 left.
+- Checked with the partner: ammunition (`l02` 564, `l08` 179), gadgets (`l08` 5908), guns (`l08` E05E; `l19` 5104 with a
+  trade-in, a part and a sale).
 
 ## 10. The in-game menu
 
@@ -510,10 +916,15 @@ All of them are game code that relies on one player who always exists. Every one
 | 0x3CA468 | level change on the client | belongings skipped without a player |
 | 0x249390 | weapon view right after a respawn | exception handler; seen running once, the game went on |
 | random | joining while the host's crosshair spread is 0 | one byte left out of the host's save (4.2) |
+| 0x52546C | HUD of a body that was removed while it was being made (setup RVA 0x525440 reads the player's inventory) | it is not removed any more (3.3) |
 | 0x7534B5 | host saves for a joiner; a timed call belongs to a deleted script | such calls are removed before the save; not seen running |
 | 0x65856A | leaving while a level loads | `disconnect` waits for the level (10.4) |
 | 0x674ECA | the host's save arrives after leaving, or after a bare `disconnect` | the load fails cleanly (10.4) |
 | 0x2F7A21 | the host's `play cover path` reaches an NPC that had no update yet on the client (its task, brain+0x8D8, is null); seen after the change to `l28_driving` | RVA 0x2F7A10 and 0x2F7A40 skipped without a task |
+| 0x5231D4 | weapon HUD of a body that was removed after a respawn | the HUD is reset for a new body (3.3) |
+| 0x2F7C0F | a creature's state message names an enemy the client does not know, and the game takes the id for the number of a jump | the message is skipped |
+| heap | leaving or reloading while a script had pins of the mod | they are put back before the graph is emptied (7.8) |
+| none, both games hang | the physics scene's read lock (RVA 0x138780) makes readers wait as soon as a writer waits, and two jobs that held it waited for a creature whose mover needed it | readers pass a waiting writer (RVA 0x1387B6) |
 | any | an action of the host's scripts that fails on the client | exception handler, the action is logged and left out; not seen running |
 
 ## 12. Test levels and saves
@@ -533,15 +944,20 @@ nothing until a profile is signed in (pad A, START, A at the title). After it, w
 - `@pad` buttons are hexadecimal XInput bits, `lx` comes before `ly`.
 - Case for tests: `l05_lost_tunnel`, entity 191A at (475, 1, -58) with the medkit 1D00 in it; `@goto 191A 1.2`, then
   `@aim 1D00`.
-- Bad air: the same level around entity 3401 (177, -6, -2). Nobody has a mask there, so both players suffocate after 35 to 45 s.
+- Bad air: the same level around entity 3401 (177, -6, -2). Nobody has a mask there, so both players suffocate after 35 to 45
+  s.
 - Mask for tests: `l09_dead_city_1`, entity 4501, 20 m from the start; the bad air begins 10 m from the start. The mask lies
   there without a filter: set +0x44C and +0x454 to 150 with `@poke`.
+- Gas: `l09`, `l21`, `l24`, `l26` and `l33` started with `map` give nobody a mask, and both players choke, in single player
+  too. `@signal gas_off` in both games stops it until the next load.
+- Water: `l09`, `@goto AD03 2`. Enemy to take from behind: `l16_frontline`, `@goto 4301 -1.1`, `@aim 4301 300`, then V or the
+  use key.
 - `@blocks <text>` lists the running level's script blocks whose class name contains the text, `@blocks #<id>` those of one
   entity; the first use also logs all class names with their vtables.
 - To the story's next level: `nextlevel`, then the same wait. Not `save_player` and `change_map` typed by hand: that can leave
   the player without hands (5), and then loading a save can crash too (RVA 0x512E6).
-- A crash in a test can come from the test. Repeat it in single player before looking for a cause in the mod. A dead player whose
-  health was set above 0 crashed both games at RVA 0x2F13D7, so `@health` leaves the dead alone.
+- A crash in a test can come from the test. Repeat it in single player before looking for a cause in the mod. A dead player
+  whose health was set above 0 crashed both games at RVA 0x2F13D7, so `@health` leaves the dead alone.
 
 ## 13. Dead ends
 
@@ -556,17 +972,15 @@ nothing until a profile is signed in (pad A, START, A at the title). After it, w
 
 ## 14. Open
 
-- What happens when a monster grabs the partner. The scripts of `nosalis_*` (`l01`, `l03`, `l12`, `l14`) and of the
-  `watch_mother` in `l09` hold the camera and wait for the use key, and "the player" in them is the host's.
-- NPCs far from both players are not updated, and an NPC's walk can differ by a step between the games (7.3).
-- Vehicles are moved by each game on its own; the client's handcar was up to 22 m behind.
+- Arachnids (`l32_cave`) never went for the partner in the tests, only for the host.
+- Script motions in `l32_cave` were in step for 75 % of the time, less than anywhere else.
+- A creature that a level switches on later stays frozen in the partner's game until then; seen only after a teleport past its zone.
+- The vehicles in `l16` and `l28` were not measured.
 - Not tested: real Steam accounts, LAN, Internet, more than two players.
 
 ## 15. Tools
 
 - [zword](https://github.com/sai2fast/zword) decompiles single functions, lists callers and searches constants, strings
   and instructions.
-- `tools/re/*.py` (Python 3, capstone): `disx.py` disassembly with names, `strs.py` strings, `xref.py` references to
-  strings, `callers.py` direct callers, `memwrite.py` functions that write `[reg+disp]`.
 - In the running game: `@dump`, `@blocks`, `@tracks`, `@hexdump`, `@watch` and more, listed in the README. Commands go into
   `metro_coop/cmd.txt` while the game runs.

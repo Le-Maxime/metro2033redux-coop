@@ -1282,7 +1282,10 @@ static uint64_t __fastcall change_map_hook(void* command, const char* level) {  
     return 0;
 }
 static uint64_t __fastcall gameload_hook(void* command, const char* save) {  // "Load last checkpoint"
-    if (!in_session()) return g_gameload_orig(command, save);
+    if (!in_session()) {
+        engine_save_chosen(save);
+        return g_gameload_orig(command, save);
+    }
     if (engine_hosting() || coop_status().players < 2) coop_run("@reload");
     else coop_notice("Only the host can load a checkpoint.");
     return 0;

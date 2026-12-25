@@ -112,8 +112,12 @@ public:
             pos_ = q + 1;
             // macros: "@host" (on a loaded single-player level), "@join <ip>", "@leave" and "@reload" expand in place
             std::string macro;
-            // "gamesave coop_session" first: what "@reload" loads until the first checkpoint while hosting
-            if (c == "@host") macro = "@title Metro Redux [host];@place left;gamesave coop_session;@wait_log total : gamesave 5;@net_host;@link_actor";
+            // "gamesave coop_session" first: what "@reload" loads until the first checkpoint while hosting. "@host_again" comes right
+            // from a save: writing it anew let a script of l36 that starts a loop with every load run once more after each death.
+            // a second time would throw out a partner who has just come in
+            if (c == "@host" && engine_hosts_here()) { LOG_INFO("this level is hosted already"); continue; }
+            if (c == "@host" || c == "@host_again")
+                macro = std::string("@title Metro Redux [host];@place left;") + (c == "@host" ? "gamesave coop_session;@wait_log total : gamesave 5;" : "") + "@net_host;@link_actor";
             else if (c.rfind("@join ", 0) == 0) {
                 cfg_.join_address = trim(c.substr(6));  // for joining again later
                 if (cfg_.join_address != kSteamHost)
@@ -130,7 +134,7 @@ public:
                 if (c == "@leave") macro = "@bye;@wait 0.3;" + macro;
                 // The host's last checkpoint, and host again. Loading it right in the session crashes (RVA 0x3175A, FINDINGS 6).
                 // With a partner in the session it stands still until they are back.
-                else macro += (coop_status().players > 1 ? ";@lobby 120;gameload " : ";gameload ") + ui_newest_save() + ";@wait_log mapstate_loaded_and_waiting 60;@wait 1;@finish_load;@wait 1;@unpause_all;@host";
+                else macro += (coop_status().players > 1 ? ";@lobby 120;gameload " : ";gameload ") + ui_newest_save() + ";@wait_log mapstate_loaded_and_waiting 60;@wait 1;@finish_load;@wait 1;@unpause_all;@host_again";
             } else if (c == "@finish_load" && engine_reads_save()) macro = "@wait 0.1;" + c;  // a save follows right after its level
             if (!macro.empty()) {
                 if (pos_ > cmds_.size()) pos_ = cmds_.size();  // macro was the last command
@@ -162,7 +166,7 @@ public:
                 pass_title_ = !engine_level_starts(); next_ms_ = now + 500; if (pass_title_) return;
                 engine_exec("skip_video");  // the main menu's idle video would cover the loading screen
             }
-            else if (c == "@hb") LOG_INFO("heartbeat: " + engine_stats());  // tests: state now, not at the next 10 s beat
+            else if (c == "@hb") { LOG_INFO("heartbeat: " + engine_stats()); engine_log_acts_again(); }  // tests: state now, not at the next 10 s beat
             else if (c == "@steam create") steam_create_lobby();  // tests: the lobby without the menu
             else if (c == "@steam join") { for (auto& f : steam_friends()) if (f.lobby) { steam_join_lobby(f.lobby); break; } }
             else if (c == "@steam ready") steam_set_ready(true);
@@ -385,8 +389,10 @@ static DWORD WINAPI main_thread(LPVOID) {
             run("@leave");
         } else if (join_until) {
             // an unanswered "connect" gives up after 6.4 s; after an answer the level loads and then our body has to arrive
+            static uint64_t no_body = 0;  // since when the level is there and our body is not
             const CoopPhase phase = coop_status().phase;
-            if ((phase == CoopPhase::Loading || phase == CoopPhase::Waiting) && asked) answered = true, asked = now;
+            if (phase != CoopPhase::Waiting) no_body = now;
+            if ((phase == CoopPhase::Loading || (phase == CoopPhase::Waiting && now - no_body < 30000)) && asked) answered = true, asked = now;
             if (!engine_level_starts() && asked) asked = now;  // "@pass_title" still runs
             // in a lobby we know when the host is back; connects sent before would wait in Steam's queue and disturb the next one
             if (now - asked > (answered ? 30000 : 8000) && (cfg.join_address != kSteamHost || steam_host_runs())) {
