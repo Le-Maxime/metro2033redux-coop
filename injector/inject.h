@@ -1,5 +1,5 @@
-// LoadLibrary injection and "launch metro.exe with the single-instance check patched", shared by injector.exe and
-// MetroCoopLauncher.exe. Errors go to std::wcerr (invisible in the launcher, which checks the return values).
+// LoadLibrary injection and "launch metro.exe with the single-instance check patched", for MetroCoopLauncher.exe.
+// Errors go to std::wcerr (invisible in the launcher, which checks the return values).
 #pragma once
 #include <windows.h>
 #include <filesystem>

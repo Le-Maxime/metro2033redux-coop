@@ -64,7 +64,7 @@ static std::wstring start(const std::wstring& mode, const std::wstring& address,
     DWORD pid = launch_patched(exe.wstring(), options);
     if (!pid) return L"Could not start " + exe.wstring();
     if (installed) return L"";
-    Sleep(3000);  // as run_test.ps1: let the process initialise before LoadLibrary
+    Sleep(3000);  // let the process initialise before LoadLibrary
     if (!inject_dll(pid, dll.wstring())) return L"Game started, but loading metro_coop.dll failed.";
     return L"";
 }
