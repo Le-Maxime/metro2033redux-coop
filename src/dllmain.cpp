@@ -389,10 +389,9 @@ static DWORD WINAPI main_thread(LPVOID) {
             run("@leave");
         } else if (join_until) {
             // an unanswered "connect" gives up after 6.4 s; after an answer the level loads and then our body has to arrive
-            static uint64_t no_body = 0;  // since when the level is there and our body is not
             const CoopPhase phase = coop_status().phase;
-            if (phase != CoopPhase::Waiting) no_body = now;
-            if ((phase == CoopPhase::Loading || (phase == CoopPhase::Waiting && now - no_body < 30000)) && asked) answered = true, asked = now;
+            if ((phase == CoopPhase::Loading || phase == CoopPhase::Waiting) && asked) answered = true;
+            if (phase == CoopPhase::Loading && asked) asked = now;
             if (!engine_level_starts() && asked) asked = now;  // "@pass_title" still runs
             // in a lobby we know when the host is back; connects sent before would wait in Steam's queue and disturb the next one
             if (now - asked > (answered ? 30000 : 8000) && (cfg.join_address != kSteamHost || steam_host_runs())) {

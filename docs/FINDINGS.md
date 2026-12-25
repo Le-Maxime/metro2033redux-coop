@@ -10,7 +10,7 @@ document replaces is in the git history (`git show f528773:docs/FINDINGS.md`).
 | global | RVA | content |
 |---|---|---|
 | g_level | 0xFBD820 | +0x38 entity this game controls, +0x130 level name |
-| g_server | 0xFBD850 | +0x10 entity table (16-byte entries, entity at +8), +0x1A count |
+| g_server | 0xFBD850 | +0x10 entity table (16-byte entries: id, entity at +8), +0x1A count, sorted by id |
 | net_core | 0xFD5020 | see 1.3 |
 | MP flag | 0xFBDF2A | byte, 1 = networked |
 | Steam | 0xFBD768 | see 1.5 |
@@ -46,15 +46,20 @@ document replaces is in the git history (`git show f528773:docs/FINDINGS.md`).
 ### 1.2 Frame and send (verified)
 - The net frame RVA 0x6BB150 runs only while the MP flag is set. In a pause it still receives, but the engine's send job
   (RVA 0x6B4D00) stops, because it is driven by the game clock.
-- The engine sends only on ENet channel 0. Every received packet goes into one queue, whatever its channel
-  (RVA 0x6B5D00).
+- A connection has four ENet channels (host+0x38, peer+0x48), and the engine sends everything on channel 0. Every received packet goes into
+  one queue, whatever its channel (RVA 0x6B5D00).
 - One run of the send job sends the queued engine messages (list at net_core+0x150, count +0x15A), then what each player did
   (type 1), then the state of the world (type 0), and has ENet send it all (RVA 0x93DE50, derived). Everything goes through RVA 0x6B1D60 (net,
   peer, type, data, size, channel) with the ENet flags of the table at RVA 0xC04050: type 0 unreliable, 1 to 13 reliable, 14 unsequenced.
-- ENet sends reliable data first, and an unreliable packet that was queued before it on the same channel is then thrown away. A
-  reliable message of ours that is queued after the state of the world costs that update; a 60 Hz stream froze the client's
-  world. The mod's messages therefore go out just before the state of the world. In `l36_ostankino`, where a script fires 100 signals a
-  second, 12 of the host's 30 updates per second arrived before that, with gaps up to 219 ms, and 27 after it, with gaps up to 66 ms.
+- Within a channel ENet keeps the order. An unreliable packet waits for the reliable ones sent before it, and is thrown away if a reliable one
+  that was queued after it goes out first. So a script message of ours queued after the state of the world cost that update; a 60 Hz stream
+  froze the client's world. In `l36_ostankino`, where a script fires 100 signals a second, 12 of the host's 30 updates per second arrived, with
+  gaps up to 219 ms. With our messages sent just before the state of the world it was 27, with gaps up to 66 ms.
+- On a line that loses packets the world still stood until a lost message had been repeated. It now has channel 1 for itself (every
+  packet without the flags 1 and 2). Measured over the stand-in for Steam in the fight of `l19_defence`, 60 ms each way and 2 % loss, three
+  runs before and three after: the newest state that the partner had was older than 150 ms for 1.7 to 3.1 % of the time, now 0.0 to 0.1 %; 99 % of
+  the time it was younger than 193 to 222 ms, now 121 ms.
+- A world update may come out of order: each entry names its entity and type, and one that doesn't fit is skipped by its length (RVA 0x6B1990).
 - 4A starts every connection with a round trip of 50 ms (peer+0xA8; ENet's own value is 500). On a slower line every answer
   looks like congestion, and the packet throttle (peer+0x8C, 32 = open) steps down to 0 within 0.2 s. From then on one
   packet is under way per round trip, for 15 s and longer, and 31 of 32 unreliable packets are thrown away (read in RVA
@@ -95,7 +100,7 @@ size}`, +0x168 networked entities, +0x1CB difficulty (0 to 5, 3 and up = ranger)
   (crash RVA 0x39A2FD). The hook returns null instead, but only while networked.
 
 ### 1.4 Our own messages (verified)
-Packets with the prefix `FE 'M' 'C' '1'` and a type byte travel on the engine's connection, channel 0. All are reliable
+Packets with the prefix `FE 'M' 'C' '1'` and a type byte travel on the engine's connection, channel 0 (15 to 18 and 20: unsequenced). All are reliable
 except types 15 to 18 and 20, which come again and again. The hook on `enet_host_service` (RVA 0x9410E0) takes them out before the
 engine sees them. The hook on `enet_peer_send` (RVA 0x93DB60) sends them before the engine's state of the world (1.2), so they come
 after the events they may refer to.
@@ -162,6 +167,8 @@ too often. Offsets from the entity:
 | +0x640 | cameras; active one at +0x68 (0 first person, 5 = attached to a bone by a script) |
 | +0xB70 | inventory |
 
+- A level has up to 8,000 entities. The engine finds one by halving the table (RVA 0x6A2F60). The mod once walked it from the start: in the fight of
+  `l19_defence` that cost the host 1.4 ms in every frame, with peaks of 17 ms. Now 0.12 ms, peaks 1.5 ms.
 - The player class has its vtable at RVA 0xA81F08.
 - Flags: 0x1 can be hit (needs a shape at +0x110; set by RVA 0x6D8BF0), 0x2 visible, 0x4 can be networked, 0x8 networked, 0x100 in
   use by the other player, 0x200 hidden, 0x400 scenery, 0x10000 a copy made at run time.
@@ -213,6 +220,9 @@ is already gone (crash RVA 0x74C6CB); a hook checks the table first.
   of that object interpolates between them and keeps its answer (time +0x310, places +0x2A0 and +0x2E0).
 - On top of that another player's copy eases towards the interpolated place at 10 per second (RVA 0x1F61F0, turning 30 per second),
   so it is about 150 ms late, plus the line. Its legs move by the speed over its last 8 places (RVA 0x2406A0).
+- A creature's copy is placed by RVA 0x19DEDC (players 0x1F61F0). It does not go by the network while it hangs on something (2.2), is dead or in a
+  script's hands (waiting triggers +0x70A, bit 4 of +0x314), or while its own motion moves it (bit 2 of +0x314). Otherwise it is pushed to the
+  interpolated place with its capsule, so a wall can hold it back (RVA 0x79FA10).
 - What is active but not in the list in `l19` are sleeping templates that scripts clone, and scenery.
 - Hits travel both ways: the host sees the client's shots, and the other way round (2.7).
 - A creature's state message is written by RVA 0x3B6C20 and read by 0x3B6E50, which sets the enemy (0x3B7530) and calls
@@ -240,6 +250,30 @@ is already gone (crash RVA 0x74C6CB); a hook checks the table first.
 
 - Verified: brain+0x890 is the creature's group (members at `*(+0x20)`+0x10, 64 bytes each, count +0x810). Both players share
   one.
+- Verified: brains think on worker threads, each creature every 0.15 to 0.5 s; scripts run on the game thread. A handle, {entity+0xA0 or null, u32
+  reference count}, stays readable when its entity goes, so a brain can hold on to one.
+- Verified: a script can lock a creature onto an enemy. The enemy manager is `*(brain+0x68)` (vtable RVA 0xB5EDC0): +0x38 creature, +0x40 memory object
+  (brain+0x40), +0x68 handle of the locked enemy, +0x70 the chosen one. RVA 0x56CAA0 (manager) chooses, and takes the locked one as long as it lives.
+  0x56C750 (manager, handle*, reason*) sets the lock. 0x39DB80 (memory, place, whom, threat, lock, range) tells a creature of an enemy, and with
+  lock = 1 locks it.
+- Verified: `actions/npc[Q]/set enemy` (vtable RVA 0xBA3F90, enemies +0xD8, threat +0xE8, lock +0xE9) calls it with return address 0x3EE28B. In 193 scripts of
+  18 levels the enemy is `entities/player`, the host's own player. So these monsters hunted the host for life and passed the partner by. The mod now moves
+  the lock to the nearer player at each choice; one that the monster sees (RVA 0x95BF20 on `*(brain+0x50)`) counts as three times nearer, the other one has to be
+  1.5 times nearer than that, and a monster whose attack holds a player keeps them. Checked in `l32_cave`: with one player 40 m off and the other in the
+  arena every arachnid went for the near one, in both directions, for 98 to 100 % of the time (before: the host, 84 to 88 %).
+- Verified: `triggers/player/object is close` waits in a list of the player's body: +0x408, 24 bytes each {trigger+0x88, object, last distance, radius, both
+  squared}, count u16 +0x412. RVA 0x40DCC4 puts it there, 0x40DD6C takes it out, 0x21E250 looks at it every frame and calls 0x473E4C (listener, last distance, new
+  distance). At the first look the last distance is -1: then it fires "in" or "out" at once, later only when the border is crossed. The body it waits at can be the
+  monster's own; then the player is its "object". In the script of a hostile creature that never holds the player it now waits at both players' bodies, or for
+  both. Scripts that do hold a player are left out: a partner beside `demon_start` in `l09_dead_city_1` would else have set off the host's death scene.
+  Known gap: the input "check" (RVA 0x40DE10) still asks for the host's distance only.
+- Verified: `entities/player` keeps the entity it once found (list at block+0x30, looked up again by RVA 0x7351A0). In a hostile creature's own script it now
+  means the player who came close less than 3 s ago, else the one that the creature is after, else the nearer one: scripted blows, pushes and chases. Blows on the
+  screen (camera effects, blood) show only there. Checked in `l24_alley` with demons that strike in passing: the one they passed lost health, also while they
+  hunted the other one, for host and partner. In `l27_archives` a sleeping librarian now wakes when the partner comes close, and goes for the partner.
+- Verified: arachnids (vtable RVA 0xA93440) shun a lit torch. The brain's vision step (RVA 0x3AFAD0) asks only the level's own player, through vtbl+0x1070 = RVA 0x1E63C0
+  (player, creature, nearest, farthest, reach, half*); 1 = in the light, `*half` = nearly. The mod asks for the partner too. In `l32_cave` arachnids lit by the partner's
+  torch backed off, with the host 35 to 53 m away. Not seen: one burned to death by the partner's torch alone.
 
 ### 2.6 Creating (derived)
 - Verified: only the server makes and removes entities. On a client RVA 0x6951C0 (gives somebody a copy of an entity),
@@ -268,9 +302,20 @@ is already gone (crash RVA 0x74C6CB); a hook checks the table first.
   scripted hit on a protected creature at once.
 - At health 0 the death travels as an event of its own, and both sides run it: RVA 0x241BF0 for creatures, 0x27D230 for
   players. It calls the triggers that wait for it (`entity/die`, list at entity+0x3A0, count +0x3AA).
+- The death motion is chosen by RVA 0x242860 (creature, hit; vtbl+0xED0) from the bone that was hit and the creature's speed, and started by 0x2250A0
+  (entity+0x438, name*, 0); its name is then at entity+0x468. While it runs, bit 2 of entity+0x314 is set; then the creature goes limp (0x390710 calls
+  0x391930).
+- Each game chose for itself, and the speeds differ: 2 of 4 soldiers in `l21_nazi_outpost` fell another way in the partner's game. The host now names its
+  choice (MSG_DIE), and the copy takes that motion.
+- A client did not move a creature with bit 2 (RVA 0x19DEDC): the copy died on the spot while the host's took up to 3 m more, and went limp at another
+  moment, once never. The network now moves a dying copy too, and it goes limp when the host's does.
+- Measured from the bones: before, limp 0.61 s apart (median of 11 deaths in `l19_defence`) and jumps of 53 cm more than the host's. Now 0.09 to 0.16 s, no
+  greater jumps than the host's on a good line, and 44 of 46 deaths by the same motion, 15 of them over a line with 60 ms delay and 2 % loss.
+- One name still means several clips: see "dice" in 7.3.
 - `triggers/npc/zombie` waits in a list of the creature (entity+0x700, count +0x70A; in with RVA 0x3E90C0, out with
   0x3E9120). A creature that dies while one waits there does not fall (entity+0x314 & 4) and stays in the script's hands
-  until it leaves.
+  until it leaves. The host tells the partner's game when a script takes hold and lets go: a nosalis shot in the middle of its leap finishes the leap in
+  both games.
 - No friendly fire: RVA 0x1E3110 is skipped for a hit by the other player. Own grenades still hurt. Checked with guns, knife
   and dynamite in both directions.
 
@@ -286,6 +331,7 @@ is already gone (crash RVA 0x74C6CB); a hook checks the table first.
   writing (+0x318).
 - Moving an entity with vtbl+0x190 moves its physical part too.
 - Many things sleep a few centimetres above the ground, and waking them moves them. Only what moves is corrected.
+- A resting body's own point (+0xF0) can differ by 2 m between the games. Nobody sees it: what is drawn hangs on the parts.
 - Checked: bodies after a fight 0 to 7 cm apart, pushed barrels 0, all 1321 loose things of `l21_nazi_outpost` equal, breakables
   and all 171 lamps there equal, also after the partner shot some.
 
@@ -377,7 +423,21 @@ for a while; the hook falls back to the single-player answer.
   copy. The host accepts only the partner itself and creatures within 10 m of it.
 - "The one in front of the player" is an entity list of its own (vtable RVA 0xBCA860, 0x421CA8), read from the body's `has
   target` triggers. In a copy it answers with the target sent last.
-- An entity's graphs are listed at entity+0x3B0 (24 bytes each, graph at +16, sometimes one pointer deeper), count +0x3BA.
+- Some begin with `triggers/game/start` (vtable RVA 0xE41568). Such a block enters itself in a list of the level (level+0x170, count +0x17A), and
+  RVA 0x698960 runs the whole list once, when a level starts that was not loaded from a save (byte level+0x228 = 0). The partner's body always
+  comes later, so its own scripts missed what they do then: the protection from dying in one burst on easy and normal, the limits of
+  its filters, hints. The mod now runs these 21 blocks for every new body.
+- That protection holds a player at 0.001 of its health for about 3 s before it can die (66-block script, difficulties 0 and 1 only). Checked in
+  `l30_darkstar` with two nosalises: host and partner both die that way.
+- Scripts ask for the difficulty with `triggers/game/survival mode check` (vtable RVA 0xE33238; bytes 0xFD51EB and 0xFD51EC). A joiner gets the host's.
+- A story player brings the states of its own scripts along from the level before (RVA 0x3CA400), or gets them from the level's file. The partner starts
+  fresh. One of these states says whether bad air counts (triggers "mask on" and "mask off", 67-block script, switched by the signals `gas_on` and
+  `gas_off`): in `l09_dead_city_1` the host breathed freely at the start and the partner choked to death beside it. A new body now takes that
+  over from the host's. Checked at the start, after a new connection and after `gas_on`.
+- A trigger's state is the byte +0x60: 0 off, 1 waits, 2 and 3 on their way there. Slot 0x178 (RVA 0x733040) switches it on, 0x180 (0x732F70) off.
+- `triggers/player/out of filters` (vtable RVA 0xBC25F8) answers its input "check" (0x49BE10) from the field +0x7C whatever its state is, and the engine sets
+  that field only with the first news of the player's air. Where the memory was 0 by chance, the partner choked at once. The mod sets it to -1.
+- The graphs of an NPC are listed at entity+0x3B0 (24 bytes each, graph at +16, sometimes one pointer deeper), count +0x3BA; for players that list is empty.
 
 ### 3.6 What level scripts leave on a player (verified unless marked)
 A new body of the partner is a copy of the host's spawn data and the partner's own things (3.1), without any running state
@@ -404,7 +464,10 @@ new body could draw its guns, had no tasks on its map and no way point.
 - Verified by comparing both players after a respawn, a new connection and a reload: `l08_market` (civil mode, station, tasks,
   way point, movement limits), `l09_dead_city_1`; after a respawn and a new connection `l24_alley`; the fire signals in
   `l19_defence`, the rain in `l16_frontline`.
-- In a station the player's own script sets movement limits too and looks from 20 cm higher, half a second after the body has come.
+- In a station the player's own script sets movement limits too and looks from 20 cm higher, half a second after the signal `civil_station_on`. At a
+  change of level that signal comes in the first frames, before the partner has a body, and the host's script answers it only after the games have
+  waited for each other. So the client watches the script on the host's copy for the first 15 s of game time and starts its own when that one
+  is in a station. Verified in `l08_market` and `l23_polis` after the story's change of level, a death and a new connection.
   What the level said about both comes after it. After loading a save nobody knows which block set the host's limits: the mod
   looks for the block of a level script with the same seven numbers (block+0x98).
 - A scene that holds the camera sends `camera_attach_scene_start` and `_end`, and the station's script listens to them. The last of
@@ -560,6 +623,14 @@ How it travels:
   is free.
 - Many motions are groups of variants. RVA 0x5EAD0 (motions, out number, name, history) picks one with the engine's global random
   numbers (0xF41D4C), so each game picked its own. The mod picks by entity, name and time, on the host's clock.
+- The graph throws dice of its own. A name such as `die` is a node with up to 25 children, and RVA 0x7D9BA0 (node, bits used, child out, matrix, place, who,
+  now, context) picks one each time the node is entered: the weight times a random number, nearly nothing for a child used in the last 10 s, and only
+  children that fit the place if the node asks for that. So two games that played `die` still showed two different falls. The node: children +0x10, count
+  +0x1A, "must fit" +0x20, weights +0x30, times of last use +0x48, "throws dice" +0x59, rest time in ms +0x5A.
+- The engine's random numbers can't be kept equal, 332 functions draw from them. The mod gives the function a copy of the node without dice, whose weights
+  follow an order that both games work out for themselves: from the creature's id, the node's size and the host's clock (a new order every 8 s; for a
+  dying creature always the same). Checked with an order every 4 s: 233 of 260 picks the same, before that about half; all picks of dying creatures the
+  same. Of the others half fell on the change from one order to the next.
 - An action fired by an animation event (`triggers/event/anim`, vtable RVA 0xE41F18, links at +0x30, count +0x3A) has to
   follow the client's own animation, or a mug is let go in mid-air. The host's message only makes sure it happens, 3 s
   later at the latest. What such an action sets off waits with it: in `l09_dead_city_1` "take the mask from Bourbon's hand" sets
@@ -687,12 +758,13 @@ always the host.
   block+0x68, players at +0xC0. If the script names no player, RVA 0x4A3BEC gives it the level's own one, and 28 other places
   ask there too. The question itself waits in a list of the player's body (+0x408, count +0x412, 24 bytes each: callback, object,
   last squared distance, squared distance to fire at), which every living body checks in each frame (0x21E250). It works on the
-  partner's body too, so the mod only gives the script the player it belongs to.
+  partner's body too, so the mod only gives the script the player it belongs to. Scripts that never hold a player: 2.5.
 - Demons (`l09`, `l21`, `l24`; scripts of about 110 blocks) wait like that, at 30 m and at 3 m. They lift the player, carry them 7 to
   14 s and drop them, for 0.4 of the player's health in all. The mother of `l09_dead_city_1` (D29) wakes only while the host is in her zone
   C034 and comes within 2 m, or hits her; then she goes for both players.
 - Seen: nosalis (`l12_ghosts`, more than 40 grabs of the partner, some fought off, some deadly), lurker hole (`l19` 9F03),
-  anomaly (`l33` DF5B), falling floor (`l09` 7601 and 7603), the demons of `l21_nazi_outpost`, the mother of `l09`, watchmen (`l36`).
+  anomaly (`l33` DF5B), falling floor (`l09` 7601 and 7603), the demons of `l21_nazi_outpost`, the mother of `l09`, watchmen (`l36`),
+  a librarian (`l27` 5200: a blow while the victim has less than 0.3 of its health left, and only where there is room for the scene; the partner fought free).
 - RVA 0x3BE950 (brain) starts a creature's attack script. Its attacks are at `*(brain+0x1A70)`, 72 bytes each, count +0x1A7A: flags +0x14 (2
   chosen, 4 runs, 8 script started), script handle +0x40. What they are is the same for all of a kind, at `*(*(brain+0x1288)+0x50)`,
   0x90 bytes each: name +0, distance from +0x20 to +0x24, angle +0x30 (cosine), pause +0x58.
@@ -972,8 +1044,6 @@ nothing until a profile is signed in (pad A, START, A at the title). After it, w
 
 ## 14. Open
 
-- Arachnids (`l32_cave`) never went for the partner in the tests, only for the host.
-- Script motions in `l32_cave` were in step for 75 % of the time, less than anywhere else.
 - A creature that a level switches on later stays frozen in the partner's game until then; seen only after a teleport past its zone.
 - The vehicles in `l16` and `l28` were not measured.
 - Not tested: real Steam accounts, LAN, Internet, more than two players.
