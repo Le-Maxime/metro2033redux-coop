@@ -22,6 +22,7 @@
 #include "engine.h"
 #include "lan.h"
 #include "logger.h"
+#include "presence.h"
 #include "status.h"
 #include "steam.h"
 #include "ui.h"
@@ -53,7 +54,7 @@ static Config load_config(const std::string& path) {
         // [coop] lets the launcher use Get/WritePrivateProfileString; load_config skips the section line (no '=')
         out << "[coop]\n; Metro 2033 Redux co-op - see README for exec_on_start commands\n"
                "exec_on_start = \nexec_delay_s = 5\nkeep_active = true\nengine_bind_port = 0\n"
-               "join_address = \nmode = \nmenu_key = F7\nplayer_name = \n";
+               "join_address = \nmode = \nmenu_key = F7\nplayer_name = \ndiscord_status = true\nsteam_status = true\n";
         return c;
     }
     for (std::string line; std::getline(in, line);) {
@@ -262,7 +263,7 @@ static DWORD WINAPI main_thread(LPVOID) {
     if (_stricmp(exe.c_str() + exe.find_last_of("\\/") + 1, "metro.exe")) return 0;  // some other program of that folder
     CreateDirectoryA(dir.c_str(), nullptr);
     Logger::instance().init(dir + "metro_coop.log");
-    LOG_INFO("metro_coop starting in " + exe);
+    LOG_INFO("metro_coop starting in " + exe + ", version " COOP_VERSION);
     if (!supported_exe()) {
         LOG_ERROR("this metro.exe is not the supported build");
         MessageBoxA(nullptr, "The co-op mod does not know this version of the game, so it stays off. It needs the Next-Gen update of "
@@ -282,6 +283,7 @@ static DWORD WINAPI main_thread(LPVOID) {
     if (cfg.keep_active) engine_keep_active();
     lan_init(cfg.player_name, cfg.engine_bind_port ? cfg.engine_bind_port : 1000);
     ui_init(dir + "metro_coop.ini");
+    if (g_installed) presence_init();  // not from the launcher's test copies: they would show on the tester's profile
 
     ExecRunner exec(cfg);
     // shortcut: "host at the first level start after the menu" assumes injection before the menu loads (the launcher
@@ -448,7 +450,6 @@ extern "C" __declspec(dllexport) HRESULT WINAPI DirectInput8Create(HINSTANCE ins
 
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
-        DisableThreadLibraryCalls(module);
         metro_coop::g_module = module;
         // never do real work under the loader lock: start a thread instead
         if (HANDLE t = CreateThread(nullptr, 0, metro_coop::main_thread, nullptr, 0, nullptr)) CloseHandle(t);

@@ -1,9 +1,11 @@
 cmake_minimum_required(VERSION 3.20)
-project(metro2033redux_coop LANGUAGES C CXX)
+project(metro2033redux_coop VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_compile_definitions(WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
+# The C++ runtime goes into the DLL: with an older MSVCP140.dll than this compiler's on the player's PC every std::mutex would crash
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 # MinHook (BSD-2-Clause, see third_party/minhook/LICENSE.txt)
 add_library(minhook STATIC
@@ -20,8 +22,9 @@ target_compile_definitions(imgui PUBLIC IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE
     IMGUI_DISABLE_WIN32_DEFAULT_CLIPBOARD_FUNCTIONS IMGUI_DISABLE_WIN32_DEFAULT_IME_FUNCTIONS IMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS)
 
 # The mod: players install it as dinput8.dll, the launcher loads it by its own name
-add_library(metro_coop SHARED src/dllmain.cpp src/engine.cpp src/lan.cpp src/logger.cpp src/steam.cpp src/ui.cpp)
+add_library(metro_coop SHARED src/dllmain.cpp src/engine.cpp src/lan.cpp src/logger.cpp src/presence.cpp src/steam.cpp src/ui.cpp)
 target_link_libraries(metro_coop PRIVATE minhook imgui user32 ws2_32)
+target_compile_definitions(metro_coop PRIVATE COOP_VERSION="${PROJECT_VERSION}")
 
 # Self-check: cmake --build build --config Release --target lan_test, then run build\Release\lan_test.exe
 add_executable(lan_test EXCLUDE_FROM_ALL tests/lan_test.cpp src/logger.cpp)
@@ -32,6 +35,9 @@ add_library(steam_mock SHARED EXCLUDE_FROM_ALL tests/steam_mock.cpp)
 target_link_libraries(steam_mock PRIVATE ws2_32)
 add_executable(steam_test EXCLUDE_FROM_ALL tests/steam_test.cpp src/logger.cpp)
 target_link_libraries(steam_test PRIVATE minhook ws2_32)
+
+# Self-check of what Discord gets: build it, then run build\Release\presence_test.exe
+add_executable(presence_test EXCLUDE_FROM_ALL tests/presence_test.cpp src/logger.cpp)
 
 # For tests: starts a second copy of the game next to the first and loads the DLL; goes into <game dir>\metro_coop\
 add_executable(MetroCoopLauncher WIN32 injector/launcher.cpp)

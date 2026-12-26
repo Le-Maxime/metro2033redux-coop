@@ -28,6 +28,7 @@
 #include "imgui_internal.h"  // font loader and user texture interfaces
 #include "lan.h"
 #include "logger.h"
+#include "presence.h"
 #include "status.h"
 #include "steam.h"
 
@@ -300,9 +301,12 @@ static ImFont* load_font(const char* file, const char* fallback, float size_scal
     config.Flags |= ImFontFlags_NoLoadError;
     char dir[MAX_PATH] = {};
     GetWindowsDirectoryA(dir, MAX_PATH);
-    for (const char* f : {file, fallback})
-        if (ImFont* font = ImGui::GetIO().Fonts->AddFontFromFileTTF((std::string(dir) + "\\Fonts\\" + f).c_str(), 0, &config)) return font;
-    return ImGui::GetIO().Fonts->AddFontDefault();
+    const auto add = [&](const char* f) { return ImGui::GetIO().Fonts->AddFontFromFileTTF((std::string(dir) + "\\Fonts\\" + f).c_str(), 0, &config); };
+    ImFont* font = add(file);
+    if (!font && !(font = add(fallback))) font = ImGui::GetIO().Fonts->AddFontDefault();
+    config.MergeMode = true;  // Steam names: Chinese and Japanese, Korean, symbols
+    for (const char* f : {"msyh.ttc", "malgun.ttf", "seguisym.ttf"}) add(f);
+    return font;
 }
 
 constexpr float kCardW = 417, kCardH = 595, kTop = 86, kRowH = 45, kList = kTop + 84;
@@ -379,7 +383,7 @@ static float prompt(float x, float middle, const char* key, const char* button, 
 
 // ---- pages --------------------------------------------------------------------------------------------------------
 
-enum Page { P_MAIN, P_LAN, P_HOST, P_JOIN, P_CONNECT, P_FAILED, P_LEAVE, P_INVITE };  // P_MAIN: start, lobby or session
+enum Page { P_MAIN, P_LAN, P_HOST, P_JOIN, P_CONNECT, P_FAILED, P_LEAVE, P_INVITE, P_SETTINGS };  // P_MAIN: start, lobby or session
 static Page g_page = P_MAIN;
 static uint32_t g_ev = EV_NONE;                          // this frame's input event
 static int g_sel = 0, g_row = 0, g_rows = 1, g_first = 0;  // selected row, next row to draw, rows of the page, first visible row
@@ -564,6 +568,7 @@ static const Save& checkpoint() {
 }
 
 std::string ui_newest_save() { return newest_save().name; }
+std::string ui_level_name(const std::string& id) { return level_name(id); }
 
 // The levels a host can start: those the story has reached, looked up every two seconds. When a level ends, the game writes the
 // player's belongings to "2033_<next level>.player", and its own CHAPTERS menu goes by these files. Without them the player
@@ -654,6 +659,28 @@ static const char* phase_text(const CoopStatus& st) {
     }
 }
 
+// What friends see. The ini keeps it.
+static void page_settings() {
+    begin_page("SETTINGS");
+    note("SHOW FRIENDS WHAT YOU PLAY", true);
+    const bool steam = g_sel == g_row + 1;
+    const auto toggle = [](const char* label, const char* key, std::atomic<bool>& on) {
+        if (!row(label, on ? "ON" : "OFF")) return;
+        on = !on;
+        WritePrivateProfileStringA("coop", key, on ? "true" : "false", g_ini.c_str());
+    };
+    toggle("DISCORD", "discord_status", g_show_discord);
+    toggle("STEAM", "steam_status", g_show_steam);
+    if (end_page("CHANGE", "BACK")) go(P_MAIN);
+
+    detail(steam ? "STEAM" : "DISCORD");
+    para(steam ? "Friends who open \"View game info\" see your level, co-op or single player, and how many of two are in. The two of you stand together in the friends list."
+               : "Your profile shows your level, co-op or single player, how many of two are in, and how long you have been playing.");
+    if (!(steam ? g_show_steam : g_show_discord)) para(steam ? "Off: friends only see which game you play." : "Off: the mod tells Discord nothing. Discord may still show the game by itself.");
+    else if (const std::string now = presence_text(); !now.empty()) para("Now: " + now);
+}
+constexpr char kAboutSettings[] = "Choose whether Discord and Steam show your friends what you play.";
+
 static void page_session(const CoopStatus& st) {
     begin_page(st.host || g_hosting ? "YOU ARE HOSTING" : "YOU JOINED A GAME");
     const bool lobby = in_lobby(st);
@@ -669,6 +696,7 @@ static void page_session(const CoopStatus& st) {
         if (!has_lobby()) steam_create_lobby();  // hosted over LAN / DIRECT IP so far
         go(P_INVITE);
     }
+    if (item(6, "SETTINGS")) go(P_SETTINGS);
     if (item(4, "LEAVE THE SESSION")) go(P_LEAVE);
     if (end_page("SELECT", "CLOSE")) g_open = false;
 
@@ -687,6 +715,7 @@ static void page_session(const CoopStatus& st) {
     else if (about == 2) para("Moves you next to your partner. Use it when you are stuck or left behind.");
     else if (about == 4) para("Ends the co-op session and goes back to the main menu.");
     else if (about == 3) para("Your partner's place is free. A friend who accepts your invite gets right into this level.");
+    else if (about == 6) para(kAboutSettings);
     else if (st.host && st.players < 2 && partner()) para(partner()->name + " is on the way into your level.");
     else if (has_lobby()) return;
     else if (!st.host && g_hosting) para("Your partner can join as soon as your level runs.");
@@ -695,12 +724,12 @@ static void page_session(const CoopStatus& st) {
              "internet they need your public address, and your router must forward UDP port 1000 to this PC.");
 }
 
-// A list of friends changes by itself: the cursor stays on the same person, or on the entry below the list, which is the
-// page's last one. first: the row of the first friend.
-static void follow_person(const std::vector<SteamFriend>& friends, int first) {
-    const bool below = !g_fresh && g_sel == g_rows - 1;
-    g_rows = first + (std::max)(1, (int)friends.size()) + 1;  // 1: "nobody"
-    if (below) g_sel = g_rows - 1;
+// A list of friends changes by itself: the cursor stays on the same person, or on the same entry below the list. first: the row of
+// the first friend, after: how many entries are below the list, up to the page's last one.
+static void follow_person(const std::vector<SteamFriend>& friends, int first, int after) {
+    const int from_end = g_fresh ? after : g_rows - 1 - g_sel;
+    g_rows = first + (std::max)(1, (int)friends.size()) + after;  // 1: "nobody"
+    if (from_end < after) g_sel = g_rows - 1 - from_end;
     for (int i = 0; g_person && i < (int)friends.size(); ++i)
         if (friends[i].id == g_person) { g_sel = first + i; return; }
 }
@@ -718,7 +747,7 @@ static void page_start(const CoopStatus& st) {
     if (problem.empty()) friends = steam_friends();
     std::erase_if(friends, [](const SteamFriend& f) { return !f.lobby; });
     const int create = level, first = create + 2;  // rows above the friends: RESUME, CREATE LOBBY and the heading
-    if (problem.empty()) follow_person(friends, first);
+    if (problem.empty()) follow_person(friends, first, 2);
     begin_page("PLAY WITH A PARTNER");
     if (level && row("RESUME")) g_open = false;
     if (row("CREATE LOBBY", "", problem.empty() && !loading)) steam_create_lobby();
@@ -730,6 +759,8 @@ static void page_start(const CoopStatus& st) {
     }
     const bool on_lan = g_row == g_sel;
     if (row("LAN / DIRECT IP")) go(P_LAN);
+    const bool on_settings = g_row == g_sel;
+    if (row("SETTINGS")) go(P_SETTINGS);
     if (end_page("SELECT", "CLOSE")) g_open = false;
 
     if (const SteamFriend* f = selected_person(friends, first)) {
@@ -738,6 +769,9 @@ static void page_start(const CoopStatus& st) {
     } else if (on_lan) {
         detail("WITHOUT STEAM");
         para("For two PCs on the same network. It works over the internet too, with the host's address and an open port.");
+    } else if (on_settings) {
+        detail("SETTINGS");
+        para(kAboutSettings);
     } else if (g_sel == create) {
         detail("CREATE LOBBY");
         if (!problem.empty()) para("Without Steam you can still play together over LAN / DIRECT IP.");
@@ -849,9 +883,11 @@ static void page_lobby(const CoopStatus& st) {
         if (row("LEVEL", pick.kind == Pick::Checkpoint ? "LAST CHECKPOINT" : pick_name(pick, st), !loading)) go(P_HOST);
         if (row("INVITE FRIENDS", "", !other)) go(P_INVITE);
         if (row(other ? "START GAME" : "START WITHOUT PARTNER", "", !loading && (!other || other->ready))) host(pick, other != nullptr);
+        if (row("SETTINGS")) go(P_SETTINGS);
         out = row("LEAVE LOBBY");
     } else {
         if (row(ready ? "I AM NOT READY" : "I AM READY", "", state != SteamLobby::Running)) steam_set_ready(!ready);
+        if (row("SETTINGS")) go(P_SETTINGS);
         out = row("LEAVE LOBBY");
     }
     if (end_page("SELECT", "CLOSE")) g_open = false;
@@ -876,13 +912,13 @@ static void page_lobby(const CoopStatus& st) {
     } else if (sel == 0) para("Choose your last checkpoint or a level you have reached.");
     else if (sel == 1) para(other ? "Your partner is here. The lobby is full." : "Friends also see your lobby in their co-op menu and can join there.");
     else if (sel == 2) para(!other ? "The level starts now. A friend can still join later." : other->ready ? "Starts the level for both of you." : "Your partner is not ready yet.");
-    else para("Closes the lobby.");
+    else para(sel == 3 ? kAboutSettings : "Closes the lobby.");
 }
 
 static void page_invite() {
     std::vector<SteamFriend> friends = steam_friends();
     std::stable_partition(friends.begin(), friends.end(), [](const SteamFriend& f) { return f.in_game; });
-    follow_person(friends, 0);
+    follow_person(friends, 0, 1);
     begin_page("INVITE FRIENDS");
     if (friends.empty()) note("None of your friends is online");
     const bool open = g_lobby.state >= SteamLobby::Open;
@@ -1188,6 +1224,7 @@ static void draw(const CoopStatus& st, float width, float height) {
         case P_FAILED: page_failed(); break;
         case P_LEAVE: page_leave(st); break;
         case P_INVITE: page_invite(); break;
+        case P_SETTINGS: page_settings(); break;
     }
     draw_messages(st);
     g_mouse_moved = false;
@@ -1318,6 +1355,11 @@ void ui_init(const std::string& ini) {
     if (const int n = (key[0] | 32) == 'f' ? atoi(key + 1) : 0; n >= 1 && n <= 12 && n != 10) {
         g_menu_key = n <= 9 ? K_F1 + n - 1 : n == 11 ? K_F11 : K_F12;
         g_menu_key_name = "F" + std::to_string(n);
+    }
+    for (auto [name, on] : {std::pair{"discord_status", &g_show_discord}, std::pair{"steam_status", &g_show_steam}}) {
+        char v[8] = {};
+        GetPrivateProfileStringA("coop", name, "true", v, sizeof(v), ini.c_str());
+        *on = _stricmp(v, "false") != 0;
     }
     struct { uintptr_t rva; void* hook; void** orig; } hooks[] = {
         {kPresent, (void*)&present_hook, (void**)&g_present_orig},

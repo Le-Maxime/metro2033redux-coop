@@ -176,6 +176,9 @@ API bool SteamAPI_ISteamFriends_GetFriendGamePlayed(void*, uint64_t id, uint8_t*
     return true;
 }
 API void SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog(void*, uint64_t) {}
+static std::map<std::string, std::string> g_presence;
+API bool SteamAPI_ISteamFriends_SetRichPresence(void*, const char* key, const char* value) { g_presence[key] = value; return true; }
+API const char* SteamAPI_ISteamFriends_GetFriendRichPresence(void*, uint64_t, const char* key) { return g_presence[key].c_str(); }  // our own only
 
 API uint64_t SteamAPI_ISteamMatchmaking_CreateLobby(void*, int, int) {
     const uint64_t id = kFirstLobby + g_slot;

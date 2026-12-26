@@ -11,6 +11,11 @@ namespace metro_coop {
 static CoopStatus g_status;
 CoopStatus coop_status() { return g_status; }
 void coop_notice(const std::string& text) { printf("  notice: %s\n", text.c_str()); }
+std::string presence_text() { return "Riga"; }
+static std::string seen(const char* key) {  // by our friends
+    static auto get = (const char*(*)(void*, uint64_t, const char*))GetProcAddress(GetModuleHandleA("steam_mock.dll"), "SteamAPI_ISteamFriends_GetFriendRichPresence");
+    return get(nullptr, 0, key);
+}
 static int g_left = 0;
 void coop_run(const std::string& commands) {
     assert(commands == "@leave");
@@ -93,6 +98,10 @@ static void play(bool host) {
         steam_invite(steam_friends()[0].id);
         wait("the partner to be ready", [] { auto l = steam_lobby(); return l.players.size() == 2 && l.players[1].ready; });
         assert(steam_lobby().players[1].name == "Bourbon" && steam_friends()[0].lobby == 0);
+        assert(seen("status") == "Riga" && seen("steam_player_group") == std::to_string(g_id) && seen("steam_player_group_size") == "2");
+        g_show_steam = false;  // F7, SETTINGS
+        wait("nothing to see", [] { return seen("status").empty() && seen("steam_player_group").empty() && seen("steam_player_group_size").empty(); });
+        g_show_steam = true;
         g_status.phase = CoopPhase::Loading;
         wait("Starting", [] { return steam_lobby().state == SteamLobby::Starting; });
         g_status.phase = CoopPhase::Level;  // between the end of the load and hosting
@@ -107,6 +116,7 @@ static void play(bool host) {
         wait("the partner to leave again", [] { return steam_lobby().players.size() == 1; });
         steam_leave_lobby();
         wait("no lobby", [] { return steam_lobby().state == SteamLobby::None; });
+        wait("no group", [] { return seen("steam_player_group").empty(); });
     } else {
         wait("an invite", [] { return steam_lobby().state >= SteamLobby::Open; });
         assert(!steam_lobby().host && steam_lobby().players.size() == 2 && steam_lobby().players[0].host && !steam_lobby().players[1].ready);

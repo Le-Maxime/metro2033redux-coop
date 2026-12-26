@@ -15,12 +15,14 @@
 #include <atomic>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <set>
 #include <utility>
 
 #include "MinHook.h"
 #include "logger.h"
+#include "presence.h"
 #include "status.h"
 
 namespace metro_coop {
@@ -45,6 +47,7 @@ namespace metro_coop {
     X(const char*, SteamAPI_ISteamFriends_GetFriendPersonaName, (void*, uint64_t)) \
     X(bool, SteamAPI_ISteamFriends_GetFriendGamePlayed, (void*, uint64_t, void*)) \
     X(void, SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog, (void*, uint64_t)) \
+    X(bool, SteamAPI_ISteamFriends_SetRichPresence, (void*, const char*, const char*)) \
     X(uint64_t, SteamAPI_ISteamMatchmaking_CreateLobby, (void*, int, int)) \
     X(uint64_t, SteamAPI_ISteamMatchmaking_JoinLobby, (void*, uint64_t)) \
     X(void, SteamAPI_ISteamMatchmaking_LeaveLobby, (void*, uint64_t)) \
@@ -274,6 +277,19 @@ static void refresh_lobby() {
     publish("pick", g_lobby.pick);
 }
 
+// What friends see: "status" in Steam's "view game info", and both players as one group in the friends list. A line of text in
+// that list needs one that the game's publisher has uploaded for it ("steam_display").
+static void show(const char* key, const std::string& value) {
+    static std::map<std::string, std::string> shown;
+    if (std::string& was = shown[key]; was != value) SteamAPI_ISteamFriends_SetRichPresence(g_friends, key, (was = value).c_str());
+}
+static void show_all() {
+    const bool on = g_show_steam, group = on && g_id;
+    if (const std::string text = on ? presence_text() : ""; !on || !text.empty()) show("status", text);
+    show("steam_player_group", group ? std::to_string(g_id) : "");
+    show("steam_player_group_size", group ? std::to_string(g_lobby.players.size()) : "");
+}
+
 // An accepted invite waits until a level has finished loading, and a session of ours ends first.
 static void follow_invite() {
     static uint64_t left_for = 0;
@@ -388,6 +404,7 @@ static bool frame() {
         next = now + 250;
         follow_invite();
         refresh_lobby();
+        show_all();
         std::lock_guard<std::mutex> lk(g_mtx);
         g_problem = SteamAPI_ISteamUser_BLoggedOn(g_user) ? "" : "Steam is offline.";
         g_shown = g_lobby;

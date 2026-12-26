@@ -18,6 +18,9 @@ void ui_move_mouse(float x, float y);
 // hosting began ("coop_session").
 std::string ui_newest_save();
 
+// The title the game shows for a level: "BOURBON" for "l04_riga".
+std::string ui_level_name(const std::string& id);
+
 // The video at the end of the story, "" until it is due. See video_hook.
 std::string& ui_end_video();
 

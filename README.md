@@ -7,7 +7,8 @@ contains none.
 ## Status (2026-12-26)
 
 An early build. Everything below was tested with two copies of the game on one PC, with a stand-in for Steam that follows
-Steam's documentation. **Not tested yet: real Steam accounts, two PCs.** Back up your saves first.
+Steam's documentation. With one real Steam account the game starts from Steam, opens a lobby, lists the friends and runs a level
+as the host. **Not tested yet: a second real player, two PCs.** Back up your saves first.
 
 What works:
 
@@ -26,24 +27,27 @@ What works:
   with the lighter.
 - **Fights**: enemies see and attack both. A monster or a trap grabs the player it catches, who then has to fight free. Both can
   take an enemy from behind, to kill or to knock out. The players cannot hurt each other, and their shots pass through each other.
-- **Enemies and people look the same in both games**: where they are, what they do, how they aim, take cover, fall and lie. The same
-  goes for things that are pushed, thrown or shot to pieces.
+- **Enemies and people look the same in both games**: where they are, what they do, how they aim, shoot, take cover, fall and lie. The
+  same goes for things that are pushed, thrown or shot to pieces.
 - **Each player has their own things**: three slots for guns, rounds, medkits, grenades, money. They swap, drop, buy and pick up by the
   story's rules, and keep it all over deaths, level changes and checkpoints. What the story hands out, both get. What one player
   leaves behind lies there for the other.
 - **Air and light**: each player has a mask and filters of their own, and they run out as in the story. Each sees the other one wear
   the mask, with the same cracks, and it can break. Both have their own torch, lighter and night vision goggles.
-- **Vehicles**: handcar, railcar, trolley, trains and lifts move in step in both games, and the partner can fire the mounted gun.
+- **Vehicles**: handcar, railcar, trolley, trains and lifts move in step in both games. Either player can take a mounted gun, and the
+  other one sees where it points and what it fires.
 - **Level changes**: the partner follows into the next level without doing anything. The video at the end of the story plays for both.
 - **Death**: the partner is back after 5 seconds. When the host dies, both go back to the last checkpoint, which takes about
   20 seconds. The partner's game stands still until then.
 - **Saves**: the host's checkpoints go to a save of their own. The partner's game writes none.
+- **Friends see what you play**, with nothing to set up: Discord shows the level, co-op or single player, and how many of two are
+  in. Steam shows the same under "View game info" and puts the two players into one group in the friends list. F7, SETTINGS switches
+  each of the two off.
 
 Known limits:
 
 - Two players. More has not been tried.
 - The story follows the host: a scene that begins when somebody walks into a place waits for the host.
-- A mounted gun seats both players when one of them takes it.
 - No slow motion. The other player's night vision goggles are not drawn.
 - All 27 story levels start for both players, but none has been played from start to end yet. Expect scripts in the middle of a
   level that treat the partner badly.
@@ -63,12 +67,17 @@ the game starts from Steam as always, and the mod begins once the game is runnin
 
 ## Install and play
 
-1. Copy `metro_coop.dll` into the game folder, next to `metro.exe`, and name it `dinput8.dll`. (The game loads a file of that
-   name from Windows; ours passes everything on.)
-2. Start the game from Steam and press **F7**.
+1. Download the zip from the [latest release](https://github.com/realblastex/metro2033redux-coop/releases/latest).
+2. Extract it into the game folder. (In Steam: right-click the game, Manage, Browse local files.) `dinput8.dll` has to lie next to
+   `metro.exe`. The game loads a file of that name from Windows; ours passes everything on.
+3. Start the game from Steam and press **F7**. One player picks CREATE LOBBY and INVITE FRIENDS, the other one accepts.
 
-Both players need the same version of the mod. [docs/PLAYING.md](docs/PLAYING.md) is the guide for players. To uninstall,
-delete `dinput8.dll` and the folder `metro_coop`, which holds the settings and logs.
+Both players need the same version of the mod. [docs/PLAYING.md](docs/PLAYING.md) is the guide for players; it is also in the zip.
+To uninstall, delete `dinput8.dll` and the folder `metro_coop`, which holds the settings and logs.
+
+Something went wrong? Open an [issue](https://github.com/realblastex/metro2033redux-coop/issues): the level, who hosted, what
+happened, and the logs from the folder `metro_coop` of both players. Look through the logs first: they hold folder names of your PC
+and your partner's Steam name.
 
 ## Build
 
@@ -79,10 +88,11 @@ cmake -S . -B build
 cmake --build build --config Release
 ```
 
-The mod is `build\Release\metro_coop.dll`. `scripts\package.ps1` builds it and makes the zip for players.
+The mod is `build\Release\metro_coop.dll`; in the game folder it has to be called `dinput8.dll`. `scripts\package.ps1` builds it and
+makes the zip for players.
 
-Self-checks: `cmake --build build --config Release --target lan_test steam_mock steam_test`, then run
-`build\Release\lan_test.exe` and `build\Release\steam_test.exe`.
+Self-checks: `cmake --build build --config Release --target lan_test steam_mock steam_test presence_test`, then run
+`build\Release\lan_test.exe`, `steam_test.exe` and `presence_test.exe` there.
 
 ## Test with two copies on one PC
 
@@ -112,6 +122,7 @@ controls, `p` its parent, `h` its health.
 |---|---|---|
 | `player_name` | empty | your name in the list of games on the local network; empty = your Steam name |
 | `menu_key` | F7 | F1 to F12, not F10 (the game uses it) |
+| `discord_status`, `steam_status` | true | whether Discord and Steam show friends what you play; the same as F7, SETTINGS |
 | `keep_active` | true | go on while the window is in the background |
 | `join_address` | empty | the address joined last |
 | `engine_bind_port` | 0 | UDP port of the game, 0 = 1000; a second copy on the same PC needs another one |
@@ -152,6 +163,7 @@ Whatever does not start with `@` goes to the game's console: `map 2033\l01_hunte
 | `src/engine.cpp` | engine hooks and commands, with the addresses they rely on |
 | `src/steam.cpp` | Steam lobbies, invites, and the engine's packets over Steam |
 | `src/lan.cpp` | games on the local network (UDP 2033) |
+| `src/presence.cpp` | what friends see in Discord and Steam |
 | `src/ui.cpp` | the co-op menu, and the game's own menus during a session |
 | `src/status.h` | what engine code and menu share |
 | `tests/` | self-checks, and the stand-in for Steam (`steam_mock.cpp`) |

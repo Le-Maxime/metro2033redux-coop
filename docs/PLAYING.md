@@ -1,11 +1,11 @@
 METRO 2033 REDUX CO-OP: HOW TO PLAY
 ===================================
 
-An early test build for two players. Expect bugs.
+An early test build for two players. Expect bugs. New versions: https://github.com/realblastex/metro2033redux-coop/releases
 
 What you need
-- Both players: Metro 2033 Redux on Steam (the Next-Gen update) and the same version of this mod. The mod contains no game
-  files.
+- Both players: Metro 2033 Redux on Steam (the Next-Gen update), Windows, and the same version of this mod. The mod contains no
+  game files.
 
 Install (both players)
 1. Back up your saves.
@@ -51,12 +51,20 @@ While you play
   puts it on by itself. Filters run out: change yours with T, and look for new ones. Each of you has your own.
 - What the story hands out, both of you get. What you find or buy belongs to whoever takes it.
 - When one player opens the pause menu, the game stands still for both.
-- When the host reaches the next level, the friend follows without doing anything.
+- When the host reaches the next level, the friend follows without doing anything. The host presses a key when the loading
+  screen asks for one; until then the friend's game waits.
 - When the friend dies, a new body appears next to the host after 5 seconds. When the host dies, both go back to the last
   checkpoint, which takes about 20 seconds. The friend's game stands still until then.
 - Friend: F8, or GO TO MY PARTNER in the co-op menu, takes you to the host. Use it when you are stuck, or behind a door that
   has closed. It happens by itself when you are more than 60 m away for 6 seconds.
 - To stop: F7, LEAVE THE SESSION, or quit in the game's pause menu. When the host leaves, the session ends for both.
+
+What your friends see
+- Discord shows the level, co-op or single player, and how many of two are in, while it runs on your PC. There is nothing to
+  set up.
+- Steam shows the same when a friend looks at "View game info". The two of you stand together in the friends list.
+- You don't want that? F7, SETTINGS switches each of the two off. Discord may still show the game by itself; that is a matter of
+  Discord's own settings.
 
 Saves
 - The host's checkpoints during co-op go to a save of their own (coop_auto_save). LAST CHECKPOINT goes on from
@@ -67,15 +75,19 @@ Saves
   in .kit in the host's metro_coop folder.
 
 If something breaks
+- F7 does nothing: look whether dinput8.dll still lies next to metro.exe, because an antivirus program may have removed it. After
+  a start with the mod there is a file metro_coop.log in the metro_coop folder. On some laptops F7 needs the Fn key.
 - Both players: F7, LEAVE THE SESSION, then make a new lobby and go on from the last checkpoint. If that does not help, start
   the game again.
 - "Steam is offline" or no friends in the list: check that Steam is running and online.
-- The logs are metro_coop.log and engine.log in the metro_coop folder. They help when you report a bug. Look at them
-  before you share them: they contain folder names of your PC, your partner's Steam name, and the address you joined by.
+- Report bugs at https://github.com/realblastex/metro2033redux-coop/issues: the level, who hosted, what happened, and the logs of
+  both players: metro_coop.log and engine.log in the metro_coop folder. Look at them before you share them: they contain folder
+  names of your PC, your partner's Steam name, and the address you joined by.
 
 Settings (metro_coop.ini in the metro_coop folder)
 - menu_key: F1 to F12 (not F10), if F7 does not suit you.
 - player_name: the name others see in the list of games on the local network. Empty = your Steam name.
+- discord_status, steam_status: true or false, the same as F7, SETTINGS.
 
 Remove the mod
 - Delete dinput8.dll and the metro_coop folder from the game folder.

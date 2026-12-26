@@ -34,7 +34,12 @@ document replaces is in the git history (`git show f528773:docs/FINDINGS.md`).
   a server. A level loaded in MP mode has no player at all.
 - Steam's own `metro.exe` (SHA-256 `7c35095f27beab83b31914029eca0da07991bba8630ec12ba97eec43ffc60c38`) has the same sections at
   the same addresses. On disk only `.text` differs (encrypted), and the entry point is in the extra section `.bind`. Once
-  Steam's DRM has decrypted the code in memory, everything here holds for it too (derived from comparing the files; not run).
+  Steam's DRM has decrypted the code in memory, everything here holds for it too (verified in an install from Steam: every hook goes
+  in, a level runs as the host's).
+- Steam installs only the C++ runtimes of 2010 and 2012 for this game (depots 228983 and 228984 in its manifest). A DLL built with
+  today's compiler needs an `MSVCP140.dll` that is
+  [at least as new](https://learn.microsoft.com/en-us/cpp/porting/binary-compat-2015-2017), and with an older one `std::mutex` can crash
+  (derived, not seen), so the mod has the runtime linked in.
 - Both import one function, `DirectInput8Create`, from `DINPUT8.dll`. Windows does not reserve that name, so it loads a
   `dinput8.dll` from the game folder: that is how the mod gets in without a launcher. Its code runs before the DRM's, so it
   waits until the bytes at the real entry point (RVA 0x615F28) are readable.
@@ -120,18 +125,19 @@ after the events they may refer to.
 | 12 | a link between two blocks of such a script that the other game has to run (7.8) |
 | 13 | this scene moves both players, wait for the other one (7.8) |
 | 14 | the client's player bought, sold or traded something in: the host makes or removes it (9.4) |
-| 15 | one bullet of a mounted gun (7.5) |
+| 15 | one bullet of a mounted gun: where, which way, its spread and the rounds left (7.5) |
 | 16 | once a second: which script motion people and monsters near the players play, and its second (7.3) |
 | 17 | people and monsters: the state of the body and the inputs of its animation graph; 10 times a second near the partner, less often further away (7.3) |
 | 18 | where things are that fall or get pushed, and bodies on the ground (2.8) |
-| 19 | how many rounds, medkits, minutes of air and so on a carried thing holds (9.1) |
-| 20 | what this player rides and its place there (7.5) |
+| 19 | how many rounds, medkits, minutes of air and so on a carried thing holds (9.1); for the guns of a new body also the slot (3.2) |
+| 20 | what this player rides and its place there; at a mounted gun also which way it points (7.5) |
 | 21 | which death motion the host has chosen (2.7) |
 | 22 | a web that this player's lighter has set on fire (7.12) |
 | 23 | where this player left a thing that it took another one for (9.3) |
 | 24 | the story handed this thing to a player: hang it there too, and does the other player get one as well, as a copy or because it melts (9.7) |
+| 25 | which second of their motion things are at that a script moves: vehicles, trains, lifts, all that swings (7.5) |
 
-### 1.5 Steam (verified with a stand-in for Steam, not with real accounts)
+### 1.5 Steam (verified with a stand-in for Steam; the last point with a real account)
 - The game loads `steam_api64.dll` itself and takes its functions by name. Its object at RVA 0xFBD768 holds them: +8 type
   (1 = Steam), +0x70 RunCallbacks, +0x80 RegisterCallback. The byte at RVA 0xFBDFAF says that Steam works.
 - RVA 0x66B730 calls `SteamAPI_RunCallbacks` every frame, from the main loop (0x662C50) and from the loader (0x69CBB0,
@@ -148,6 +154,22 @@ after the events they may refer to.
 - What [Steam's documentation](https://partner.steamgames.com/doc/features/multiplayer/matchmaking) says and the code relies
   on: a game that is not running is started with `+connect_lobby <id>`, a running one gets callback 333; the answers to
   `CreateLobby` and `JoinLobby` are call results; `GetLobbyMemberData` is null for a player who just left.
+- One real account, 2026-12-26: a lobby is there 0.25 s after CREATE LOBBY, the friends are listed, Steam's overlay works, and a level
+  runs as the host's. The host's ENet listens on 127.0.0.1 only, so Windows Firewall asks nothing. Unknown until a second real
+  player joins: an invite that is accepted, the line through Steam's relays.
+
+### 1.6 What friends see
+- Discord's app takes JSON on the pipe `\\.\pipe\discord-ipc-0` (up to 9). A frame is the kind (u32: 0 hello, 1 message, 2 goodbye,
+  3 ping, 4 pong), the length (u32) and the text. The hello names an application of
+  [Discord's developer portal](https://discord.com/developers/applications); its public id is in `src/presence.cpp`, and its name and
+  icon there are what Discord shows. Then `SET_ACTIVITY` ([description](https://github.com/discord/discord-rpc/blob/master/documentation/hard-mode.md)).
+  Verified with the real app: it answers with the activity as it shows it.
+- Steam: `status` is the text under "View game info", `steam_player_group` puts players together in the friends list
+  ([documentation](https://partner.steamgames.com/doc/api/ISteamFriends#SetRichPresence); not seen from a friend's side yet). A line in
+  the friends list itself needs `steam_display` and a text that the game's publisher has uploaded. There is none for this game (verified:
+  `ICommunityService/GetAppRichPresenceLocalization` for app 286690 has no tokens), so a mod cannot have one.
+- Loading a checkpoint goes through the menu for less than a second. What Discord gets has to be the same twice, a second apart.
+- Switched off in the co-op menu: the mod closes the pipe, and Discord drops the activity with it. Steam forgets a key that is set to "".
 
 ## 2. Entities
 
@@ -234,10 +256,11 @@ is already gone (crash RVA 0x74C6CB); a hook checks the table first.
   interpolated place with its capsule, so a wall can hold it back (RVA 0x79FA10).
 - What is active but not in the list in `l19` are sleeping templates that scripts clone, and scenery.
 - Hits travel both ways: the host sees the client's shots, and the other way round (2.7).
-- A creature's state message is written by RVA 0x3B6C20 and read by 0x3B6E50, which sets the enemy (0x3B7530) and calls
-  0x3B7060 (brain, message) for the rest. First dword: bits 13 to 20 command, 21 to 25 its number (brain+0xA39); a new number
-  starts the command. Second dword: bits 0 and 1 kind (2 = jump), 2 to 6 the jump's number (brain+0xA3A), 7 loops, bit 9 = the
-  upper half is the enemy's id (sent every 150 ms), otherwise the number of a jump, a motion or a body state (7.3).
+- A creature's state message is written by RVA 0x3B6C20 (people: then 0x513850) and read by 0x3B6E50, which sets the enemy
+  (0x3B7530) and calls 0x3B7060 (brain, message) for the rest. First dword: bits 0 to 4 the planner, 13 to 20 command, 21 to 25 its
+  number (brain+0xA39); a new number starts the command. Second dword: bits 0 and 1 kind (2 = jump), 2 to 6 the jump's number
+  (brain+0xA3A), 7 loops, for people "reloads" (brain+0x2291), 8 aims, bit 9 = the upper half is the enemy's id (sent every
+  150 ms), otherwise the number of a jump, a motion or a body state (7.3), 10 and 11 mood, 12 to 14 how many shots so far (2.5).
 - Commands: 0x43 and 0x59 play a motion, 0x4B and 0x58 take a body state, 0x49 a sound, 0x4A a gesture. In a melee they
   arrive after 76 to 127 ms (median), 90 % within 0.56 s, at worst after 1.6 s.
 - Rats, bats, manta bats and bugs are not networked. Each game runs its own, and no save holds their motion. Manta bats and bugs
@@ -308,6 +331,27 @@ is already gone (crash RVA 0x74C6CB); a hook checks the table first.
   +0x36 of the 24 weapon records of 0x38 bytes at `*(0xFBD7A8)`+0x2790, is 0 in all of them.
 - Derived: explosions (0x3E4D60, 0x3E4140) search for bodies and need nothing. 0x2212E0 "was it the player" only feeds the statistics.
 
+**Soldiers' guns** (verified in `l16_frontline`, `l17_trolley_combat` and `l21_nazi_outpost`)
+- A soldier shoots in both games. The message has a shot counter of three bits (creature+0xE20; vtbl +0x11F8 set, +0x1200 get, +0x1208 how far
+  behind). RVA 0x513930 (brain, _, message, _) takes the reload bit and the counter, and 0x2966B0 (gun, how far behind) pulls the trigger for
+  1 to 4 and lets go for 0 and 5 to 7. The partner's game showed 39 to 74 % of the shots, for five reasons:
+  1. A gun has bursts of its own: gun+0xBD0 length, +0xBD4 fired, +0xBD8 to +0xBDC how long, +0xBE0 to +0xBE4 pause in ms, +0xBE8 time of the next
+     shot. The copy waited 2 to 5 s after each burst, whatever the host told. The mod sets the burst to what is missing, with no pause before it.
+  2. Only 4 of the 18 planners of people (4, 6, 12, 13) call 0x513930 when a message arrives. The mod calls it after 0x2F14E0 (brain, ms, message),
+     the "think" of every brain, if the planner has not.
+  3. The last shot before a reload arrives together with the reload bit, and the reload took over the counter. Now the copy fires first.
+  4. A reload ends with an event of its animation, and only the host has a timer (3.3 s, brain+0x2294) for one that is cut short. Such a copy stayed
+     empty and clicked. It now gets a full magazine when the host's soldier fires.
+  5. A copy has no enemy (brain+0xA60), only the one the host names, for its looks (+0x1130). A shot goes from the eyes to the enemy (RVA 0x261700),
+     without one along the gun, 15 to 40 degrees off. The copy now borrows the named one for the shot.
+- A soldier's shots scatter less the longer he sees his enemy (creature+0x628, RVA 0x266430, while bit 0x400 of brain+0x9F4 is set). The copy gets that bit
+  while the host names an enemy.
+- Now every shot is there: 483 of 483 in one fight, 15 of 15 soldiers equal in the next, 1 to 4 degrees apart (median), damage only once.
+- Who counts: RVA 0x6D4F10 takes a player's shot in that player's game only, but everybody else's in both, and the client sent the host what its copies had hit:
+  a tenth more damage for both players. The client now drops those of networked creatures. Rats and bats bite in their own game only.
+- Accepted: `triggers/entity/hit` of a networked creature fires on the host only. A gate that it closes stays open in the partner's copy of a script; the
+  actions behind it come from the host anyway.
+
 ### 2.6 Creating (derived)
 - Verified: only the server makes and removes entities. On a client RVA 0x6951C0 (gives somebody a copy of an entity),
   0x6A9A80, 0x6BA940 and 0x6BA440 (remove) return at once.
@@ -338,7 +382,14 @@ is already gone (crash RVA 0x74C6CB); a hook checks the table first.
   scripted hit on a protected creature at once.
 - The falling beams of `l14_cursed` (7603) and `l24_alley` (7708) put a protection on, hit and take it off again within 12 ms, and the queued hit came after
   that: the partner died of a blow that leaves a fifth of the health in the story. The host now cuts off what the protection spares before a hit goes into the
-  queue. Bit 0 of the byte entity+0x420 = the protection holds against scripted hits too, bit 1 = against hits of type 2. Checked with both beams.
+  queue. Bit 0 of the byte entity+0x420 = the protection holds against scripted hits too, bit 1 = not against hits of type 2 (falls, knocks). Checked with
+  both beams.
+- Verified: each player's own script gives a last chance that way (lowest health 0.001 for 3 s after a hit), and in the story a scripted blow goes through it. The
+  queue forgot that the blow was scripted: ten stones of `l24_alley` hit the partner, who lived on with 0.001. For a deadly scripted blow the host now takes the
+  protection off first.
+- Verified: a hit that nobody did (falls, knocks by things) is dropped in MP mode (RVA 0x6D4F10 sets 0x20), so no fall ever hurt. With the flag 0x100 the function lets
+  through what hits the level's own player, with 4 on the host everything. The mod sets them for such hits: each game tells what hurt its own player, the host the
+  rest. A fall of 4 m takes 0.35 from either player, once, and both games show the same health.
 - At health 0 the death travels as an event of its own, and both sides run it: RVA 0x241BF0 for creatures, 0x27D230 for
   players. It calls the triggers that wait for it (`entity/die`, list at entity+0x3A0, count +0x3AA).
 - The death motion is chosen by RVA 0x242860 (creature, hit; vtbl+0xED0) from the bone that was hit and the creature's speed, and started by 0x2250A0
@@ -440,7 +491,10 @@ is already gone (crash RVA 0x74C6CB); a hook checks the table first.
 - The state byte (inv+8): bits 0 to 4 the slot in hand (22 = none), 0x20 mask on, 0x40 seen on the partner's copy, unknown. Taken over from the network by
   RVA 0x25DB20.
 - Its guns have the slot of their type, not the one they had on the host: two rifles share slot 2, and a key finds only the
-  first. The mod deals the slots anew (9.3).
+  first. The mod deals the slots anew (9.3). After a death, a checkpoint or a level change the partner's guns had changed keys that way. The host now tells the slot each
+  gun had on the old body and which one was in hand (message 19: bits 0 to 9 rounds, 10 to 14 slot, +8 = in hand). The new body's game sets the slots, the number of the slot
+  in the present and the wanted state of the hands (9.1), and draws with inv vtbl+0x40 (slot, 0, 0), as scripts do (RVA 0x3F3BC1). Checked after all three.
+- When a slot gets another gun, the network class goes on showing the old one. The mod lets it put that one away first (state byte with slot 22) and draw again.
 - Only the game's own player has a model of the first-person hands (list at `*(player+0x12A8)`+8). Code that starts something there crashes for the
   other player (thrown knives, 9.1).
 - A player reaches hands, knife, torch and timer through links with an entity id (+0x1740, +0x1750, +0x1760, +0x1780). The
@@ -671,7 +725,7 @@ level's long effects, but no short sounds and effects. The host sends the action
 
 ### 7.2 The host runs the story (verified)
 - The client's copy of the scripts lags behind, waits for signals only the host's NPCs give, and rolls its own dice. So
-  283 of the 302 action classes are hooked: the host sends each action it runs (message 3), the client runs it on its
+  293 of the 302 action classes are hooked: the host sends each action it runs (message 3), the client runs it on its
   copy of the block and ignores its own scripts' actions.
 - What a level's script does to the host's player, the client does to its own. The scripts of a player's own body run in that
   player's game only (3.5).
@@ -793,6 +847,17 @@ joiner.
 - These inputs only queue a timed call (0x6D6E0, 0x6D760, 0x6D720, 0x6D7A0), which runs 0x758EB0 (play) or 0x759540 (pause) for each
   target. If the motion plays already, 0x758EB0 only sets its speed, so repeating one does no harm. The quick save has the running
   state. Who joins while the handcar of `l03_chase` moves is 81 ms behind, while it stands 0.
+- Verified: each game winds a motion on by its own clock, and a long frame holds one of the clocks up. After a minute in `l18_depot` a hundred swinging things were
+  0.2 s apart (median), up to 0.7 s, and the jeep of `l28_driving` up to 0.4 s. A railcar that `start drezina` has started has a speed of its own besides (car+0x6A0 the motion
+  that is its way, +0x6C0 its second, +0x6C4 seconds of the motion per second; RVA 0x3569B0 every frame, 0x357DA0 on the way to a target): the trolleys of `l15_armory` drifted
+  1 to 1.8 m apart. The host now tells the second of every motion longer than 3 s once a second and that of railcars five times (message 25), and the partner's follow:
+  5 to 8 ms apart in `l18`, 3 to 9 in `l12_ghosts`, 4 to 18 over the whole ride of `l28`, the trolleys of `l15` 0.02 to 0.18 m, the vehicles of `l17_trolley_combat` 2 to 3 ms.
+- What such a motion looks like: skeleton+0xA0 is the animator (vtable RVA 0xE4B420): its motions +0xF8, count u16 +0x178, +0xE8 game clock of the last tick (things out of
+  sight get one every second or so). A motion: +8 the second, +0xC length, +0x10 number, +0x12 which bones, +0x1C speed, +0x67 flags (1 runs, 2 goes round, 4 fades out,
+  0x40 backwards). RVA 0x7E126F winds it on. No event is lost when the second is moved: the motion keeps that of its next event (+0x60) and catches up on all until now.
+- Verified: the armoured trolley of `l16_frontline` (541) never drove in the partner's game, up to 152 m apart. Zones for "the player" start it and choose its way through
+  `station/drezina/start drezina` and `drezina goto target`, which only the host's zones run. All `station/...` blocks are told now, except the `... mode` ones, and
+  it is 4 to 15 ms apart the whole way.
 - Trains and lifts one walks about on are platforms (`l05`, `l18`, `l30`, `l32`, `l33`): the block `actions/player/platform_attach` (vtable
   RVA 0xB9F6D8) gives the body's movement controller (player+0x4F8, its physics part at +8) the platform (RVA 0x3910C0; handle at
   physics part+0x90) and hangs the body on it with its place kept; `platform_detach` (0xB9F8E0) is RVA 0x3914F0. The player then walks
@@ -806,8 +871,24 @@ joiner.
 - Measured that way: `l30_darkstar` 73 m on the railcar, 0.01 m (0.30 m while walking on it), both got off at the stop in the same moment; the
   partner died on the way and stood on the car again after its respawn. `l33_d6` lift of 46 m, 0.00 m. `l32_cave`: the host alone stepped into the
   train at the end, the partner was brought along, and both rode it into `l33_d6`.
-- Mounted guns (`kulemet`, vtable RVA 0xA75EF8) are not networked either. All bullets come from RVA 0x278F40. The client sends
-  those of a mounted gun one by one (message 15), and the host fires them 50 to 70 ms later.
+- The mod's hooks cover all `station/...` blocks, so the client's copies of a vehicle go where the host's zones and signals send it. The `... mode` blocks
+  (they take whoever hangs on the thing) stay each game's own.
+
+**Mounted guns** (`kulemet`, vtable RVA 0xA75EF8, verified on `l16_frontline` 213 and 352 unless marked)
+- They are not networked. Stage +0x4A0, user's handle +0x4C0, soldier's handle +0x4D0, height and side in percent +0x6C8 and +0x6CC, rounds +0x718, +0x720 how many of the
+  last rounds show on the belt (bones at +0x830), "fires" is +0x726 = 0, mode of a soldier +0x844 (1 idle, 0x10 locked on a target, 0x11 follows his enemy, 0x20
+  pause), burst +0x848 to +0x85C.
+- The script of a gun one can take (`kulemet mode` behind a use trigger) hangs "the player" on it, and each game did that with its own: both were seated. Such
+  a script now belongs to who takes the gun (7.8). The other game sees where the gun points (message 20), its shots with fire and smoke, and the belt (message 15).
+  What the script does for everybody (sounds, lamp) runs at once in the taker's game and does not come back from the host.
+- A use is an event that the host judges with vtbl+0x220 "can be used by" (0x355010). For the partner's own gun the host's copy said no, and the partner could
+  not get off.
+- The pins "+ npc" and "- npc" (RVA 0x595CA0, 0x595D30) put a soldier on a gun and take him off. A soldier who is shot at leaves his gun by a hit trigger, which only
+  the host has, so his copy stayed at it and nobody could take the gun. The host now tells both.
+- A manned gun turns towards the same target in both games (0 to 0.1 % apart, also on the buggies of `l17_trolley_combat`), but bursts and pauses are random (RVA 0x360FD0
+  aims, 0x3615E0 begins a burst, 0x3616C0 a pause, 0x3605E0 the first shot): 204 shots here, 235 there. The client's copy now only aims, and its shots come from the
+  host: 176, 188 and 167 shots of three guns in one minute, the same in both games.
+- All bullets come from RVA 0x278F40 (weapon part at gun+0x5F0, place, direction, spread state, spread, ...). A shot of the other game arrives 25 to 70 ms later.
 
 ### 7.6 Doors and levers (verified on l01_hunter)
 The client's use key reaches the host by itself (RVA 0x6B0F90). There the triggers ask whether the user is "the player"
@@ -847,18 +928,23 @@ back to both.
 - `input` and `ladder` wait in lists of the level (g_level+0x2A570, +0x152B0) and are not affected.
 - In the scripts of the world a look makes beggars beg, people greet and things fall: `has target` (vtable RVA 0xBC7CE0; seen 0x41F0CC, no more 0x41F13C) and
   `triggers/entity/look at` (0xBC3000; seen 0x411F84). Each game knows only where its own player looks, and only the host's scripts act, so nobody spoke to the
-  partner. The mod had not started `look at` again for the partner's body either. Now the partner's game says what its player sees (message 3, codes 17 and 18), and
+  partner. The mod had not started `look at` again for the partner's body either. Now the partner's game says what its player sees (message 3, codes 19 and 20), and
   the host's trigger fires for that too. Triggers that bring up the hand on the screen or a key stay each player's own, scenes and attacks the host's.
 - People who answer a look turn to "the player" (`actions/npc[Q]/…`). In both games that is now whoever looked last. What a person looks at: brain+0xFA0 (set by
   RVA 0x4C84F0), list +0x50 (0x70 bytes each, count +0x5A), the one looked at now +0x70.
 - `logic/select[]]/N` is a switch, not a roll of dice: its index (byte +0xB1 with two outputs) is set through the pins `sel-0`, `sel-1`, …, and output i is at +0x20 +
   0x20 * i. The beggars of `l04_riga` wait there for the signal `kid_1`.
 - Checked in `l04_riga` with the partner alone and the host alone: beggar 178, guard 286 and woman 357 speak, and face who looked in both games.
+- `triggers/player/is fire` (vtable RVA 0xBC1DA0; 76 of them in level scripts: bats, sleeping soldiers in `l18_depot`, gunners) puts block+0x68 into the list of the creature it
+  listens to (+0x7A8, count u16 +0x7B2), "the player" if nothing is linked. Every creature that has fired or thrown something runs RVA 0x22A0D0 (creature, gun, thrown thing),
+  which goes through its list. Only the host's shots woke anybody. When the partner's body has fired, the host now also asks the list of its own player, without the
+  blocks of that player's own scripts. Checked with a bat of `l19_defence`: it flies off once, whoever shoots.
+- The same kind of trigger for the torch (`triggers/player/torch`, creature vtbl+0x1248) hears only the host's in level scripts: a rat, a cocoon and spiders in `l32_cave`.
 - An `input` block without links that has byte +0xD4 = 0 swallows its key (action id at +0xD0): scripts take jump, crouch,
   sprint and others away with it. The level offers a key to the list in g_level vtbl+0x148 (RVA 0x3D2F30), before the player
   gets it. The client runs the triggers of a level's scripts but not their actions, so a zone in `l19_defence` (E0A) took five
   keys from the partner and nothing gave them back. Such a block now goes on in the client's game only when the host's does,
-  and off when either does (message 3, codes 15 and 16). 28 scripts in 14 levels have them; verified with E0A.
+  and off when either does (message 3, codes 17 and 18). 28 scripts in 14 levels have them; verified with E0A.
 - A key press runs `triggers/player/input` in one game only: RVA 0x40A7F0 (block, action, 1 pressed / 2 released). Message 9
   makes the other game run the same block, so a case opens for both.
 - Only the use key is sent this way, and never for a script that belongs to a player's own body. Shakes of the camera that follow go to the one who pressed.
@@ -901,6 +987,10 @@ always the host.
 - Pins have to be put back before a graph is emptied (graph vtbl+8, RVA 0x752AD0), which happens before its destructor.
 - Checked with the partner: metal door (`l02` 2408), wheel (`l00` 6E00), switch and switchboard (`l00` FA01, FC00), bomb (`l14`
   2200), diaries (`l08` B901, BA0F), barman (`l08` B300), shops (9.4).
+
+- Rocks (`l24_alley` 3E0A), claws through a hatch (`l24_alley` 9EF) and a bomb (`l32_cave` 3902) hit "the player" if a zone has opened a gate (`logic/lockers`) in front
+  of the blow. The zone knew only the host, so nothing hurt the partner there. The gate now opens for the first of the two and closes behind the last, and
+  the blow hits each who stands in the zone.
 
 ### 7.9 Monsters and traps that grab a player (verified unless marked)
 - Nosalises, arachnids and watchmen (145 graphs) begin with `scripts/triggers/start script` (vtable RVA 0xBB9C48, callback
@@ -1193,6 +1283,8 @@ the old mask stayed on the body in the other one. Message 23 tells it. Checked w
 - An own player with empty hands draws what it takes: the inventory (vtbl+0xA0 = RVA 0x4E95F0) sets a timer (0x262190) and the byte +0x8B0, but not for a thing that
   comes from the network. The mod does it for a gift.
 - Coins: only the giver pays. The other game answers "paid" or "not enough" from the same purse.
+- `trade/test my weapon` (RVA 0x5A7DA0: does the player have such a thing?) decides whether the bomb of `l32_cave` (3902) can be set: it looks into the pockets of who used the
+  script. Checked with either player, with dynamite and without. No block takes the stick away, in the story neither.
 - What a player can't have stays where it is, and the block runs its other output (`toomany` +0x88 instead of `finish` +0x40), the same one in both games. The grenade
   of a trap (`vs_trap`) is refused at the first press, because the script says only afterwards that it is useful (`useful for player`, 0x3EF8EC); a second press on
   the grenade takes it. That is so in single player too.
@@ -1334,12 +1426,8 @@ nothing until a profile is signed in (pad A, START, A at the title). After it, w
 
 ## 14. Open
 
-- Verified fault: a mounted gun that a player takes (`l16_frontline`, entity 213) seats both. Its script (`station/kulemet/…`) hangs "the player" on
-  the gun, and each game runs it for its own player. The other game does not see the gun turn.
-- The vehicles in `l16` and `l28` were not measured. The railcar in `l16` gets its next target from zones for "the player", which each game asks
-  about its own player, so it may drive differently in the two games.
 - The weak spots of demons count for the partner's shots by construction (RVA 0x2FF500 is asked with whoever shot); no such hit was seen in a test.
-- Not tested: real Steam accounts, LAN, Internet, more than two players.
+- Not tested: a second real Steam account, two PCs, LAN, Internet, more than two players.
 
 ## 15. Tools
 

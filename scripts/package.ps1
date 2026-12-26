@@ -1,12 +1,11 @@
-# Builds the mod and makes the zip for players, build\metro2033redux-coop-<commit>.zip, to be extracted into the game folder:
+# Builds the mod and makes the zip for players, build\metro2033redux-coop-<tag or commit>.zip, to be extracted into the game folder:
 # dinput8.dll (the mod) and metro_coop\ (guide and licenses). Contains only our own files, never game files.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 cmake -S $root -B "$root\build" | Out-Null
 cmake --build "$root\build" --config Release --target metro_coop | Out-Null
 if ($LASTEXITCODE) { throw 'build failed' }
-$rev = git -C $root rev-parse --short HEAD
-if (git -C $root status --porcelain) { $rev += '-dirty' }
+$rev = git -C $root describe --tags --always --dirty
 $stage = "$root\build\package"
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Force "$stage\metro_coop" | Out-Null
