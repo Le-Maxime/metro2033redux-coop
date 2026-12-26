@@ -118,6 +118,8 @@ public:
             if (c == "@host" && engine_hosts_here()) { LOG_INFO("this level is hosted already"); continue; }
             if (c == "@host" || c == "@host_again")
                 macro = std::string("@title Metro Redux [host];@place left;") + (c == "@host" ? "gamesave coop_session;@wait_log total : gamesave 5;" : "") + "@net_host;@link_actor";
+            else if (c.rfind("@join ", 0) == 0 && engine_client_in_session())
+                macro = "disconnect;@follow_done;@wait 0.5;" + c;  // a second "connect" from inside a session crashes (RVA 0x2721EC)
             else if (c.rfind("@join ", 0) == 0) {
                 cfg_.join_address = trim(c.substr(6));  // for joining again later
                 if (cfg_.join_address != kSteamHost)
