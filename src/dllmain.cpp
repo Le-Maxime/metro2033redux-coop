@@ -133,6 +133,7 @@ public:
                 if (!engine_level_starts()) continue;  // still at the title screen: nothing has started yet
                 // While a level loads all this waits for its end, so wait for the menu's own load and not for just any.
                 macro = "@nowait;disconnect;@follow_done;server;map 2033\\000;@wait_log maps\\2033\\000 120;@wait_log : mapstate_ 30;@finish_load;@unpause_all";
+                if (const std::string video = c == "@leave" ? std::exchange(ui_end_video(), "") : ""; !video.empty()) macro += ";r_video " + video;  // needs a level to show in
                 if (c == "@leave") macro = "@bye;@wait 0.3;" + macro;
                 // The host's last checkpoint, and host again. Loading it right in the session crashes (RVA 0x3175A, FINDINGS 6).
                 // With a partner in the session it stands still until they are back.

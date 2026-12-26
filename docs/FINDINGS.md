@@ -129,6 +129,7 @@ after the events they may refer to.
 | 21 | which death motion the host has chosen (2.7) |
 | 22 | a web that this player's lighter has set on fire (7.12) |
 | 23 | where this player left a thing that it took another one for (9.3) |
+| 24 | the story handed this thing to a player: hang it there too, and does the other player get one as well, as a copy or because it melts (9.7) |
 
 ### 1.5 Steam (verified with a stand-in for Steam, not with real accounts)
 - The game loads `steam_api64.dll` itself and takes its functions by name. Its object at RVA 0xFBD768 holds them: +8 type
@@ -260,6 +261,11 @@ is already gone (crash RVA 0x74C6CB); a hook checks the table first.
   one.
 - Verified: brains think on worker threads, each creature every 0.15 to 0.5 s; scripts run on the game thread. A handle, {entity+0xA0 or null, u32
   reference count}, stays readable when its entity goes, so a brain can hold on to one.
+- Verified: a brain runs schedules, lists of steps with a name. The table at RVA 0xF5F448 (count u16 +0x0A, 16 bytes each: number, schedule) has 250; a schedule has
+  its name at `*(+8)`+0x14 and its steps at +0x10 (count u16 +0x1A, 0x90 bytes each, first byte = what to do, names in the table at 0xF33280). The planner that is on is
+  `*(brain+0x8D8)`: +0x18 schedule, +0x20 step, +0x50 number. The mood of the creature is the byte brain+0x879.
+- Derived: with the MP flag on, monsters without a prey got `scr_monster_walkaround` (0xD3) and soldiers `scr_human_walkaround` (0xD4) where the story has 1, 6, 7, 9 or
+  0x10 (0x587450, 0x5876F0, 0x587BF0, 0x587DC0). In three fights of `l19_defence` since then only schedules of the story were seen.
 - Verified: a script can lock a creature onto an enemy. The enemy manager is `*(brain+0x68)` (vtable RVA 0xB5EDC0): +0x38 creature, +0x40 memory object
   (brain+0x40), +0x68 handle of the locked enemy, +0x70 the chosen one. RVA 0x56CAA0 (manager) chooses, and takes the locked one as long as it lives.
   0x56C750 (manager, handle*, reason*) sets the lock. 0x39DB80 (memory, place, whom, threat, lock, range) tells a creature of an enemy, and with
@@ -351,6 +357,10 @@ is already gone (crash RVA 0x74C6CB); a hook checks the table first.
   both games.
 - No friendly fire: RVA 0x1E3110 is skipped for a hit by the other player. Own grenades still hurt. Checked with guns, knife
   and dynamite in both directions.
+- A bullet (made by RVA 0x278F40, moved on by 0x3C52B0) asks a filter `(who shot, _, entity)` what it may hit: 0x3C7C90 and 0x3C7BF0 with a shooter, 0x3C7B50 and
+  0x3C7B80 without one. They leave out the shooter and what hangs on the shooter. The other player's body stopped bullets though they did nothing to it, and scenes
+  put both players on one spot: at the end of `l36_ostankino` all shots of the partner stopped in the host. Players' bullets now pass through the other player.
+  Checked both ways with the other player 2 m in front of the muzzle: a soldier in `l21_nazi_outpost` (host) and a barrel in `l19_defence` (partner) behind it were hit.
 
 ### 2.8 Things that fall and bodies on the ground (verified unless marked)
 - The engine sends neither. Each game let them fall on its own, and a pushed barrel or a body ended up to several metres apart. The
@@ -366,7 +376,10 @@ is already gone (crash RVA 0x74C6CB); a hook checks the table first.
 - Many things sleep a few centimetres above the ground, and waking them moves them. Only what moves is corrected.
 - Knives, arrows and sticky bombs stay in what they hit: RVA 0x24F000 (flying part, contact, bone) hangs them on it if the byte `*(flight+0x110)`+0x50 is set.
   Checked with a knife in a guard of `l16_frontline`: it stays in the body in both games, and either player can pull it out. A player's own body can't be hit
-  in its own game, so a knife that meets the other player may stick in the thrower's game only (seen once, three aimed throws went past).
+  in its own game, so a knife that met the other player hung there in the thrower's game only. Now that byte is 0 while a thing hits a player (RVA 0x24E3D0:
+  flying part, contact with index +0x58 into records of 0x30 bytes at `*(+0x50)`+0x300), so it drops off. The engine throws it back with 0.3 of its speed, which
+  took a knife 16 m past its thrower; the mod leaves a tenth of that. Checked in `l16_frontline` both ways: it lies 1 to 4 m from the player it met, at the same
+  place in both games.
 - A resting body's own point (+0xF0) can differ by 2 m between the games. Nobody sees it: what is drawn hangs on the parts.
 - Checked: bodies after a fight 0 to 7 cm apart, pushed barrels 0, all 1321 loose things of `l21_nazi_outpost` equal, breakables
   and all 171 lamps there equally damaged, also after the partner shot some. Whether they shine: 2.9, 4.2.
@@ -493,6 +506,10 @@ for a while; the hook falls back to the single-player answer.
 - A trigger's state is the byte +0x60: 0 off, 1 waits, 2 and 3 on their way there. Slot 0x178 (RVA 0x733040) switches it on, 0x180 (0x732F70) off.
 - `triggers/player/out of filters` (vtable RVA 0xBC25F8) answers its input "check" (0x49BE10) from the field +0x7C whatever its state is, and the engine sets
   that field only with the first news of the player's air. Where the memory was 0 by chance, the partner choked at once. The mod sets it to -1.
+- Verified: good and bad deeds. The list is in the player (player+0x1818, 16 bytes each: points, name; count u16 +0x1822). World scripts send `karma_...`
+  signals; 234 `points/add` in each player's own script hear them. Both games' own players get the points, whoever did the deed (`l02_exhibition`: the partner's
+  alms gave 4 to both). `points/check` (RVA 0x1ECBD0: sum >= limit) is asked in `l36_ostankino` only. The host's answer counts in both games: with 15 points
+  at the partner and none at the host, both got the "evil" branch (signals of 1706 and 2B01).
 - The graphs of an NPC are listed at entity+0x3B0 (24 bytes each, graph at +16, sometimes one pointer deeper), count +0x3BA; for players that list is empty.
 
 ### 3.6 What level scripts leave on a player (verified unless marked)
@@ -596,6 +613,11 @@ level's long effects, but no short sounds and effects. The host sends the action
   crashes the next start of its level (RVA 0x1DE083 or 0x6A5F86), in single player too.
 - A level's end leads to where the story goes on with the right belongings. Starting a surface level directly without a gas
   mask in its `.player` file kills both players after about 14 s.
+- After the last level the story shows a video with the console command `r_video <name>` (RVA 0x8290E0), which returns at once while the MP flag is set: the story
+  ended in the main menu without it. The mod keeps the name and plays the video on the way out (`@leave`). It has to come after the menu's level is loaded: without
+  a level nothing moves the sound on, and the sound's position is the video's clock. The word `async` after the name makes the video's own thread do that, but then
+  the picture stays black. A key press shows "press E to skip", a second one within 5 s skips. Checked with both endings of `l36_ostankino`: the video runs in both
+  games, then both are in a working main menu.
 
 ## 6. Saves and the host's death (verified)
 - `gamesave [name]` and the checkpoints call vtbl+0x110 of the save manager, which only queues the save (RVA 0x672130).
@@ -802,9 +824,17 @@ back to both.
   door for one that rattles at it. Two doors open from both sides (`l16` 2711, `l17` 2710), and two scenes can be used from one spot only (`l12` 6B2A, `l22` 4109).
   These zones now follow each game's own player. When the partner uses such a thing, the host puts the script on the partner's side for half a second and then
   back on its own. Checked with the use key from both sides, in both orders: `l16` 2711, `l05` 2842 and 2526, both scenes.
-- Verified: shops, barmen and a radio arm their use trigger again only behind something personal ("has left the shop"), so whoever was served last was the only
-  one who could come back. Four times a second the host tells the partner which use triggers of such scripts are on. Checked in the shop of `l04` (7D0C) and
-  with the barmen of `l08` (B300, one drink for everybody by the story) and `l23` (B206).
+- Verified: a use trigger can be on in one game only. Shops, barmen and a radio arm theirs again behind something personal ("has left the shop"), so whoever was
+  served last was the only one who could come back. Others wait for the end of an animation, and in the partner's game the host's next animation cuts that one off:
+  the partner could not open the last door of `l00_intro` (3A0 `vs_door_scene`, trigger 4). Four times a second the host tells the partner which use triggers are
+  on, in scripts that take the player's hands or camera also which key triggers. Not the ones that a zone, a look or being close switches (also through logic
+  blocks): those go by each player's own place. Checked in the shop of `l04` (7D0C), with the barmen of `l08` (B300, one drink for everybody by the story) and
+  `l23` (B206), at that door, and by comparing all of them in every level (2,132 use triggers on at the host in 27 levels, 0 of them off in the partner's game or the other way round).
+- Verified: 12 things wait for a look instead of a zone: `triggers/player/has target` (vtable RVA 0xBC7CE0; seen +0x20, no more +0xB0) switches their use trigger.
+  They are the dead stalkers of `l16` (7) and `l17` (4) and a rat in `l16` (730C). The host's own view kept the trigger off when the partner pressed the key, so only
+  the host could search them. For the partner's press such a trigger now speaks of the partner, as the zones do. Checked with the partner: CB13 and the rat.
+- Verified: presses of the partner that are under way while the host's script switches such a key off don't count. That door wants quick taps of the use key, and
+  one tap too many shut it again.
 
 ### 7.7 Cases, lockers and other scripts about "the player" (verified on l05_lost_tunnel unless marked)
 - A case has a graph of its own: `triggers/player/has target` (the player looks at it) switches on `triggers/entity/use` (the
@@ -815,6 +845,15 @@ back to both.
   +0x1502), the others between +0x1358 and +0x1528. A client's scripts start before it has a body, so none of them was in
   any list: no hand and no way to open a case. The mod starts them again once the client has a body, and after every new body.
 - `input` and `ladder` wait in lists of the level (g_level+0x2A570, +0x152B0) and are not affected.
+- In the scripts of the world a look makes beggars beg, people greet and things fall: `has target` (vtable RVA 0xBC7CE0; seen 0x41F0CC, no more 0x41F13C) and
+  `triggers/entity/look at` (0xBC3000; seen 0x411F84). Each game knows only where its own player looks, and only the host's scripts act, so nobody spoke to the
+  partner. The mod had not started `look at` again for the partner's body either. Now the partner's game says what its player sees (message 3, codes 17 and 18), and
+  the host's trigger fires for that too. Triggers that bring up the hand on the screen or a key stay each player's own, scenes and attacks the host's.
+- People who answer a look turn to "the player" (`actions/npc[Q]/…`). In both games that is now whoever looked last. What a person looks at: brain+0xFA0 (set by
+  RVA 0x4C84F0), list +0x50 (0x70 bytes each, count +0x5A), the one looked at now +0x70.
+- `logic/select[]]/N` is a switch, not a roll of dice: its index (byte +0xB1 with two outputs) is set through the pins `sel-0`, `sel-1`, …, and output i is at +0x20 +
+  0x20 * i. The beggars of `l04_riga` wait there for the signal `kid_1`.
+- Checked in `l04_riga` with the partner alone and the host alone: beggar 178, guard 286 and woman 357 speak, and face who looked in both games.
 - An `input` block without links that has byte +0xD4 = 0 swallows its key (action id at +0xD0): scripts take jump, crouch,
   sprint and others away with it. The level offers a key to the list in g_level vtbl+0x148 (RVA 0x3D2F30), before the player
   gets it. The client runs the triggers of a level's scripts but not their actions, so a zone in `l19_defence` (E0A) took five
@@ -850,10 +889,15 @@ always the host.
   greeting) react to either player. Known gap: the steam at the wheel of `l05` (7011) burns only the one who turns the wheel, else the host.
 - The use trigger (`triggers/entity/use`, vtable RVA 0xBBFE18) asks "is it the player" (0x40EDF0) also for the hand on the
   screen. Only the question from its key press (0x40EA68) counts as a start.
-- A few scripts move both players. They start only when both are within 10 m (message 13).
+- Scenes that take the camera move both players. Whoever starts one with the use key is told to wait (message 13) until the other one is within 10 m. The
+  partner's game asks itself first, at 9 m: its copy of the use trigger works on its own and would be used up. The box of Hunter's things in `l01_hunter` (FE25)
+  takes no camera and is never refused: whoever opens it has its loot, and an empty box can't be used again, so a refusal stopped the story there. Checked with
+  the partner alone at both.
 - Scenes of a level that take the camera run for both players, each with its own camera and hands. Checked: rolling under the gate of
   `l32_cave` (D09 `under_the_gate`: signal of that name, then zone C07; 15.4 s, both behind the gate in the same moment), the visions of
   `l36_ostankino` (1A2 `dark_0004`), the opening scenes of `l22`, `l33` and `l36`.
+- The last scene of `l36_ostankino` (189F): both players lie on the ground, get the revolver and must hit the figure that comes near (three hits, then one more). It
+  takes hits by either player. Checked with the host alone, the partner alone and both.
 - Pins have to be put back before a graph is emptied (graph vtbl+8, RVA 0x752AD0), which happens before its destructor.
 - Checked with the partner: metal door (`l02` 2408), wheel (`l00` 6E00), switch and switchboard (`l00` FA01, FC00), bomb (`l14`
   2200), diaries (`l08` B901, BA0F), barman (`l08` B300), shops (9.4).
@@ -1022,8 +1066,8 @@ the ladder), the other one sees the copy go up about 0.3 s later. Host and partn
   the flying one to 1: whoever picked up the partner's last knife got a thing that counts 0. Now both games set it, half a second later. For dynamite
   both do anyway (derived).
 - Checked with knives and dynamite thrown by either player and sticky bombs thrown by the partner: they end in the same spot in both games, dynamite and sticky
-  bombs go off within 0.1 s of each other, about 3 s after the throw, and the number left is the same, also after a respawn and a new connection. Not checked:
-  after a checkpoint, in the next level, sticky bombs thrown by the host.
+  bombs go off within 0.1 s of each other, about 3 s after the throw, and the number left is the same, also after a respawn, a new connection, a
+  checkpoint and in the next level. Not checked: sticky bombs thrown by the host.
 - Item vtbl+0xD0 draws, +0xE8 holsters, +0x240 hides. An item that is holstered but not hidden stays in the view, lit like a
   world object. The item in hand is inventory vtbl+0x68, the ammo of a type vtbl+0xD0.
 - In the game: tapping E on a loose gun takes its ammo, holding E for 1.5 s takes the gun, into a free slot or in place of
@@ -1036,8 +1080,8 @@ the ladder), the other one sees the copy go up about 0.3 s later. Host and partn
   hands.
 
 ### 9.2 Deathmatch rules (verified unless marked)
-With the MP flag on the engine plays deathmatch; 187 functions read the flag. The mod lets single checks read a byte that is
-always 0 (`story_rules` has the list), so that these follow the story again:
+With the MP flag on the engine plays deathmatch: 248 instructions in 223 functions read the flag (byte RVA 0xFBDF2A). All were looked at. The mod lets single
+ones read a byte that is always 0 (`story_rules` has the list), so that these follow the story again:
 - A player's own inventory gave each type of gun a fixed slot, threw out what was in it, and could not draw a third gun.
 - The network class (take = RVA 0x25C410) throws out an item when another one comes with the same slot (0x25C571). The
   partner's body kept one gun and one of 12 kinds of ammo.
@@ -1048,6 +1092,21 @@ always 0 (`story_rules` has the list), so that these follow the story again:
 - A shop can be left: in MP mode the event for it names no player (0x40A4F0).
 - The first throwable a player picks up becomes the one the key throws (0x4E969E). Without it neither player could throw what it
   had found.
+- A tap of the use key on a gun took it at once if its slot was free (0x28D045). In the story a tap takes the rounds, and holding the key takes the gun. The
+  prompt said "replace" also with a free slot (0x2AB938).
+- A gun that was picked up brought its spare rounds along (entity+0x458, two or three magazines; 0x2A88D1). In the story they are gone.
+- The magazine of a gun whose owner died is entity+0x450, set in the level's data (-1: what was in it). Who takes such a gun finds a share of that: 0.90, 0.34, 0.20
+  and 0.20 on the difficulties 0 to 3 (0x2AAF55, record +0x0C). In co-op it was all of it.
+  Checked with two loose guns of `l16_frontline` (E37, E00E): a tap and then holding, or only holding, gives the host, the partner and a player alone the same rounds
+  in the magazine and in the pocket. A dead soldier's AK in `l21_nazi_outpost` (3304) had 29 rounds for the finder, now 9.
+- The gun that the host laid down or swapped was gone after two minutes. RVA 0x2A8CA0 (item part vtbl+0x2C8, "let go", called by the own player's inventory
+  only) starts a timer of class+0x11BC ms, which only the host does (0x2A8DE0), and the timer deletes a gun that nobody holds (0x2A8F30). The same check also makes
+  the gun a networked one, so it stays and the mod only stops the timer (0x2A8CD4). Seen in `l19_defence`: before, the gun was gone after 2 minutes, now it is there.
+- Players started and stopped at once. In the story their speed changes by at most 27.5 m/s2 up and 25 down (0x277B60, class+0xB48 and +0xB4C).
+  Measured with both walking: the other player's copy is 145 ms behind, at most 3 cm off at that lag, and never steps back.
+- Monsters and soldiers without a prey walked about (2.5).
+- Derived: a creature that looks for a place to attack from minds whether its prey sees that place (0x56D7D0); a short press of the map button on a gamepad lights
+  the lighter (0x274234).
 - What a hit does to a player (RVA 0x1E3110, bullets that miss 0x1E3860). The difficulty (byte at RVA 0xFD51EB) picks a
   record of 0x34 bytes from `*(*(type+0xC68))`; its numbers are u16 / 128:
 
@@ -1065,10 +1124,8 @@ always 0 (`story_rules` has the list), so that these follow the story again:
   damage, which was not worth a hook.
 - The gas mask cracked with every hit and as much as the hit hurt. In the story chance decides (RVA 0x1E3C10), and a crack costs a tenth (0x32B610); see 9.5.
 
-Left as they are, all derived: the closing of gaps between slots (0x4F7ED0) and the visible rounds on some guns (0x2AAEF0,
-0x2D04B0) are not updated; there is no slow motion (0x676750, 0x69B900, 0x829510, 0x864130); creatures
-get other states (0xD3, 0xD4) where the story has 1, 7 or 0x10 (0x587450, 0x5876F0, 0x587BF0, 0x587DC0). What the states do is
-unknown.
+Left as they are, all derived: there is no slow motion (0x6940F0, 0x693E90, 0x694590: time runs at 1.0, and no script of the story asks for another speed by name);
+the steps of other players are heard louder (0x239060); hits, removals and what a script prints on the screen go another way because the network carries them.
 
 ### 9.3 The guns in both games (verified)
 The engine tells the other game which items a player takes, and the slot number in hand. It does not tell which slot a gun
@@ -1119,6 +1176,31 @@ the old mask stayed on the body in the other one. Message 23 tells it. Checked w
   the partner's game asks for it as long as the state is 0xFF.
 - 0x334080 switches the light on, 0x3341F0 off, both for the level's own player only. The other player sees no goggles: the model is one stiff piece with its
   battery box 0.35 m from the eyepieces, and no person of the story wears one.
+
+### 9.7 What the story hands out and takes (verified unless marked)
+- The blocks `trade/take item` (RVA 0x5A86F0), `trade/get player gold` (0x5A8C70) and `trade/purge slot` (0x5A8450) are no `actions/…`, so both games ran them, each
+  for its own player. The flamethrower of `l30_darkstar` hung on the host in one game and on the partner in the other, and a beggar in `l02_exhibition` took two
+  coins from both players, whoever gave.
+- `trade/take item` asks the item whether the player may have it (vtbl+0x88), sets the byte item+0xAD ("may be taken", which the rule 0x246FF0 wants to see) and puts
+  the thing on a list with RVA 0x6D40F0: server+0xA8, 0x28 bytes each, thing +0x20, player +0x22. The same game hangs it on the player later in the frame (0x6A3D90).
+- Now one game does it and tells the other (message 24): the game of the player who used the script's trigger, else the host. What the story gives, both players get:
+  the other one gets a copy, as with `respawn_multi` (RVA 0x6951C0). What somebody finds, only that player gets.
+- Rounds, coins, filters, medkits and grenades melt into what a player has of that sort: item vtbl+0x2E0 (0x29D060 rounds, 0x32E980 filters, 0x345220 grenades; the
+  others have 0x2D630, "no"). Every start kit has one of each sort, if only with 0 in it. Each game counts for its own player (message 19), so a copy that melted
+  in the host's game never reached the partner. Of these each game hangs the thing itself on its own player.
+- With the network on, the engine finds a second place for a gun only in the slot of its type. The mod counts the three slots itself (two in ranger mode). Who has
+  three guns in `l30_darkstar` hangs one on the railcar first; the script looks at the host's slots only, so the host tells the partner's game to do the same.
+- An own player with empty hands draws what it takes: the inventory (vtbl+0xA0 = RVA 0x4E95F0) sets a timer (0x262190) and the byte +0x8B0, but not for a thing that
+  comes from the network. The mod does it for a gift.
+- Coins: only the giver pays. The other game answers "paid" or "not enough" from the same purse.
+- What a player can't have stays where it is, and the block runs its other output (`toomany` +0x88 instead of `finish` +0x40), the same one in both games. The grenade
+  of a trap (`vs_trap`) is refused at the first press, because the script says only afterwards that it is useful (`useful for player`, 0x3EF8EC); a second press on
+  the grenade takes it. That is so in single player too.
+- Things to search (`proxy_loot…`, vtable RVA 0xB139F8) hold what is in them as children, and the use key hands that to whoever pressed. `useful for player` lets them be
+  used (flag 0x100) only while there is something to take in them (item+0xB2), so an empty one is dead.
+- Checked with both players: gifts in `l02` (armory), `l08` (a filter, rounds), `l19` (coins), `l30` (flamethrower, also with three guns carried) and `l36` (revolver, filter,
+  mask); what one player finds: Hunter's box in `l01`, coins in `l15`, a trap's grenade in `l16`; paying beggars in `l02` and `l08` and the bars of `l08` and `l23`.
+  Guns that the story takes away (`l36`, signal `remove_weapon`) leave both players and lie at the same place in both games.
 
 ## 10. The in-game menu
 
@@ -1252,7 +1334,10 @@ nothing until a profile is signed in (pad A, START, A at the title). After it, w
 
 ## 14. Open
 
-- The vehicles in `l16` and `l28` were not measured.
+- Verified fault: a mounted gun that a player takes (`l16_frontline`, entity 213) seats both. Its script (`station/kulemet/…`) hangs "the player" on
+  the gun, and each game runs it for its own player. The other game does not see the gun turn.
+- The vehicles in `l16` and `l28` were not measured. The railcar in `l16` gets its next target from zones for "the player", which each game asks
+  about its own player, so it may drive differently in the two games.
 - The weak spots of demons count for the partner's shots by construction (RVA 0x2FF500 is asked with whoever shot); no such hit was seen in a test.
 - Not tested: real Steam accounts, LAN, Internet, more than two players.
 

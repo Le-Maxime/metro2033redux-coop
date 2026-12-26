@@ -18,4 +18,7 @@ void ui_move_mouse(float x, float y);
 // hosting began ("coop_session").
 std::string ui_newest_save();
 
+// The video at the end of the story, "" until it is due. See video_hook.
+std::string& ui_end_video();
+
 }  // namespace metro_coop

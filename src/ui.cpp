@@ -45,7 +45,8 @@ constexpr uintptr_t kPadUsed = 0x5E6;         // input + this: byte, 1 = the las
 constexpr uintptr_t kLevel = 0xFBD820;        // the loaded level, null = none
 constexpr uintptr_t kState = 0xFBDFC0;        // int, 1 = a level loads (loading screen), 2 = loaded, "press any key"
 constexpr uintptr_t kPauseMenu = 0xB236F0;    // "mainmenu default_mp": what opens the pause menu in a session
-constexpr uintptr_t kChangeMap = 0x54130, kGameload = 0x53DA0, kQuit = 0x51C10;  // console commands: uint64 (command, arguments)
+constexpr uintptr_t kChangeMap = 0x54130, kGameload = 0x53DA0, kQuit = 0x51C10, kVideo = 0x8290E0;  // console commands: uint64 (command, arguments)
+constexpr uintptr_t kVideoPlays = 0xFBD7B9;                                                        // byte
 
 template <class T> static T& at(void* base, uintptr_t offset) { return *(T*)((uint8_t*)base + offset); }
 static uint8_t* g_exe = nullptr;
@@ -1027,7 +1028,7 @@ static std::string waiting_line(const CoopStatus& st) {
 
 static void draw_messages(const CoopStatus& st) {
     const uint64_t now = GetTickCount64();
-    if (st.phase == CoopPhase::Menu && !g_open) {  // same height and look as the game's own "Esc QUIT GAME" on the right
+    if (st.phase == CoopPhase::Menu && !g_open && !at<uint8_t>(g_exe, kVideoPlays)) {  // same height and look as the game's own "Esc QUIT GAME" on the right
         float x = 77;
         const bool pad = g_input && at<uint8_t>(g_input, kPadUsed);
         for (int shadow = 1; shadow >= 0; --shadow) {
@@ -1273,7 +1274,7 @@ static uint64_t __fastcall present_hook(uint8_t* renderer) {
 // What a player picks in the pause menu or on the death screen ends in one of these console commands.
 
 using command_t = uint64_t(__fastcall*)(void*, const char*);
-static command_t g_change_map_orig = nullptr, g_gameload_orig = nullptr, g_quit_orig = nullptr;
+static command_t g_change_map_orig = nullptr, g_gameload_orig = nullptr, g_quit_orig = nullptr, g_video_orig = nullptr;
 static bool in_session() { return engine_hosting() || engine_client_in_session() || coop_status().phase == CoopPhase::Waiting; }
 
 static uint64_t __fastcall change_map_hook(void* command, const char* level) {  // "Quit to main menu"
@@ -1298,6 +1299,16 @@ static uint64_t __fastcall quit_hook(void* command, const char* args) {  // "Qui
     return 0;
 }
 
+// "r_video <name>" does nothing while the engine's multiplayer mode is on, so the story ended without its last video.
+// "@leave", which comes next, plays it on the way to the menu.
+static std::string g_end_video;
+std::string& ui_end_video() { return g_end_video; }
+static uint64_t __fastcall video_hook(void* command, const char* name) {
+    if (!in_session() || !name) return g_video_orig(command, name);
+    g_end_video = name;
+    return 0;
+}
+
 void ui_init(const std::string& ini) {
     g_exe = (uint8_t*)GetModuleHandleA(nullptr);
     g_ini = ini;
@@ -1315,6 +1326,7 @@ void ui_init(const std::string& ini) {
         {kChangeMap, (void*)&change_map_hook, (void**)&g_change_map_orig},
         {kGameload, (void*)&gameload_hook, (void**)&g_gameload_orig},
         {kQuit, (void*)&quit_hook, (void**)&g_quit_orig},
+        {kVideo, (void*)&video_hook, (void**)&g_video_orig},
     };
     for (auto& h : hooks)
         if (MH_CreateHook(g_exe + h.rva, h.hook, h.orig) != MH_OK || MH_EnableHook(g_exe + h.rva) != MH_OK) {

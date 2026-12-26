@@ -3,7 +3,7 @@
 # -Launcher (the default): start both through MetroCoopLauncher.exe; the DLL hosts/joins by itself (mode in the ini).
 # -Steam: as -Launcher, but the two meet in a Steam lobby (stand-in for Steam, target steam_mock) and all packets go
 # through it, 40 ms each way and 1 % lost.
-# -Respawn (needs an armed save, e.g. -Save coop_l19): the host shoots the client's body, which must do nothing, then the
+# -Respawn (needs an armed save, e.g. -Save coop_l19): the host shoots at the client's body, which must do nothing, then the
 # test kills that body and the checks include the automatic respawn. Needs $env:METRO_HOST_DIR / $env:METRO_CLIENT_DIR like run_test.ps1. Exit code 0 = all passed.
 param([string]$Save = 'coop_start', [int]$Wait = 105, [switch]$Respawn, [switch]$Launcher, [switch]$Steam)
 $ErrorActionPreference = 'Stop'
@@ -61,7 +61,8 @@ $checks = [ordered]@{
 }
 if ($Respawn) {
     $eids = @(Select-String "$cd\engine.log" -Pattern '\[net\] pid==1, eid==(\d+)' | ForEach-Object { [int]$_.Matches[0].Groups[1].Value })
-    $checks['shots at the other player do nothing'] = [bool](Select-String "$hd\metro_coop.log" -Pattern 'a hit by the other player does nothing' -Quiet)
+    $checks['shots at the other player do nothing'] = [bool](Select-String "$hd\metro_coop.log" -Pattern 'a shot flies through the other player' -Quiet) -and
+        -not ($cb -match ' h=0\.(?!00)')  # never less than full health, until the test takes all of it
     $checks['old body removed'] = [bool](Select-String "$hd\metro_coop.log" -Pattern 'removing the old body' -Quiet)
     $checks['host saw the body die and respawned it'] = [bool](Select-String "$hd\metro_coop.log" -Pattern 'is dead, respawning' -Quiet)
     $checks['client got a second body'] = $eids.Count -ge 2 -and $eids[-1] -ne $eids[0] -and

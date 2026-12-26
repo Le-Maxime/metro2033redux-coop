@@ -20,19 +20,21 @@ What works:
   what happens to the player are sent to the partner. Both hear the same lines and tunes. Who joins late gets the scene that is
   running and the world as the host has it, down to the lamps that are switched off.
 - **Both can act**: doors, levers, wheels, switches, cases, lockers, shops, barmen, diaries and the crane work for both players, and
-  so does picking things up. Whoever uses something that takes over the hands and the view plays that scene; the other one stays free.
+  so does picking things up and searching the dead. Whoever uses something that takes over the hands and the view plays that scene;
+  the other one stays free. A scene that moves both waits until both are there. People speak to whoever looks at them.
 - **The surroundings react to both**: tin cans, glass, insects, bats, lianas, rope traps, falling floors and pits. Both can burn webs
   with the lighter.
 - **Fights**: enemies see and attack both. A monster or a trap grabs the player it catches, who then has to fight free. Both can
-  take an enemy from behind, to kill or to knock out. The players cannot hurt each other.
+  take an enemy from behind, to kill or to knock out. The players cannot hurt each other, and their shots pass through each other.
 - **Enemies and people look the same in both games**: where they are, what they do, how they aim, take cover, fall and lie. The same
   goes for things that are pushed, thrown or shot to pieces.
 - **Each player has their own things**: three slots for guns, rounds, medkits, grenades, money. They swap, drop, buy and pick up by the
-  story's rules, and keep it all over deaths, level changes and checkpoints. What one player leaves behind lies there for the other.
+  story's rules, and keep it all over deaths, level changes and checkpoints. What the story hands out, both get. What one player
+  leaves behind lies there for the other.
 - **Air and light**: each player has a mask and filters of their own, and they run out as in the story. Each sees the other one wear
   the mask, with the same cracks, and it can break. Both have their own torch, lighter and night vision goggles.
 - **Vehicles**: handcar, railcar, trolley, trains and lifts move in step in both games, and the partner can fire the mounted gun.
-- **Level changes**: the partner follows into the next level without doing anything.
+- **Level changes**: the partner follows into the next level without doing anything. The video at the end of the story plays for both.
 - **Death**: the partner is back after 5 seconds. When the host dies, both go back to the last checkpoint, which takes about
   20 seconds. The partner's game stands still until then.
 - **Saves**: the host's checkpoints go to a save of their own. The partner's game writes none.
@@ -41,6 +43,7 @@ Known limits:
 
 - Two players. More has not been tried.
 - The story follows the host: a scene that begins when somebody walks into a place waits for the host.
+- A mounted gun seats both players when one of them takes it.
 - No slow motion. The other player's night vision goggles are not drawn.
 - All 27 story levels start for both players, but none has been played from start to end yet. Expect scripts in the middle of a
   level that treat the partner badly.

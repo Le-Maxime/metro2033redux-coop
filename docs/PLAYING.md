@@ -49,6 +49,7 @@ While you play
   friend keeps them in the next level, after a death, and when you go back to a checkpoint.
 - Where the air is bad each of you needs a gas mask and puts it on (G). When the host already wears one, the friend's new body
   puts it on by itself. Filters run out: change yours with T, and look for new ones. Each of you has your own.
+- What the story hands out, both of you get. What you find or buy belongs to whoever takes it.
 - When one player opens the pause menu, the game stands still for both.
 - When the host reaches the next level, the friend follows without doing anything.
 - When the friend dies, a new body appears next to the host after 5 seconds. When the host dies, both go back to the last
