@@ -116,7 +116,7 @@ after the events they may refer to.
 | 3 | a script action the host ran (7.2); from either side, what a player's own script does to somebody else (3.5) |
 | 4 | the host's new level is ready (5) |
 | 5 | what this game is doing: running, loading, paused (4.1) |
-| 6 | the client's player died in its own game, with the id of the body (3.3) |
+| 6 | from the client: its player died in its own game, with the id of the body; from the host: who died, 1 its own player or 2 the partner, before it goes back to the checkpoint (3.3) |
 | 7 | script actions for a client that joins late, with their age (7.2) |
 | 8 | goodbye: the player leaves on purpose |
 | 9 | a key that a script waited for (7.7) |
@@ -523,9 +523,15 @@ is already gone (crash RVA 0x74C6CB); a hook checks the table first.
   (0x4E1AA0) sets. inv+0x8B0 means "the hands are taken". It held whatever was in that memory before, and after some respawns
   a player could not take an enemy from behind any more. The mod sets these fields.
 
-### 3.3 Death and respawn (verified)
-- A dead client stays dead in the engine. The host gives the slot a new body 5 s later (`@respawn`); the client's game
-  switches to it by itself.
+### 3.3 Death (verified)
+- When either player dies, both go back to the last checkpoint. The host tells the other game who died (message 6), shows the game's own view of the dead for
+  4 s and loads the checkpoint (6). The partner's connection ends with that, and it joins again.
+- `connect` goes on knocking for 6.4 s after the host has answered nothing. The partner asks 5 s sooner when it knows that the host only loads. From the death until
+  both play in `l19_defence`: 13 s, 4 s of it the view of the dead.
+- A checkpoint can kill the partner at once, and both would go round for ever. Who dies twice in a row within 15 s of play gets a new body beside the host 5 s
+  later instead (`@respawn`; until 2026-12-27 that was the rule for every death of the partner). Checked with four deaths in a row: checkpoint, checkpoint, new
+  body, and after 17 s of play the checkpoint again.
+- A dead client stays dead in the engine. With `@respawn` the host gives the slot a new body, and the client's game switches to it by itself.
 - The dead body stays where it is until the host removes it (2.3).
 - Ids come again when a level or checkpoint is loaded: in `l36_ostankino` the partner's body is 0x106 after every reload. The mod remembered
   the last dead body over a reload, took the next one for it and removed it before its things were copied. The partner's game then
@@ -533,7 +539,7 @@ is already gone (crash RVA 0x74C6CB); a hook checks the table first.
 - The weapon HUD (`*(*(0xFBD7A8)+8)`, its weapon part at +0x190) keeps its player as a bare pointer at +0x6D8, and after a
   respawn that was still the old body. RVA 0x528A70 (weapon part, player, 1) resets it; the mod calls it for every new body.
 - Verified: breathing bad air kills through a script in every player's own prefab (`actions/engine/show death menu`), with
-  the health still at 1.00. The client tells the host (message 6), and only then the host replaces the body.
+  the health still at 1.00. The client tells the host (message 6), and only then the host knows of it.
 - Verified on `l09_dead_city_1`: a mask that is put on late saves host and partner. The filter's time runs down (mask+0x44C
   left, +0x454 full; RVA 0x3290C0). In MP mode it stopped just above 0; now an empty filter chokes as in the story (9.2).
   Each game counts down only its own player's mask and tells the other one the time left. The partner can take a
@@ -546,7 +552,7 @@ is already gone (crash RVA 0x74C6CB); a hook checks the table first.
 - The engine's own slot reset (RVA 0x6B8E30) makes the client reload the level and crashed. Not used.
 - The network can't bring a dead player back: a player's own update takes the host's value for its health (RVA 0x1E21AA to 0x1E21CF)
   only while its own health (+0x308) is above 0. So a client whose player died in its own game only would lie there for ever; after 2 s it
-  tells the host (message 6), which replaces the body. Verified six times in a row (`owndeath.sh`).
+  tells the host (message 6), and the partner counts as dead there too. Verified six times in a row (`owndeath.sh`).
 - A test tool that writes health into a player who has just died does bring it back, and the game then crashes at RVA 0x2F13D7 (called from
   0x2F14E0; brain+0x890 is null by then). Seen twice, both times while such a tool ran. The same with a monster or a soldier: RVA 0x95BEC1, the parts of
   the brain at +0x50 to +0x78 are gone. `@poke` leaves the health of the dead alone now.
@@ -698,7 +704,7 @@ level's long effects, but no short sounds and effects. The host sends the action
   the picture stays black. A key press shows "press E to skip", a second one within 5 s skips. Checked with both endings of `l36_ostankino`: the video runs in both
   games, then both are in a working main menu.
 
-## 6. Saves and the host's death (verified)
+## 6. Saves and checkpoints (verified)
 - `gamesave [name]` and the checkpoints call vtbl+0x110 of the save manager, which only queues the save (RVA 0x672130).
   RVA 0x6756D0 writes it in a later frame, once the network's event queue is empty (net_core+0x112). The file reaches the disk
   5 s of game time after the log line `total : gamesave` (timed call 0x675660), and never if the player is dead by then. While
@@ -728,11 +734,16 @@ level's long effects, but no short sounds and effects. The host sends the action
   `l01`. The partner's things: 3.1.
 - Lockers (`logic/locker`) save only their count, not whether they are locked. After any load they are back at their default,
   in single player too.
+- A save keeps the pins between the blocks of every script. While a script belongs to the partner, the mod's own pins are in their place (7.8), and the engine
+  leaves those out. A checkpoint of `l16_frontline`, written after the partner had used gun 213, came back without 50 pins of that script: nobody could use the gun any more. Until
+  v0.2.0 that happened to everything the partner had used before a checkpoint, and to monsters that were after the partner. The mod now puts the engine's pins back while a save is written.
+- What the partner uses at that moment (a gun, a shop) has its triggers, counters and and/or blocks from before the use in the save. Else its `use` trigger stays off after
+  loading, as nobody is there to let go. The hands on a gun (7.5) are taken off after loading if no player sits there. If the host sits there, it does so again, as in single player.
 - Checkpoints go to `coop_auto_save` while hosting, so the player's own `auto_save` stays as it is. A client writes none.
 - A script that starts a loop at `triggers/game/loaded` starts one more with every load of a save in which it is running already. In
   `l36_ostankino` script 1D57 (blocks 473, 472, 475) then sends one signal more, 9 times a second. In single player that takes a save after each load. The mod
   wrote its own save after every checkpoint reload, and seven deaths of the host made seven loops. It now saves only when a level starts.
-- A host's death reloads the last checkpoint for both. `gameload` twice in one process crashes unless the main menu was
+- A death reloads the last checkpoint for both (3.3). `gameload` twice in one process crashes unless the main menu was
   loaded in between (10.4).
 
 ## 7. Story scripts
@@ -764,6 +775,10 @@ level's long effects, but no short sounds and effects. The host sends the action
   kept beside the "on" of the same block; when it replaced it, a joiner stood next to the table of `l04_riga` instead of sitting at
   it. Signals and toggles are in the quick save and are not repeated,
   except the ones that change a player's own scripts (3.6). Actions of the host's own scripts are left out.
+- `attach` and `detach` do nothing at once. They put a request into a queue of the net core, +0xE0 (0x60 bytes each: offset, bone's name, +0x38 handle of the thing, +0x50 id of
+  the parent; count u16 +0xEA, lock +0xD8) or +0x108 (16 bytes each, count +0x112, lock +0x100). Later in the frame RVA 0x6A3D90 works off the detaches, and right after it 0x6A4920 the
+  attaches. A joiner got the host's attach and the detach of two seconds later in one frame, so the thing stayed attached: in `l36_ostankino` Miller (5C01) and the car's
+  gun (190C) hung on the camera of the opening scene, 10 m from where the host had them. A detach that comes from the host now takes a waiting attach of the same thing out of the queue.
 - A replayed animation starts at the host's position (RVA 0x6D27E0 returns its state: +8 time, +0xC length).
 - Beside "on" and "off" the client is told of the inputs of `motion control` (7.5) and "toggle" of `actions/toggle[T]` (RVA 0x700340). A flickering lamp is a
   chain of random delays that ends in that input, so without it each game flickered on its own dice, and a switch the player works by hand (`l15_armory`
@@ -933,6 +948,16 @@ joiner.
   aims, 0x3615E0 begins a burst, 0x3616C0 a pause, 0x3605E0 the first shot): 204 shots here, 235 there. The client's copy now only aims, and its shots come from the
   host: 176, 188 and 167 shots of three guns in one minute, the same in both games.
 - All bullets come from RVA 0x278F40 (weapon part at gun+0x5F0, place, direction, spread state, spread, ...). A shot of the other game arrives 25 to 70 ms later.
+- The hands of a player at a gun are not the pair of 7.14 (link player+0x1740): the gun's script takes one by the name `effect_hands` (class 0xB14808, 3C0A in `l16_frontline`) and
+  hangs it on the bone `rotate_vertical`. The mod told the other game about the wrong pair, so the body kept its own motion for this, which grips a gun that points straight ahead:
+  with the gun turned by 31 degrees its hands were 67 to 104 cm beside the grips. Now it sends the pair that hangs on the gun. Measured from the bones on 213, 455 and 20C with
+  either player there: 0 to 3 cm at rest, up to 10 cm while the gun turns fast.
+- "Lock on target" of a script (vtbl+0xEB8, RVA 0x35F430; "unlock" +0xEC0, 0x35F540) makes a manned gun fire at a point. The script of 455 repeats it for its soldier and stops when he sees
+  a player, not when he dies, and the engine does not ask who sits there: a player who took the gun of a soldier shot from afar sat at a gun that fired by itself. Derived: single player
+  does the same. The mod drops these orders while a player has the gun (+0x840 = 1).
+- In all scripts of the 27 levels a player can take five guns: 213, 352, 455 and 20C of `l16_frontline`, three of them after their soldier is gone, and the turret 2D7 of
+  `l17_trolley_combat`, where the story puts the host. The use triggers of 218 in `l08_market` and of the flamethrowers EC04 (`l03_chase`, `l23_polis`) are only switched on by getting off, so
+  nobody ever gets on (derived; 218 tried).
 
 ### 7.6 Doors and levers (verified on l01_hunter)
 The client's use key reaches the host by itself (RVA 0x6B0F90). There the triggers ask whether the user is "the player"

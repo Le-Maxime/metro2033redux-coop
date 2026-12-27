@@ -509,6 +509,7 @@ static bool scenery_changed(uint8_t* e) {
     // An empty state is 9 bytes long: a point or a path has none. The first part holds four bytes that nobody has set.
     return (s->state_n > 9 && differs(true, s->state, s->state_n, 0)) || differs(false, s->made, s->made_n, 4);
 }
+static void swap_used(bool before, bool joins);
 static uint32_t __fastcall serialize_hook(void* mgr, void* buf, uint32_t mode) {
     if (mode == 1 && local_slot() == 0) {
         // back before the old connection has timed out: the old body still has everything
@@ -520,7 +521,9 @@ static uint32_t __fastcall serialize_hook(void* mgr, void* buf, uint32_t mode) {
         ghost_update(true);
         act_replay_make();
         g_join_save = true;
+        swap_used(true, true);
         uint32_t r = g_serialize_orig(mgr, buf, mode);
+        swap_used(false, true);
         g_join_save = false;
         return r;
     }
@@ -530,7 +533,9 @@ static uint32_t __fastcall serialize_hook(void* mgr, void* buf, uint32_t mode) {
     if (!hosted) return g_serialize_orig(mgr, buf, mode);
     *g_mp_flag = 0;
     g_saving = true;
+    swap_used(true, false);
     uint32_t r = g_serialize_orig(mgr, buf, mode);
+    swap_used(false, false);
     g_saving = false;
     *g_mp_flag = 1;
     LOG_INFO("engine: hosted game save serialized: " + std::to_string(r));
@@ -727,6 +732,10 @@ static void** g_strc = nullptr;
 enum : uint8_t { RUNNING = 0, LOADING = 1, PAUSED = 2 };      // MSG_STATE payload
 static std::atomic<uint8_t> g_partner{RUNNING};               // the other game's last state
 static std::atomic<int> g_partner_died{0};                   // host: the client's player died there (MSG_DIED): 0 no, 1 yes, else 0x10000 | the body's id
+static std::atomic<bool> g_partner_dead{false};               // host: the partner's death sends both back to the last checkpoint (game_tick)
+static std::atomic<uint64_t> g_host_reloads{0};               // client: when the host said that somebody died and it goes back
+static const char* const kDiedText[] = {"Your partner died. Back to the last checkpoint.", "You died. Back to the last checkpoint."};
+static uint32_t game_clock();
 static std::atomic<bool> g_partner_here{false};               // host: a client is connected; client: never, ask g_client_world
 constexpr uint32_t kFull = 0x4C4C5546;                        // host to a third player: the reason why it is disconnected
 static std::atomic<bool> g_refused{false};                    // that player's side
@@ -2503,13 +2512,17 @@ static void game_tick() {  // every frame on the game thread: what walks or chan
     if (!ctl || !engine_client_in_session() || *(float*)(ctl + 0x308) > 0) dead_here = 0;
     else if (!dead_here) dead_here = GetTickCount64();
     else if (GetTickCount64() - dead_here > 2000) dead_here = GetTickCount64(), engine_msg_send(6 /* MSG_DIED */, ctl + 0x108, 2);
-    // Host: respawn a joiner whose body died (health float entity+0x308 <= 0), 5 s after death.
-    // shortcut: fixed 5 s, respawns on the host's spot; upgrade with a respawn point / delay setting.
+    // Host: a joiner whose body died (health float entity+0x308 <= 0) sends both back to the last checkpoint, as in the story played alone
+    // (dllmain asks engine_who_died). Except when that checkpoint is a trap for the partner: who dies twice in a row within 15 s of
+    // play gets a new body 5 s later instead, or both would go round for ever.
     // The old body goes 2 s after the new one has come: with it a script of its own per player and 30 items.
     static uint64_t dead_since[8] = {}, old_until[8] = {};
-    static uint16_t old_body[8] = {};
+    static uint16_t old_body[8] = {}, body_now[8] = {};
+    static uint32_t body_from[8] = {};  // game clock when that body came, 0 once its death is counted
+    static int quick[8] = {};           // deaths in a row that came at once
     static int of_level = 0;  // ids come again after a reload: the partner's next dead body, whose things we were about to copy, was removed as the old one
-    if (of_level != g_level_starts) of_level = g_level_starts, memset(old_body, 0, sizeof(old_body)), memset(dead_since, 0, sizeof(dead_since));
+    if (of_level != g_level_starts) of_level = g_level_starts, memset(old_body, 0, sizeof(old_body)), memset(dead_since, 0, sizeof(dead_since)), memset(body_now, 0, sizeof(body_now));
+    bool failed = false;
     uint8_t* exe = (uint8_t*)GetModuleHandleA(nullptr);
     bool server = g_players && g_mp_flag && *g_mp_flag && *(int32_t*)(exe + 0xFD5028) == 0;  // net_core local idx 0
     for (int s = 1; server && s < g_players->size && s < 8; ++s) {
@@ -2533,8 +2546,11 @@ static void game_tick() {  // every frame on the game thread: what walks or chan
         }
         if (const int died = g_partner_died.exchange(0); died && e && *(float*)(e + 0x308) > 0 && (died == 1 || died == (0x10000 | id)))
             partner_dies(e);  // shortcut: two players, so it is this one
+        if (e && id != body_now[s]) body_now[s] = id, body_from[s] = game_clock();
         if (!e || *(float*)(e + 0x308) > 0) { dead_since[s] = 0; continue; }
         if (!dead_since[s]) dead_since[s] = GetTickCount64();
+        if (const uint32_t from = std::exchange(body_from[s], 0)) quick[s] = game_clock() - from < 15000 ? quick[s] + 1 : 0;
+        if (quick[s] < 2) failed = true;
         else if (GetTickCount64() - dead_since[s] > 5000) {
             dead_since[s] = 0;
             LOG_INFO("engine: slot " + std::to_string(s) + " body " + std::to_string(id) + " is dead, respawning");
@@ -2543,6 +2559,7 @@ static void game_tick() {  // every frame on the game thread: what walks or chan
             engine_exec("@respawn " + std::to_string(s));
         }
     }
+    g_partner_dead = failed;
 }
 
 // RVA 0x6A7D70 (server, list {data, u16 capacity, u16 count}, ...) makes the copies of a spawn event from the end of its list and gives
@@ -2901,6 +2918,17 @@ using gun_starts_t = uint64_t(__fastcall*)(uint8_t*);
 static gun_starts_t g_gun_starts_orig = nullptr;
 static uint64_t __fastcall gun_starts_hook(uint8_t* item) {
     return engine_client_in_session() && gunner_of(item - 0x5F0) ? 0 : g_gun_starts_orig(item);
+}
+// RVA 0x35F430 (gun, order, handle of the target): "lock on target" of a script, meant for the soldier at a mounted gun. Scripts go on with it when he is dead, and
+// the game does not ask who sits there: gun 455 of l16_frontline fired by itself under the hands of a player. With +0x844 = 0 (nobody there) it drops the order.
+using gun_order_t = void(__fastcall*)(uint8_t*, void*, void*);
+static gun_order_t g_gun_order_orig = nullptr;
+static void __fastcall gun_order_hook(uint8_t* gun, void* order, void* target) {
+    uint32_t& mode = *(uint32_t*)(gun + 0x844);
+    const uint32_t was = mode;
+    if (gun[0x840]) mode = 0;
+    g_gun_order_orig(gun, order, target);
+    if (gun[0x840]) mode = was;
 }
 
 // RVA 0x526AA0 binds the weapon HUD's slots (array at hud+0x108, 0xB8 bytes each, count u16 at +0x112) to ammo items.
@@ -3291,6 +3319,8 @@ static void msg_handle(void* peer, const uint8_t* p, size_t len) {
         coop_run("@leave");
     } else if (type == MSG_WAIT) {
         coop_notice(kWaitHere);
+    } else if (type == MSG_DIED && !engine_hosting()) {  // from the host: who died, 1 its own player or 2 ours
+        if (n >= 1) g_host_reloads = GetTickCount64(), coop_notice(kDiedText[body[0] == 2]);
     } else if (type == MSG_DIED) {  // from the client
         LOG_INFO("coopmsg partner died");
         g_partner_died = n >= 2 ? 0x10000 | *(const uint16_t*)body : 1;
@@ -4487,17 +4517,41 @@ static void use_begins(uint8_t* g) {
     std::lock_guard<std::mutex> lk(g_act_mtx);
     if (auto it = g_owned.find(g); it == g_owned.end() || !it->second.held) g_before[g] = script_state(g, true);
 }
+static std::vector<Kept> before_use(uint8_t* g) {  // g_act_mtx held
+    auto it = g_before.find(g);
+    std::vector<Kept> state = it != g_before.end() ? it->second : std::vector<Kept>();
+    for (Kept& k : state) if (k.at == 0xC0) k.was |= *(uint16_t*)(k.block + 0xC0);  // what the story has reached since stays
+    return state;
+}
 static void use_undone(uint8_t* g) {  // game thread
     std::vector<Kept> state;
     {
         std::lock_guard<std::mutex> lk(g_act_mtx);
-        auto it = g_before.find(g);
-        if (it == g_before.end()) return;
-        state = std::move(it->second);
-        g_before.erase(it);
-        for (Kept& k : state) if (k.at == 0xC0) k.was |= *(uint16_t*)(k.block + 0xC0);  // what the story has reached since stays
+        state = before_use(g);
+        g_before.erase(g);
     }
-    script_put_back(g, state, {});
+    if (!state.empty()) script_put_back(g, state, {});
+}
+// While the host writes a checkpoint, or its world for a joiner (before = true, then false):
+// - The scripts of the partner have the engine's pins again. A save keeps the pins, but none of ours: after loading it, nothing that the
+//   partner had used by then did anything any more.
+// - In a checkpoint, what the partner is using right now, a gun or a shop, has its state from before the use. It would be in use for good,
+//   as whoever loads it finds the partner beside the host.
+static void swap_used(bool before, bool joins) {  // game thread
+    static std::vector<Kept> kept;
+    std::lock_guard<std::mutex> lk(g_act_mtx);
+    for (auto& [g, o] : g_owned) for (Link& l : o.links) *l.at = before ? l.pin : (uint8_t**)&l;
+    if (before) {
+        kept.clear();
+        for (auto& [g, o] : g_owned)
+            if (!joins && o.owner == 1 && o.held) for (const Kept& k : before_use(g)) kept.push_back(k.size ? k : Kept{k.block, 0x60, 1, k.was});
+        if (!kept.empty()) LOG_INFO("engine: what the partner is using is saved as before the use");
+    }
+    for (Kept& k : kept) {
+        uint32_t now = 0;
+        memcpy(&now, k.block + k.at, k.size), memcpy(k.block + k.at, &k.was, k.size);
+        k.was = now;
+    }
 }
 static void attack_keep(uint8_t* g, bool begins = false) {  // g_act_mtx held
     auto it = g_attacks.find(g);
@@ -7046,6 +7100,25 @@ static int bone_by_name(const Bones& b, const char* name) {  // -1: it has none
         if (const uint8_t* s = *(uint8_t* const*)(t + 16 * i); s && strcmp(name, (const char*)s + 0x14) == 0) return t[16 * i + 8];
     return -1;
 }
+static std::atomic<bool> g_guns_anew{false};  // a save was loaded
+static void guns_free() {  // host, every frame: the hands of a partner who sat at a gun when the save was written still hang on it
+    if (!g_level_running || !g_guns_anew.exchange(false)) return;
+    uint8_t* server = *(uint8_t**)((uint8_t*)GetModuleHandleA(nullptr) + 0xFBD850);  // shortcut: fixed RVA
+    std::vector<uint8_t*> hands;
+    for (int i = 0; server && i < *(uint16_t*)(server + 0x1A); ++i) {
+        uint8_t* gun = *(uint8_t**)(*(uint8_t**)(server + 0x10) + i * 16 + 8);
+        if (!gun || class_of(gun) != kMountedGun || gun[0x840]) continue;  // +0x840: the host sits there
+        Bones b;
+        for (int k = 0; k < *(uint16_t*)(gun + 0x15A); ++k)
+            if (uint8_t* x = entity_child(gun, k); x && class_of(x) == 0xB14808 && bones_of(x, &b) && bone_by_name(b, "bip01_l_hand") >= 0) hands.push_back(x);  // not the figure on l16's tank
+    }
+    for (uint8_t* x : hands) {
+        char b[96];
+        snprintf(b, sizeof(b), "engine: hands %X off gun %X, nobody sits there", *(uint16_t*)(x + 0x108), *(uint16_t*)(parent_of(x) + 0x108));
+        LOG_INFO(b);
+        detach(x);
+    }
+}
 static bool bone_numbers(const Bones& b, bool whole, limbs::Body* out) {  // false: another kind of body. Not whole: a pair of hands
     bool all = true;
     const auto find = [&](std::string name) -> uint8_t {
@@ -7121,6 +7194,9 @@ static void hands_tell() {  // every frame, game thread
     Bones b;
     XMMATRIX world;
     uint16_t what = kJustHands;
+    if (uint8_t* gun = parent_of(me); gun && class_of(gun) == kMountedGun)  // its script hangs another pair on the part that turns
+        for (int i = 0; i < *(uint16_t*)(gun + 0x15A); ++i)
+            if (uint8_t* x = entity_child(gun, i); x && !is_player(x) && bones_of(x, &b) && bone_by_name(b, "bip01_l_hand") >= 0) e = x;
     if (e && (*(uint32_t*)(e + 0x10C) & 0x202) == 2 && bones_of(e, &b)) {
         world = place_of(e);
         if (on = parent_of(e); on && is_player(on)) on = nullptr;
@@ -7778,6 +7854,19 @@ static bool anim_follows(uint8_t* a, const ActKey& k, unsigned code, const std::
     return false;
 }
 
+// The engine keeps a frame's attach and detach requests in two queues, net core +0xE0 and +0x108, and works off the detaches first
+// (RVA 0x6A3D90, then 0x6A4920). A joiner gets an attach and the detach that came seconds after it in one frame and was left with a thing
+// that hung on (l36: Miller and the car's gun). So a detach drops what waits to attach the same thing.
+static void drop_attach(uint8_t* e) {
+    uint8_t* net = *(uint8_t**)((uint8_t*)GetModuleHandleA(nullptr) + 0xFBD850);
+    while (_InterlockedCompareExchange((long*)(net + 0xD8), -1, 0)) YieldProcessor();  // the queue's lock
+    for (int i = 0; i < *(uint16_t*)(net + 0xEA); ++i) {  // 0x60 bytes each, +0x38 the thing's handle, the engine skips an entry without one
+        uint8_t*& h = *(uint8_t**)(*(uint8_t**)(net + 0xE0) + i * 0x60 + 0x38);
+        if (h && *(uint8_t**)h == e + 0xA0) _InterlockedDecrement((long*)(h + 8)), h = nullptr;
+    }
+    _InterlockedExchange((long*)(net + 0xD8), 0);
+}
+
 // Client, game thread: run the host's action on our copy of the block. What the host's own player script does, we do to
 // our player, plus to our copy of the host's player if it shows (actions/player/ always means the local player).
 static void act_run_local(const std::string& args) {
@@ -7844,6 +7933,8 @@ static void act_run_local(const std::string& args) {
         // An effect that the level hangs on "the player" goes to each game's own, a prop (l19: the child on the back) to the host.
         if (const int id = name == "actions/entity/attach" ? act_target_id(o, 0) : -1; id >= 0)
             if (uint8_t* e = entity_by_id(id); e && class_of(e) == 0xA69168) g_player_is = host_body();
+        for (int i = 0, id; name == "actions/entity/detach" && (id = act_target_id(o, i)) >= 0; ++i)
+            if (uint8_t* e = entity_by_id(id)) drop_attach(e);
         if (at_host) g_player_is = host_body(), player_changes(*(uint8_t**)(o + 0x10), false, false);
         if (!act_call(f, o)) LOG_ERROR(std::string("act host ") + kActSlotName[code] + act_str(name, mine) + " failed");
         blends_forward(age / 1000.0f);
@@ -8013,6 +8104,7 @@ static uint64_t __fastcall cam_update_hook(uint8_t* mgr) {
     falls_update();
     loot_update();
     stills_update();
+    guns_free();
     ghost_update();
     attack_update();
     use_sides_back(false);
@@ -8102,6 +8194,7 @@ static uint64_t __fastcall load_save_hook(void* engine, void* name, void* stream
         const uint64_t r = g_load_save_orig(engine, name, stream, flags);
         g_kit = std::move(g_kit_next), g_kit_next.clear();  // after the load: it starts the world anew ("creating main scene")
         loot_begin(std::move(g_loot_next)), g_loot_next.clear();
+        g_guns_anew = !g_client_world;
         return r;
     }
     LOG_INFO("engine: save not loaded, its level is gone");
@@ -8390,7 +8483,9 @@ static void install_netframe_counter() {
     if (memcmp(exe + 0x278F40, "\x48\x8B\xC4", 3) != 0 || MH_CreateHook(exe + 0x278F40, (LPVOID)&bullet_hook, (LPVOID*)&g_bullet_orig) != MH_OK ||
         MH_EnableHook(exe + 0x278F40) != MH_OK ||
         memcmp(exe + 0x3605E0, "\x48\x89\x5C\x24\x08\x57\x48\x83\xEC\x20\x48\x8B\x81\xD0\xFE\xFF\xFF", 17) != 0 ||
-        MH_CreateHook(exe + 0x3605E0, (LPVOID)&gun_starts_hook, (LPVOID*)&g_gun_starts_orig) != MH_OK || MH_EnableHook(exe + 0x3605E0) != MH_OK)
+        MH_CreateHook(exe + 0x3605E0, (LPVOID)&gun_starts_hook, (LPVOID*)&g_gun_starts_orig) != MH_OK || MH_EnableHook(exe + 0x3605E0) != MH_OK ||
+        memcmp(exe + 0x35F430, "\x48\x89\x5C\x24\x10\x48\x89\x6C\x24\x18\x56\x57\x41\x56\x48\x83", 16) != 0 ||
+        MH_CreateHook(exe + 0x35F430, (LPVOID)&gun_order_hook, (LPVOID*)&g_gun_order_orig) != MH_OK || MH_EnableHook(exe + 0x35F430) != MH_OK)
         LOG_ERROR("engine: bullet hooks failed: the partner's mounted gun hits nobody, and those of soldiers fire differently in the two games");
     if (auto sj = find("40 55 56 41 54 41 55 41 56 48 8D 6C 24 C9 48 81 EC D0 00 00 00 4C 8D B1 88 01 00 00 4C"))
         if (MH_CreateHook((LPVOID)*sj, (LPVOID)&send_job_hook, (LPVOID*)&g_send_job_orig) == MH_OK) {
@@ -8468,10 +8563,17 @@ std::string engine_stats() {
            " local_idx=" + std::to_string(g_players ? *(int32_t*)((uint8_t*)g_players - 0x18 + 8) : -2) + slots_str();
 }
 
-bool engine_host_dead() {
+int engine_who_died() {
     uint8_t* e = controlled();
-    return g_mp_flag && *g_mp_flag && local_slot() == 0 && e && (*(float*)(e + 0x308) <= 0 || death_menu());
+    if (!g_mp_flag || !*g_mp_flag || local_slot() != 0 || !e) return 0;
+    return *(float*)(e + 0x308) <= 0 || death_menu() ? 1 : g_partner_dead ? 2 : 0;
 }
+void engine_tell_death(int who) {
+    const uint8_t body = (uint8_t)who;
+    coop_notice(kDiedText[who == 1]);
+    engine_msg_send(MSG_DIED, &body, 1);
+}
+bool engine_host_reloads() { return g_host_reloads && GetTickCount64() - g_host_reloads < 30000; }
 bool engine_hosts_here() { return engine_hosting() && g_hosted_start == g_level_starts; }
 bool engine_client_in_session() {
     return !g_host_gone && g_mp_flag && *g_mp_flag && local_slot() >= 1 && g_players->size >= 2 && controlled();

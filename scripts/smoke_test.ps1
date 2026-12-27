@@ -1,19 +1,19 @@
 # Two-instance smoke test with pass/fail checks (no human needed). Uses the fast-start save (see README).
-# usage: smoke_test.ps1 [-Save coop_start] [-Wait 105] [-Respawn] [-Launcher | -Steam]
+# usage: smoke_test.ps1 [-Save coop_start] [-Wait 105] [-Death] [-Launcher | -Steam]
 # -Launcher (the default): start both through MetroCoopLauncher.exe; the DLL hosts/joins by itself (mode in the ini).
 # -Steam: as -Launcher, but the two meet in a Steam lobby (stand-in for Steam, target steam_mock) and all packets go
 # through it, 40 ms each way and 1 % lost.
-# -Respawn (needs an armed save, e.g. -Save coop_l19): the host shoots at the client's body, which must do nothing, then the
-# test kills that body and the checks include the automatic respawn. Needs $env:METRO_HOST_DIR / $env:METRO_CLIENT_DIR like run_test.ps1. Exit code 0 = all passed.
-param([string]$Save = 'coop_start', [int]$Wait = 105, [switch]$Respawn, [switch]$Launcher, [switch]$Steam)
+# -Death (needs an armed save, e.g. -Save coop_l19): the host shoots at the client's body, which must do nothing, then the
+# test kills that body and both have to be back at the checkpoint. Needs $env:METRO_HOST_DIR / $env:METRO_CLIENT_DIR like run_test.ps1. Exit code 0 = all passed.
+param([string]$Save = 'coop_start', [int]$Wait = 105, [switch]$Death, [switch]$Launcher, [switch]$Steam)
 $ErrorActionPreference = 'Stop'
 $start = Get-Date
 $boot = "@wait_log playing video 30;@wait 1;@pad 1000 0 0 200;@wait 2;@pad 0010 0 0 200;@wait 2;@pad 1000 0 0 200;@wait 2;" +
         "gameload $Save;@wait_log load save bin 30;@wait 1;@finish_load;@wait 1;@unpause_all;@wait 4"
 # host strafes 2 s about 40 s after hosting
-# -Respawn: ~25 s after the strafe the host turns to slot 1's body and fires 3 s; then health -1; respawn 5 s after death
-$kill = if ($Respawn) { ";@wait 20;@aim s1 3000;@wait 4;@pad 0 0 0 3000 0 0 0 255;@wait 4;@poke s1 308 4 BF800000" } else { "" }
-if ($Respawn -and $Wait -lt 150) { $Wait = 150 }
+# -Death: ~25 s after the strafe the host turns to slot 1's body and fires 3 s; then health -1; both play again about 15 s later
+$kill = if ($Death) { ";@wait 20;@aim s1 3000;@wait 4;@pad 0 0 0 3000 0 0 0 255;@wait 4;@poke s1 308 4 BF800000" } else { "" }
+if ($Death -and $Wait -lt 165) { $Wait = 165 }
 if ($Steam) {  # Esc closes the lobby page, which opens by itself and would take the host's input
     $env:METRO_COOP_MOCK_NET = '40 1'
     & "$PSScriptRoot\set_ini.ps1" host "exec_on_start=$($boot -replace 'gameload', '@steam create;@wait 2;@key 01 100;@wait 13;gameload');@wait 55;@pad 0 -32000 0 2000$kill;@wait 60" exec_delay_s=0 | Out-Null
@@ -52,21 +52,21 @@ $checks = [ordered]@{
     'host spawned a body for slot 1'        = [bool](Select-String "$hd\metro_coop.log" -Pattern 'spawn_player \d+ entities, root new id' -Quiet)
     'slot 1 linked on both sides'           = $hl[1].st -eq 5 -and $cl[1].st -eq 5 -and $hl[1].id -eq $cl[1].id
     'client controls its body'              = $cb.Count -and $cb[-1] -match "ctl=$($cl[1].id)@"
-    'host moved and the client saw it'      = $c0[0] -and $cl[0] -and [math]::Abs($cl[0].z - $c0[0].z) + [math]::Abs($cl[0].x - $c0[0].x) -gt 0.5
+    'host moved and the client saw it'      = $c0[0] -and @($cb | ForEach-Object { (Slots $_)[0] } | Where-Object { $_ -and [math]::Abs($_.z - $c0[0].z) + [math]::Abs($_.x - $c0[0].x) -gt 0.5 }).Count
     'slot 0 position equal on both sides'   = Near $hl[0] $cl[0]
     'slot 1 position equal on both sides'   = Near $hl[1] $cl[1]
     'no errors in the logs'                 = -not (Select-String "$hd\metro_coop.log", "$cd\metro_coop.log" -Pattern '\[ERROR\]' -Quiet)
     'the client never hosts a game itself'  = -not (Select-String "$cd\metro_coop.log" -Pattern 'hosting again|net_host' -Quiet)
     'the client has the tasks on its map'   = [bool](Select-String "$cd\metro_coop.log" -Pattern 'engine: tasks on our map' -Quiet)
 }
-if ($Respawn) {
+if ($Death) {
     $eids = @(Select-String "$cd\engine.log" -Pattern '\[net\] pid==1, eid==(\d+)' | ForEach-Object { [int]$_.Matches[0].Groups[1].Value })
     $checks['shots at the other player do nothing'] = [bool](Select-String "$hd\metro_coop.log" -Pattern 'a shot flies through the other player' -Quiet) -and
         -not ($cb -match ' h=0\.(?!00)')  # never less than full health, until the test takes all of it
-    $checks['old body removed'] = [bool](Select-String "$hd\metro_coop.log" -Pattern 'removing the old body' -Quiet)
-    $checks['host saw the body die and respawned it'] = [bool](Select-String "$hd\metro_coop.log" -Pattern 'is dead, respawning' -Quiet)
-    $checks['client got a second body'] = $eids.Count -ge 2 -and $eids[-1] -ne $eids[0] -and
-        $cl[1].id -eq ('{0:X}' -f $eids[-1])
+    $checks['both were told who died'] = [bool](Select-String "$hd\metro_coop.log" -Pattern 'notice: Your partner died' -Quiet) -and
+        [bool](Select-String "$cd\metro_coop.log" -Pattern 'notice: You died' -Quiet)
+    $checks['the host loaded the checkpoint again'] = @(Select-String "$hd\metro_coop.log" -Pattern 'spawn_player \d+ entities, root new id').Count -ge 2
+    $checks['the client is in it with a new body'] = $eids.Count -ge 2 -and $cl[1].id -eq ('{0:X}' -f $eids[-1])
 }
 $fail = 0
 foreach ($k in $checks.Keys) { $ok = [bool]$checks[$k]; if (-not $ok) { $fail++ }; "{0}  {1}" -f ($(if ($ok) { 'PASS' } else { 'FAIL' })), $k }

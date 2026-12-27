@@ -34,8 +34,11 @@ void engine_save_chosen(const char* save);
 // Level starts seen since engine_init ("loader_finish: mapstate_running"; the main menu counts as one).
 int engine_level_starts();
 
-// Host of a network game whose own player is dead (health entity+0x308 <= 0).
-bool engine_host_dead();
+// Host: who is dead, so that both have to go back to the last checkpoint. 0 nobody, 1 our own player, 2 the partner.
+int engine_who_died();
+// Host: says so on both screens. Client: whether the host has said so lately, then it is about to be gone for a while.
+void engine_tell_death(int who);
+bool engine_host_reloads();
 // Client in a network game with its own controlled body (false once the host is gone).
 bool engine_client_in_session();
 // Client: the host turned us away, it has a partner already. True once.

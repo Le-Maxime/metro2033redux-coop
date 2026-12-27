@@ -39,10 +39,10 @@ What works:
 - **Air and light**: each player has a mask and filters of their own, and they run out as in the story. Each sees the other one wear
   the mask, with the same cracks, and it can break. Both have their own torch, lighter and night vision goggles.
 - **Vehicles**: handcar, railcar, trolley, trains and lifts move in step in both games. Either player can take a mounted gun, and the
-  other one sees where it points and what it fires.
+  other one sees them hold it, where it points and what it fires.
 - **Level changes**: the partner follows into the next level without doing anything. The video at the end of the story plays for both.
-- **Death**: the partner is back after 5 seconds. When the host dies, both go back to the last checkpoint, which takes about
-  20 seconds. The partner's game stands still until then.
+- **Death**: when either player dies, both go back to the last checkpoint, as in single player. Both read who it was, and play
+  again after about 15 seconds.
 - **Saves**: the host's checkpoints go to a save of their own. The partner's game writes none.
 - **Friends see what you play**, with nothing to set up: Discord shows the level, co-op or single player, and how many of two are
   in. Steam shows the same under "View game info" and puts the two players into one group in the friends list. F7, SETTINGS switches
@@ -53,8 +53,10 @@ Known limits:
 - Two players. More has not been tried.
 - The story follows the host: a scene that begins when somebody walks into a place waits for the host.
 - No slow motion. The other player's night vision goggles, map and lighter are not drawn.
-- All 27 story levels start for both players. A script that steers two test players has played the first 16 of them, up to 9 minutes
-  each and four to their end; nobody has played the whole story yet. Expect scripts in the middle of a level that treat the partner badly.
+- All 27 story levels start for both players. A script that steers two test players has played all of them, up to 9 minutes each and six
+  to their end; nobody has played the whole story yet. Expect scripts in the middle of a level that treat the partner badly.
+- In a checkpoint that v0.2.0 or older has written, doors, switches or guns that the partner had used may no longer work. The next checkpoint
+  does not repair them, the next level does.
 
 [docs/FINDINGS.md](docs/FINDINGS.md) has the engine facts behind this, with what is verified and what is not.
 
@@ -105,12 +107,12 @@ Self-checks: `cmake --build build --config Release --target lan_test steam_mock 
 2. Set `METRO_HOST_DIR` and `METRO_CLIENT_DIR` to the two folders.
 3. Make the save the test starts from, once: start a new game with one copy, play the intro of `l01_hunter`, and enter the
    console command `gamesave coop_start` (or put it into `metro_coop\cmd.txt`, see below).
-4. Run the smoke test. It starts both copies, plays, and checks 11 facts from the logs, 15 with `-Respawn`:
+4. Run the smoke test. It starts both copies, plays, and checks 11 facts from the logs, 15 with `-Death`:
 
    ```
    scripts\smoke_test.ps1 -Steam                              # mod as dinput8.dll, lobby, invite, packets over the stand-in
    scripts\smoke_test.ps1                                     # join by address
-   scripts\smoke_test.ps1 -Save <save> -Respawn               # a save with a gun: the host also shoots the partner
+   scripts\smoke_test.ps1 -Save <save> -Death                 # a save with a gun: the host shoots at the partner, then the partner dies
    ```
 
 The scripts use `MetroCoopLauncher.exe`, which starts a second copy next to the first (the game allows one) and loads

@@ -297,7 +297,7 @@ static DWORD WINAPI main_thread(LPVOID) {
     if (cfg.mode == "host" && GetEnvironmentVariableA("METRO_COOP_LOAD", load, sizeof(load)))
         exec.push("@pass_title;gameload " + std::string(load) + ";@wait_log mapstate_loaded_and_waiting 30;@wait 1;@finish_load");
     if (!auto_done) LOG_INFO("mode: " + cfg.mode);
-    uint64_t dead_since = 0;    // host: its player is dead
+    uint64_t dead_since = 0;    // host: its player or the partner's is dead
     int hosted_level = 0;       // host: level starts counted when this game last hosted
     bool in_session = false;    // client: in a session that nobody ended, so join again when the host is gone
     uint64_t join_until = 0;    // client: keep asking the host until then
@@ -340,15 +340,13 @@ static DWORD WINAPI main_thread(LPVOID) {
                 exec.push("@wait 1;@host");
             }
         }
-        // Host died: load the newest save, a checkpoint this game wrote while hosting ("coop_auto_save", written loadable
-        // since FINDINGS 6) or "coop_session" (written by @host). The client loses the host and joins again (below).
-        // shortcut: a down/revive system may replace this later.
-        if (engine_host_dead()) {
-            if (!dead_since) dead_since = now;
-            if (now - dead_since > 4000) {
-                coop_notice("You died. Loading the last checkpoint.");
-                run("@reload");
-            }
+        // Host: a player died, either of the two. Both go back: load the newest save, a checkpoint this game wrote while hosting
+        // ("coop_auto_save", written loadable since FINDINGS 6) or "coop_session" (written by @host). The client loses the host and
+        // joins again (below).
+        // shortcut: no way to help a dying partner; a down/revive system would go in here.
+        if (const int who = leaving ? 0 : engine_who_died()) {
+            if (!dead_since) dead_since = now, engine_tell_death(who);
+            if (now - dead_since > 4000) run("@reload");
         } else dead_since = 0;
         // Host: a story level change ("change_map") keeps the network session but loads a new level, so host again
         // there (new "coop_session" save, slot 0 linked to the new level's player). The client follows, see below.
@@ -374,10 +372,11 @@ static DWORD WINAPI main_thread(LPVOID) {
             if (now - follow_since > 240000) in_session = false, join_until = now + 180000;
         } else if (engine_client_in_session()) in_session = !leaving, join_until = 0;
         else if (in_session) {  // the host is gone without a goodbye: it loads its last checkpoint, or it crashed
-            coop_notice("The host's game is gone. You join again as soon as it is back.");
+            const bool died = engine_host_reloads();
+            if (!died) coop_notice("The host's game is gone. You join again as soon as it is back.");
             in_session = answered = false;
             join_until = now + 180000;
-            asked = now;
+            asked = died ? now - 5000 : now;  // it is back within seconds, and one "connect" keeps knocking for 6.4 s
         }
         // partner in a Steam lobby: the host's level runs, so join it once nothing else is going on here
         if (steam_host_runs() && !join_until && !in_session && !engine_client_in_session() && !engine_level_following() &&

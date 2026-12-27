@@ -46,7 +46,7 @@ While you play
 - A monster or a trap grabs the one it catches. Tap the use key (E) to get free, as in the story.
 - Both of you can take an enemy from behind: V kills, E knocks out.
 - A friend who joins for the first time gets a copy of what the host carries. From then on each of you has your own things. The
-  friend keeps them in the next level, after a death, and when you go back to a checkpoint.
+  friend keeps them in the next level, and gets back what they had when you go back to a checkpoint.
 - Where the air is bad each of you needs a gas mask and puts it on (G). When the host already wears one, the friend's new body
   puts it on by itself. Filters run out: change yours with T, and look for new ones. Each of you has your own.
 - Each of you takes your own: what you pick up disappears for you only, and your friend still finds it there. That goes for things on
@@ -54,8 +54,7 @@ While you play
 - When one player opens the pause menu, the game stands still for both.
 - When the host reaches the next level, the friend follows without doing anything. The host presses a key when the loading
   screen asks for one; until then the friend's game waits.
-- When the friend dies, a new body appears next to the host after 5 seconds. When the host dies, both go back to the last
-  checkpoint, which takes about 20 seconds. The friend's game stands still until then.
+- When one of you dies, both of you go back to the last checkpoint, as in single player. After about 15 seconds you play again.
 - Friend: F8, or GO TO MY PARTNER in the co-op menu, takes you to the host. Use it when you are stuck, or behind a door that
   has closed. It happens by itself when you are more than 60 m away for 6 seconds.
 - To stop: F7, LEAVE THE SESSION, or quit in the game's pause menu. When the host leaves, the session ends for both.
