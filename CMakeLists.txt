@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(metro2033redux_coop VERSION 0.1.0 LANGUAGES C CXX)
+project(metro2033redux_coop VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -38,6 +38,9 @@ target_link_libraries(steam_test PRIVATE minhook ws2_32)
 
 # Self-check of what Discord gets: build it, then run build\Release\presence_test.exe
 add_executable(presence_test EXCLUDE_FROM_ALL tests/presence_test.cpp src/logger.cpp)
+
+# Self-check of the pose that the other player's hands get: build it, then run build\Release\limbs_test.exe
+add_executable(limbs_test EXCLUDE_FROM_ALL tests/limbs_test.cpp)
 
 # For tests: starts a second copy of the game next to the first and loads the DLL; goes into <game dir>\metro_coop\
 add_executable(MetroCoopLauncher WIN32 injector/launcher.cpp)

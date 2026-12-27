@@ -105,18 +105,18 @@ size}`, +0x168 networked entities, +0x1CB difficulty (0 to 5, 3 and up = ranger)
   (crash RVA 0x39A2FD). The hook returns null instead, but only while networked.
 
 ### 1.4 Our own messages (verified)
-Packets with the prefix `FE 'M' 'C' '1'` and a type byte travel on the engine's connection, channel 0 (15 to 18 and 20: unsequenced). All are reliable
-except types 15 to 18 and 20, which come again and again. The hook on `enet_host_service` (RVA 0x9410E0) takes them out before the
+Packets with the prefix `FE 'M' 'C' '1'` and a type byte travel on the engine's connection, channel 0. All are reliable
+except types 15 to 18, 20, 25, 26 and 28 (unsequenced), which come again and again. The hook on `enet_host_service` (RVA 0x9410E0) takes them out before the
 engine sees them. The hook on `enet_peer_send` (RVA 0x93DB60) sends them before the engine's state of the world (1.2), so they come
 after the events they may refer to.
 
 | type | content |
 |---|---|
-| 1, 2 | ping with the sender's game clock, pong |
+| 1, 2 | ping with the sender's game clock and `kCoopProtocol`, pong. Another number, or none, ends the session with a message: a typed address can lead to any version |
 | 3 | a script action the host ran (7.2); from either side, what a player's own script does to somebody else (3.5) |
 | 4 | the host's new level is ready (5) |
 | 5 | what this game is doing: running, loading, paused (4.1) |
-| 6 | a script killed the client's player (3.3) |
+| 6 | the client's player died in its own game, with the id of the body (3.3) |
 | 7 | script actions for a client that joins late, with their age (7.2) |
 | 8 | goodbye: the player leaves on purpose |
 | 9 | a key that a script waited for (7.7) |
@@ -136,8 +136,11 @@ after the events they may refer to.
 | 23 | where this player left a thing that it took another one for (9.3) |
 | 24 | the story handed this thing to a player: hang it there too, and does the other player get one as well, as a copy or because it melts (9.7) |
 | 25 | which second of their motion things are at that a script moves: vehicles, trains, lifts, all that swings (7.5) |
+| 26 | where this player's hands are and what they hold on to, 30 times a second while its own game shows a gesture (7.14) |
+| 27 | which things of the level are for which player only (9.8) |
+| 28 | the ladder this player is on, 10 times a second (8.4) |
 
-### 1.5 Steam (verified with a stand-in for Steam; the last point with a real account)
+### 1.5 Steam (verified with a stand-in for Steam; the last two points with real accounts)
 - The game loads `steam_api64.dll` itself and takes its functions by name. Its object at RVA 0xFBD768 holds them: +8 type
   (1 = Steam), +0x70 RunCallbacks, +0x80 RegisterCallback. The byte at RVA 0xFBDFAF says that Steam works.
 - RVA 0x66B730 calls `SteamAPI_RunCallbacks` every frame, from the main loop (0x662C50) and from the loader (0x69CBB0,
@@ -155,8 +158,9 @@ after the events they may refer to.
   on: a game that is not running is started with `+connect_lobby <id>`, a running one gets callback 333; the answers to
   `CreateLobby` and `JoinLobby` are call results; `GetLobbyMemberData` is null for a player who just left.
 - One real account, 2026-12-26: a lobby is there 0.25 s after CREATE LOBBY, the friends are listed, Steam's overlay works, and a level
-  runs as the host's. The host's ENet listens on 127.0.0.1 only, so Windows Firewall asks nothing. Unknown until a second real
-  player joins: an invite that is accepted, the line through Steam's relays.
+  runs as the host's. The host's ENet listens on 127.0.0.1 only, so Windows Firewall asks nothing.
+- Two real accounts on two PCs over the Internet, the same day: the partner was in the friend's lobby 0.2 s after joining, `l00_intro` began for both, and in 3 minutes the
+  connection was never lost. Unknown: how long a packet takes through Steam's relays, the mod did not note it.
 
 ### 1.6 What friends see
 - Discord's app takes JSON on the pipe `\\.\pipe\discord-ipc-0` (up to 9). A frame is the kind (u32: 0 hello, 1 message, 2 goodbye,
@@ -219,6 +223,9 @@ too often. Offsets from the entity:
 - Derived: attaching and detaching tell the thing through its vtable: +0xA20 before and +0xA30 after an attach, +0xA28 and +0xA38 for a detach. If a bone is
   set (+0x120 other than 0xFFFF) it is +0xA40, +0xA48, +0xA50 and +0xA58 instead. The parent hears +0xA10 (came) and +0xA18 (left). Items only handle the four
   without a bone, so a thing that hangs on a bone when it is detached stays in the list of its inventory.
+- Verified: what has a parent and no bone is inside it: in a box, or in a pocket. Rounds, medkits and the like that come into the pockets of a dead man melt into
+  what he has of that sort (one thing, twice the number). A thing on a bone never gets into the inventory (0x2618B0) and stays by itself.
+- Verified: vtbl+0xA20 (items: 0x21E530) hides a thing and takes its physical part away, +0xA38 shows it again. Hidden when a save is written means hidden after loading.
 
 ### 2.3 Removing (verified)
 RVA 0x6A9710 `(g_server, handle*, 0)` removes an entity with its children on both sides. The host uses it for the body of a
@@ -364,6 +371,10 @@ is already gone (crash RVA 0x74C6CB); a hook checks the table first.
 - Verified: the list ends with the entity itself, its children come before it. 0x6BA940 copies the list and empties it. Each game
   makes the things from the end of the list and stops at the first source it does not have. The sources may come from different
   bodies or lie loose, which is how a new body gets its own things (3.1).
+- Verified: 0x6A85C0 (server, &source, &parent, &made, _, _, u8, u16 id, u8 no_bone) copies one thing. The topmost one of a copy loses the bone it hung on (0x6A7D70
+  passes no_bone = 1), so the copy of a thing in a box lay unseen in the middle of that box. The mod leaves the bone when the copy goes where its source is.
+- Verified: what makes, uses and hits things waits in one queue (net_core+0x108, 24 bytes each: u16 number, u32 type, u32 time, pointer; count +0x112; type 4 makes
+  things, 7 uses one). 0x6B2490 works through it strictly in order in both games: a copy that was queued before a use is there when the use comes.
 - A stream is an archive of 0xB8 bytes (constructor RVA 0x50C30, vtable 0xE28D20) on a buffer from 0x3C900, joined by 0x6BB3A0
   (&archive, &buffer, 1 = write, flags, dictionary); without a dictionary and with flag 0x10 it holds names as text and fits into
   a file. 0x6A6760 writes an entity with its header, 0x6A8A10 makes one from it.
@@ -443,6 +454,11 @@ is already gone (crash RVA 0x74C6CB); a hook checks the table first.
   bone that the animation hides (CE03 in `l21_nazi_outpost`), stayed dark for a partner who came later. The mod writes what was asked (13 bytes at 0x31E26B).
 - A lamp can have a master (handle at +0x450). In its first frame (0x31E2E0) it takes over the master's state, after a load in single player too: a searchlight
   of `l16_frontline` (D706) that a script had put out is lit again for a partner who comes later. Left as it is.
+- A player's head lamp: `player_torch` (vtable RVA 0xA6E848, link player+0x1760) on the head bone, with a plain lamp `torch_podsvet` for what is near. Update
+  0x3226D0, switch vtbl+0xE60 = 0x322FF0. Its light (+0x480): place +0x24, direction +0x30, up +0x3C. Only the level's own player's shines from the camera
+  (0x1F4DE0), the other one's from the head. Compared side by side, the partner's lamp lights the same wall in the host's game.
+- Its battery is the float +0x480 of the charger. Holding F pumps it up (0x272B90), but not while it is full (0x1BB220). Each game knows only its own player's battery,
+  so the other player's lamp never gets darker.
 - Sounds: classes with 0x74B220 at vtbl+0xBA0 keep what they play at +0x258 (0x38 bytes each, count u16 +0x262), what waits at +0x248 (count +0x252).
 - Effects: classes with 0x74BFB0 at vtbl+0xD88 have one of their own: name +0x2A8, what plays +0x2A0 (byte +0x154 plays, +0x155 is about to end). All
   others are the level's: two rings of 512 records of 0x70 bytes at level+0x2E0 and +0xE2F0 (first index, -, count, then the records from +0x10: matrix,
@@ -488,8 +504,8 @@ is already gone (crash RVA 0x74C6CB); a hook checks the table first.
 - The network class draws every gun it takes in, so a new body holds all of them at once: the "two weapons" picture.
   `holster_stray` puts them away 0.3 s after the body has come (an item that is not the current one but has entity+0x5B8 set
   gets vtbl+0xE8 and +0x240).
-- The state byte (inv+8): bits 0 to 4 the slot in hand (22 = none), 0x20 mask on, 0x40 seen on the partner's copy, unknown. Taken over from the network by
-  RVA 0x25DB20.
+- The state byte (inv+8): bits 0 to 4 the slot in hand (22 = none, 7 = medkit, 11 = knife, 12 = charger, 16 = the third gun), 0x20 mask on, 0x40 seen on the
+  partner's copy, unknown. Taken over from the network by RVA 0x25DB20, vtbl+0x2F8 of the network class. A value set by hand is gone with the next update.
 - Its guns have the slot of their type, not the one they had on the host: two rifles share slot 2, and a key finds only the
   first. The mod deals the slots anew (9.3). After a death, a checkpoint or a level change the partner's guns had changed keys that way. The host now tells the slot each
   gun had on the old body and which one was in hand (message 19: bits 0 to 9 rounds, 10 to 14 slot, +8 = in hand). The new body's game sets the slots, the number of the slot
@@ -527,6 +543,11 @@ is already gone (crash RVA 0x74C6CB); a hook checks the table first.
   when the host's is on: RVA 0x1E4BB0 tells whether a player wears it (mask+0x658 = 3), 0x272C50 is the mask key. Verified in
   `l27_archives` after joining and after a respawn; it takes 5 to 7 s, because the key is refused while the weapon comes up.
 - The engine's own slot reset (RVA 0x6B8E30) makes the client reload the level and crashed. Not used.
+- The network can't bring a dead player back: a player's own update takes the host's value for its health (RVA 0x1E21AA to 0x1E21CF)
+  only while its own health (+0x308) is above 0. So a client whose player died in its own game only would lie there for ever; after 2 s it
+  tells the host (message 6), which replaces the body. Verified six times in a row (`owndeath.sh`).
+- A test tool that writes health into a player who has just died does bring it back, and the game then crashes at RVA 0x2F13D7 (called from
+  0x2F14E0; brain+0x890 is null by then). Seen twice, both times while such a tool ran.
 - Right after a respawn the weapon's HUD view can be created twice (RVA 0x2496A0 returns none, used at 0x249390). Seen
   once; the guard's branch has not been seen running.
 
@@ -772,6 +793,11 @@ How it travels:
   a good frame to change over, so the same motion ran 0.1 to 1.7 s apart, and after a late join up to 21 s. Once a second the host
   now tells the second of every script motion (message 16). Up to 1 s off the client catches up in steps of 0.1 s, else it
   jumps. `l11_dry`: the same motion within 0.3 s for 96 % of the time.
+- For 0.3 to 1 s after a change of motion the player of a motion has the number of the new one, but second and length of the old one, and stands still (flag 1 is
+  clear) while the two blend. The host told that old second, and the client's people jumped 5 to 11 s ahead and a second later back again. And where the client had
+  to go back to before the start of a loop it began at 0, once a second. Now only a motion that runs counts, and a loop goes on from its end. The same second of
+  the same motion in both games: `l04_riga` 100 % of the time (31 people), `l19_defence` 99.6 % (32), `l00_intro` 99.9 % (14), and 97 % over a line with 35 +- 25 ms
+  each way and 4 % loss. In a fight in `l21_nazi_outpost` one soldier filmed from the same spot in both games did the same in all pictures.
 - "Loops" is bit 7 of the message's second dword. For people RVA 0x513850 then uses the same bit for "is shooting" (read in
   0x513930), so on the client every looping motion of a person stopped at its end. The host now sends it in bit 15 as well, which
   is free.
@@ -1063,12 +1089,13 @@ Fire, water, gas and the like are zones that every player's own scripts ask abou
 
 ### 7.12 Webs and the lighter (verified on `l12_ghosts` and `l32_cave`)
 - The lighter belongs to the map: the map key takes both out, "aim" lights it. Byte player+0xF9E says it burns; RVA 0x270200 (player, on) sets it and tells
-  the triggers `triggers/player/is milestone` (vtable RVA 0xBC0F30) that wait at that body. Nothing of it reaches the other game: the other player sees the
-  pose, but no map, no lighter and no flame.
+  the triggers `triggers/player/is milestone` (vtable RVA 0xBC0F30) that wait at that body. The other player sees the hands
+  go up (7.14), but no map, no lighter and no flame.
 - Webs one walks through (`web_prog*`, class vtable RVA 0xA7D7A0) keep a list of who touches them (+0x758, count u16 +0x762). RVA 0x37BA10, every third frame,
   takes the first player in it, asks whether the lighter burns and the player faces the web, and calls 0x37B6A0 (web, quiet): it burns, once (+0x776). Its
   script hears that through `triggers/entity/web burn` (vtable RVA 0xBC7F10): seven spiders run. The partner's lighter burns in the partner's game only, so
   that game reports the web (message 22) and the host sets it on fire. Only the host removes it.
+- A web slows down the player who is in it: the limit for walking drops to 0.40 (derived). Each game does that for its own player.
 - Webs that bar the way (`web_obst_start_*`, 14 in the two levels) need the player in their zone, facing them, with the lighter lit. Each game asks for its own
   player, and the host runs the script.
 
@@ -1085,6 +1112,37 @@ Fire, water, gas and the like are zones that every player's own scripts ask abou
 - The engine shows a subtitle when a voice starts (0x8B0E10) and ends it with the voice (0x8B3DD0), in each game for the sounds that it plays. Console variable
   `_show_subtitles` (RVA 0xF450D0), manager at RVA 0xFBD818: text +0x210, shown until +0x258. In `l04_riga` both games showed the same 9 lines in 65 s, 0.04 s
   apart at most.
+
+### 7.14 The other player's hands (verified)
+What a player does with bare hands (a wheel, a switch, a door, a case) was seen in its own game only: the script draws a pair of first-person hands. The other
+player saw a body in front of the wheel that let its arms hang.
+- The hands of a script: link player+0x1740, class vtable RVA 0xA70490, model `dynamic\hud\34_hand\hud`, 96 bones. They are drawn during the action only, and most
+  scripts hang them on the thing.
+- The hands on a gun are another model (`dynamic\hud\hand\hand_sviter`, 56 bones): the first of the list `*(player+0x12A8)`+8, there +8 = view (vtable RVA 0xB90C30),
+  skeleton at view+0x10. Its bones are in the axes of the camera (RVA 0xFC1170: place, ahead, up, 4 floats each). Its animator is the simple kind (7.3), whose
+  pointers to the playing motions lie at +0xF8 itself. Shots, reloading and the knife the body shows by itself (7.3). Not so the lighter and the map, mask and filter,
+  the charger, the watch, the goggles, pumping up a gun: the mod knows these by the names of the motions (`zazigalka`, `gasmask`, `dynamo`, `_time`, ...).
+- The skeleton of a person: +0x50 = 0x90 bytes per bone, a 3x4 matrix in the axes of the body first; +0x60 = 0xA0 bytes per bone, parent u16 +0x32; +0x80 = the order
+  in which they are worked out, parents first. Names at motions+0x9D0 (16 bytes each: name, u16 number), count u16 +0x9DA. Turn and place in the parent's axes:
+  animator+0x2880, 0x30 bytes each, quaternion (the conjugate) and place at +0x10.
+- A limb points along its own x and bends around its own y. Neck and head: x up, y left, z ahead. Root: x ahead, y up, z left. Upper arm 0.330 m, forearm 0.310, thigh
+  0.495, calf 0.483; the first-person arms are 0.293 and 0.303.
+- RVA 0x7BFFB0 works out the pose of a body, on worker threads. Its last step is 0x7F8EF0 (_, bones in their parents' axes, 0x30, how many, ...), which puts the feet on the
+  ground. Right after it the mod puts the arms where the player's hands are (`src/limbs.h`, checked by `tests/limbs_test.cpp`).
+- Message 26 tells, 30 times a second, what the hands hang on, neck, view, hands, elbows and all joints of the fingers. The other game shows that 60 ms late, so that it
+  always has two messages to go between. If the hands are on a thing, the body goes to where its player's eyes are: it turns, bends its knees and makes steps.
+  Otherwise only the arms move.
+- Checked with either player as the one who does it. On film: metal door 2602, switches FA01 and FA03, wheel 6E00 and switchboard FC00 of `l00_intro`. From the bones:
+  6E00, FC00 and wheel 7011 of `l05_lost_tunnel`, hands 3 cm off on average. Changing the filter, the watch, lighter and map, the charger: 0 to 8 cm. A wheel over a line with
+  35 +- 25 ms each way and 4 % loss: 4 cm.
+- What is in the hands: things from the pockets hang on the other player's body unseen. The charger (class 0xB0EDB8) is shown on the bone of the right hand while its
+  player pumps, where the first-person hands have `bone_hand_right` (4.6, 4.4 and 4.8 cm from the hand, turned by 35 degrees). Map (0xAF0178) and lighter (0xAF5610) have
+  no model but the first-person one. The filter stays unseen on purpose: the last one is gone in the middle of the change, and what hangs on a bone then never leaves the
+  inventory (2.2).
+- The state byte of the inventory (3.2) tells the other game that a medkit (slot 7) or the knife (11) is in hand, and the gun goes on the back meanwhile. For the charger
+  (12) it does so only for 0.4 s at the start and at the end, in between it names the gun. The hook on 0x25DB20 makes that "nothing in hand" as long as the charger is out.
+- The charger comes out only if the battery (+0x480 of the own charger) is not full.
+- Not checked: the goggles, pumping up a gun, the hands in shops. The case 191A of `l05` has no movement of the hands in the game itself.
 
 ## 8. Movement, collision and input
 
@@ -1106,14 +1164,28 @@ walking), then the displacement (0x276F00) and the capsule's move (0x79FAB0). Sp
   one gets everything.
 - `@pad` fakes pad 0 through `XInputGetState`. Mouse and keyboard are DirectInput and need the focus.
 - Keys become actions with a number: 1 to 4 walk, 0xB jump, 0xC crouch (while held), 0xD crouch (switch), 0xE and 0xF sprint,
-  0x18 to 0x1C weapons, 0x1D fire, 0x1E aim, 0x1F reload, 0x22 torch, 0x23 use, 0x34 knife, 0x37 dynamite (names near RVA
-  0xF2D070). The player's handler for them is 0x273CA0.
-- The game pauses without the focus. `keep_active` answers `GetForegroundWindow` for calls from `metro.exe` only; other
-  modules in the process (DirectInput, the graphics driver) must get the true answer.
+  0x18 to 0x1C weapons, 0x1D fire, 0x1E aim, 0x1F reload, 0x21 watch, 0x22 torch, 0x23 use, 0x29 map, 0x2A mask, 0x2B goggles, 0x2C medkit, 0x34 knife,
+  0x35 filter, 0x37 dynamite, 0x42 lighter, 0x4B pump, 0x4C charger (table with the names at RVA 0xF2D000). The player's handler is 0x273CA0 for a press and
+  0x274780 for holding and letting go; from there they go to vtbl+0x48 of the own inventory (0x4E5B00).
+- When its window loses the focus (window procedure RVA 0x753890, then 0x7536E0), the game lets go of the mouse, shows the cursor and calls vtbl+0x38 of the object at RVA
+  0xFBD7A8 (0x206460). That pauses with RVA 0x676CF0: the game clock stops and the menu opens. The way back is vtbl+0x30 (0x206420). Byte RVA 0xFBDF54: the window is
+  active, 0xFBDF55: the game runs in a window.
+- In a session the clock must go on, because the engine's timer for sending needs it. `keep_active` takes out 0x676CF0 there and nothing else; who plays alone keeps the pause. Before, the mod hid the loss of
+  the focus from the game (messages swallowed, `GetForegroundWindow` answered): after Alt-Tab the game did not get the mouse back.
+- DirectInput (mouse input+0x638, read by 0x9496D0, keyboard +0x630) takes the mouse's movements but does not hold the cursor. The hidden cursor could leave the window,
+  and a shot was a click into the window beside it. The mod holds it with `ClipCursor` as long as the game's window is in front.
+- The game draws its own text (menus, hints, numbers of the ammo) only while its window is in front. In the window behind it is missing, and comes back with the focus.
+- Alt alone opened the window's own menu (SC_KEYMENU), and the game stood still until that was closed. The mod drops this message.
+- Checked in both games, in a window and in full screen: away and back with Alt-Tab and with clicks, several times; the view turns, keys and clicks arrive, the clock goes on.
 
 ### 8.4 Ladders (verified on `l19_defence`)
 Class vtable RVA 0xA77F30, names `ladder_*`, in `l16`, `l19`, `l21`, `l32`, `l33` and `l36`. Each game lets its own body climb (player+0x1298 =
 the ladder), the other one sees the copy go up about 0.3 s later. Host and partner both climbed 3.7 m and got off at the top.
+- 0x140273110 sets that link and 0x1402732C0 clears it; ladder+0x210 is who climbs. The gun is put away meanwhile (not if byte ladder+0x263 is set).
+- The climber stands 0.5 m before the ladder's origin, on its -z side, and looks along its +z, into the wall. 3.5 m take about a second.
+- The game has no motion for a climbing body: the copy went up with its arms down. Message 28 names the ladder 10 times a second, and the mod gives the body a pose
+  (`climb` in `src/limbs.h`): it faces the wall, hands and feet hold the wall and go up 0.9 m at a time, left hand with right foot. Where they are follows from the height
+  alone, so going down and standing still come by themselves. Checked on film with either player on ladder 303, not with both on one ladder.
 
 ## 9. Weapons, inventory and damage
 
@@ -1145,6 +1217,11 @@ the ladder), the other one sees the copy go up about 0.3 s later. Host and partn
   ammunition (vtbl+0xF8). The limits are in the record of the difficulty: `*(level+0x2A500)` + 0x178 each, ammunition by kind at +0x98, slots from +0xA8 on (medkits
   +0xC0, filters +0xC4), -1 for no limit. The network class (3.2) answered 0 to both questions, so the other game always saw room. A full player who used
   a box of ammunition got nothing in its own game and the box vanished in the other one, then in both. Now the mod counts what the body carries.
+- May this player have this thing? One function answers that for the prompt, for what a box offers (0x21F2E0, 0x2208B0), for the use key and, on the host, before a use is
+  queued (0x6ACB70): entity vtbl+0x220 = item vtbl+0x88 (thing, player, hint, &full, anyway, _). Each sort of thing asks its own questions first, and all end in RVA
+  0x246FF0; only claymores have a copy of it, 0x3505E0. "Full" shows the picture of the thing without a key. The answer is no for a thing at rest (flag 0x20), for one
+  that is not useful yet (item+0xAD, 9.7), and for a player who is held by something (a scene, a seat) unless `anyway` is set.
+- item+0xB2 = the thing may be taken out of what it is in: 1 in boxes and pockets, 0 for loose things (bit 6 in the level file, 0x243780).
 - The throwable that the key throws is the byte at inventory+0x8A8, an item slot: 0 throwing knife, 3 dynamite, 9 sticky, 13 incendiary, 22 none
   (getter vtbl+0x98, setter +0x90). The key goes through 0x273CA0, 0x274780 and 0x4E86C0 to the request byte inventory+0x6CB.
 - The story saves that byte as `_fast_slot`, and a new inventory starts with 22 (0x4E1AA0). Half a second after something was taken the engine picks the first
@@ -1176,6 +1253,8 @@ ones read a byte that is always 0 (`story_rules` has the list), so that these fo
 - The network class (take = RVA 0x25C410) throws out an item when another one comes with the same slot (0x25C571). The
   partner's body kept one gun and one of 12 kinds of ammo.
 - What a player drops was deleted after 10 s (RVA 0x748B60).
+- A player who died threw out the one or two best guns (RVA 0x1E2CB0, for players only; which are best: table at 0xB2CE20), so the partner came back without them.
+  Soldiers do that in the story too (0x262B70). The mod takes the function out.
 - An empty filter chokes (0x329301, 0x329379).
 - The weapon wheel shows the player's guns (0x528DA8, 0x528EA2).
 - Things in shops cost their `cost` and not their `mp_cost`, which is 0 everywhere (RVA 0x20D3A0, check at 0x20D4DA).
@@ -1254,6 +1333,8 @@ the old mask stayed on the body in the other one. Message 23 tells it. Checked w
 - A broken mask is thrown away by an animation of its owner's hands, in the owner's game only, and a client can't delete anything (2.2). The host now
   removes the partner's 3 s after it broke. In bad air the owner dies 37 s after the break, step by step as in single player (`l24`, both players and alone).
 - Swapping: holding E on a mask changes it for the own one only if that one is worse.
+- Changing the filter (T) needs a filter with time left (float +0x680) and a mask that is below its limit (RVA 0x32BE80): u16 player+0x15E0, 300 s here, and 1800 s in all
+  (+0x15E4).
 - Checked with both players in turn, 1.0 to 0: blows of the lianas in `l24_alley` (entity 9600, a fifth each), bullets in `l21_nazi_outpost` (a tenth each).
 
 ### 9.6 Night vision goggles (verified unless marked)
@@ -1273,8 +1354,9 @@ the old mask stayed on the body in the other one. Message 23 tells it. Checked w
   coins from both players, whoever gave.
 - `trade/take item` asks the item whether the player may have it (vtbl+0x88), sets the byte item+0xAD ("may be taken", which the rule 0x246FF0 wants to see) and puts
   the thing on a list with RVA 0x6D40F0: server+0xA8, 0x28 bytes each, thing +0x20, player +0x22. The same game hangs it on the player later in the frame (0x6A3D90).
-- Now one game does it and tells the other (message 24): the game of the player who used the script's trigger, else the host. What the story gives, both players get:
-  the other one gets a copy, as with `respawn_multi` (RVA 0x6951C0). What somebody finds, only that player gets.
+- Now one game does it and tells the other (message 24): the game of the player who used the script's trigger, else the host. What a script hands out, both players
+  get, a gift of the story as well as a prize or what lies in a hidden box: the other one gets a copy, as with `respawn_multi` (RVA 0x6951C0). If the thing has been
+  shared out already (9.8), it is only for the one who took it.
 - Rounds, coins, filters, medkits and grenades melt into what a player has of that sort: item vtbl+0x2E0 (0x29D060 rounds, 0x32E980 filters, 0x345220 grenades; the
   others have 0x2D630, "no"). Every start kit has one of each sort, if only with 0 in it. Each game counts for its own player (message 19), so a copy that melted
   in the host's game never reached the partner. Of these each game hangs the thing itself on its own player.
@@ -1291,8 +1373,25 @@ the old mask stayed on the body in the other one. Message 23 tells it. Checked w
 - Things to search (`proxy_loot…`, vtable RVA 0xB139F8) hold what is in them as children, and the use key hands that to whoever pressed. `useful for player` lets them be
   used (flag 0x100) only while there is something to take in them (item+0xB2), so an empty one is dead.
 - Checked with both players: gifts in `l02` (armory), `l08` (a filter, rounds), `l19` (coins), `l30` (flamethrower, also with three guns carried) and `l36` (revolver, filter,
-  mask); what one player finds: Hunter's box in `l01`, coins in `l15`, a trap's grenade in `l16`; paying beggars in `l02` and `l08` and the bars of `l08` and `l23`.
+  mask); Hunter's box in `l01`, coins in `l15` (232F, 2428, AF00), a trap's grenade in `l16` and `l19`, the prizes of `l04` (F70C) and `l08` (locker 2402); paying beggars in `l02` and `l08` and the bars of `l08` and `l23`.
   Guns that the story takes away (`l36`, signal `remove_weapon`) leave both players and lie at the same place in both games.
+
+### 9.8 Each takes their own (verified)
+The engine has each thing of a level once, so what one player had picked up was gone for the other one. In co-op a thing now disappears for the one who takes it, and the other
+one can take it too. What a player leaves behind exists once and can be handed over.
+- The first time a player uses a thing (a use on the host, 0x6ACB70: take, take the rounds, take or swap a gun), the host queues a copy in the same place, or in the same box or
+  pocket, before the use (2.6). From then on one of the two is the host's and the other one the partner's. Message 27 tells the partner's game.
+- Each game hides what is for the other player (vtbl+0xA20), and the rule of 9.1 says no to the wrong one: no prompt, no picture on a box, no use. The host asks the same
+  rule before it lets a use of the partner through.
+- In the pocket of a dead man the copy would melt into its source (2.2). It hangs on bone 0 instead.
+- What a player has carried is nobody's own any more. Arrows, knives, sticky bombs and claymores that somebody shot or laid are not shared out either.
+- Ids stay the same in a save, so the marks do too: `<save>.kit` has them behind the partner's things, 4 bytes each. After a join or a checkpoint the host tells all of them
+  again.
+- Who has no room for a thing leaves the own copy there, and gets it later.
+- The copy comes by the game clock, so not while somebody pauses. A mark whose thing has not come after 5 s is dropped, and those seconds count only while the clock runs.
+- Pages of the diary count for both, whoever finds them (`actions/ui/add_diary` runs in both games).
+- Checked with either player first: `l19_defence` 23 loose things of 14 sorts, all that a dead stalker (C127) and a box (430E) had; a gun in `l16` (E37), a mask in `l21`. The
+  marks held over a checkpoint, the partner's death, leaving and joining again and the next level. One player full and the other not: a stick of dynamite in `l19` (34F).
 
 ## 10. The in-game menu
 
@@ -1427,7 +1526,8 @@ nothing until a profile is signed in (pad A, START, A at the title). After it, w
 ## 14. Open
 
 - The weak spots of demons count for the partner's shots by construction (RVA 0x2FF500 is asked with whoever shot); no such hit was seen in a test.
-- Not tested: a second real Steam account, two PCs, LAN, Internet, more than two players.
+- A first session of two people on two PCs ran on 2026-12-26: invite, join and loading over Steam worked, 3 minutes of `l00_intro`. What they saw wrong is in 7.3, 7.14, 8.3 and
+  9.8. Not tested: a longer session, LAN, more than two players.
 
 ## 15. Tools
 

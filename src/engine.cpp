@@ -3,6 +3,7 @@
 //   GetConsole RVA 0x667E40  console* GetConsole()                  - global at RVA 0xFBD770
 //   console->vtbl[0x40/8](console, const char* cmd)                 - execute command string (used for "-map"/"-server")
 #include "engine.h"
+#include "limbs.h"
 #include "logger.h"
 #include "status.h"
 #include "steam.h"
@@ -24,7 +25,9 @@
 #include <algorithm>
 #include <utility>
 #include <atomic>
+#include <chrono>
 #include <optional>
+#include <thread>
 
 namespace metro_coop {
 
@@ -178,6 +181,10 @@ static std::vector<Packed> g_kit, g_kit_next;              // game thread; next:
 static uint64_t g_kit_loose_until = 0;
 static std::vector<std::pair<uint16_t, uint16_t>> g_kit_counts;  // {thing of the partner's new body, how many}
 static std::vector<Packed> kit_of(uint8_t* body);
+struct Mine { uint16_t what; uint8_t side, seen; };  // see "Loot". side: 0 the host's, 1 the partner's, 2 nobody's own; seen: it can be seen, by whom it is for
+static std::vector<Mine> g_loot_next, g_loot_save;  // as g_kit_next and g_kit_save
+static std::vector<Mine> loot_list(bool all);
+static void loot_begin(std::vector<Mine> with);
 static int count_of(uint8_t* e);
 static void count_set(uint8_t* e, int n);
 static int count_slot(uint8_t* e);
@@ -293,6 +300,21 @@ static uint64_t __fastcall inv_save_hook(void* inv, uint8_t** stream) {
 // Every save of a hosted game has them in "<save>.kit" next to our logs. Without such a file, and on a level that starts without
 // the host's old equipment (l01_hunter), the partner gets a copy of the host's things.
 static uintptr_t class_of(uint8_t* e) { return *(uint8_t**)e - (uint8_t*)GetModuleHandleA(nullptr); }
+using triples_t = void(__fastcall*)(void* server, void** what, void* list, uint16_t in);
+using spawn_ev_t = void(__fastcall*)(void*, uint8_t, void* list, void**, void**, void**, int no_bone, int is_player, int slot, uint8_t, int, void*, void*);
+// Host: a copy of a thing and all it holds, in both games, in the same place, or at the same bone of the entity `in` (0xFFFF none). Returns its id; it is there
+// some frames later, before any use that is queued after it. The way of the engine's "spawn N copies" (RVA 0x6951C0): RVA 0x6A9A80 lists {source id, new id,
+// parent}, the thing itself last, and RVA 0x6BA940 queues the event.
+static uint16_t thing_copy(uint8_t* e, uint16_t in) {
+    auto* exe = (uint8_t*)GetModuleHandleA(nullptr);
+    struct { uint16_t* data; uint16_t cap, size; } list{};  // shortcut: data leaks (a few bytes per copy), the engine frees it with its own allocator
+    void *src = *(void**)(e + 0xA0), *none = nullptr;
+    if (src) ((triples_t)(exe + 0x6A9A80))(*(void**)(exe + 0xFBD850), &src, &list, in);
+    if (!list.size) return 0xFFFF;
+    const uint16_t id = list.data[(list.size - 1) * 3 + 1];  // the event empties the list
+    ((spawn_ev_t)(exe + 0x6BA940))(nullptr, 0, &list, &src, &none, &none, 0, 0, -1, 0, 0, nullptr, nullptr);
+    return id;
+}
 static const uintptr_t kMountedGun = 0xA75EF8;  // +0x4A0 stage, +0x4B3 in use, +0x4C0 handle of who, +0x6C8 height and side in percent
 struct Archive {  // the engine's archive in memory: vtable RVA 0xE28D20, constructor 0x50C30, start 0x6BB3A0
     alignas(16) uint8_t b[0x100] = {};
@@ -391,7 +413,7 @@ static std::vector<Packed> g_kit_save;  // game thread: as it was when the save 
 static void kit_write(const char* save) {
     FILE* f = nullptr;
     const auto& kit = g_kit_save;
-    if (kit.empty()) { DeleteFileA(kit_file(save).c_str()); return; }
+    if (kit.empty() && g_loot_save.empty()) { DeleteFileA(kit_file(save).c_str()); return; }
     if (fopen_s(&f, kit_file(save).c_str(), "wb") != 0) return;
     const uint32_t head[] = {0x3154494B, (uint32_t)kit.size()};  // "KIT1"
     fwrite(head, 4, 2, f);
@@ -399,10 +421,11 @@ static void kit_write(const char* save) {
         const int32_t h[] = {p.parent, p.count, (int32_t)p.data.size()};
         fwrite(h, 4, 3, f), fwrite(p.data.data(), 1, p.data.size(), f);
     }
+    fwrite(g_loot_save.data(), sizeof(Mine), g_loot_save.size(), f);
     fclose(f);
 }
 void engine_save_chosen(const char* save) {  // a save is about to be loaded: g_kit once its level is there
-    g_kit_next.clear();
+    g_kit_next.clear(), g_loot_next.clear();
     FILE* f = nullptr;
     if (!save || strpbrk(save, "\\/:") || fopen_s(&f, kit_file(save).c_str(), "rb") != 0) return;
     uint32_t head[2] = {};
@@ -414,6 +437,7 @@ void engine_save_chosen(const char* save) {  // a save is about to be loaded: g_
         g_kit_next.push_back({h[0], h[1], std::vector<uint8_t>(h[2])});
         ok = fread(g_kit_next.back().data.data(), 1, h[2], f) == (size_t)h[2];
     }
+    for (Mine m; ok && fread(&m, sizeof(m), 1, f) == 1;) g_loot_next.push_back(m);
     fclose(f);
     if (!ok) g_kit_next.clear();
     LOG_INFO("engine: the partner's own things in save '" + std::string(save) + "': " + std::to_string(g_kit_next.size()));
@@ -494,7 +518,7 @@ static uint32_t __fastcall serialize_hook(void* mgr, void* buf, uint32_t mode) {
     }
     const bool hosted = mode == 0 && g_mp_flag && *g_mp_flag && local_slot() == 0;
     if (hosted && *(uint16_t*)((uint8_t*)g_players - 0x18 + 0x112)) return 0;
-    if (mode == 0) g_kit_save = kit_of(hosted ? partner_entity() : nullptr);
+    if (mode == 0) g_kit_save = kit_of(hosted ? partner_entity() : nullptr), g_loot_save = loot_list(true);
     if (!hosted) return g_serialize_orig(mgr, buf, mode);
     *g_mp_flag = 0;
     g_saving = true;
@@ -665,6 +689,8 @@ static void install_save_hook() {
     reader_lock_rule(exe);
     send_rate_rule(exe);
     lamp_save_rule(exe);
+    // A player who died threw out the two best guns, as soldiers do (RVA 0x1E2CB0, players only). The partner comes back and keeps its things.
+    if (!code_patch(exe + 0x1E2CB0, "\x40\x55\x56", "\xC3\x55\x56", 3)) LOG_ERROR("engine: guns of the dead partner: bytes differ");
     if (memcmp(exe + 0x7531B0, "\x40\x56\x57\x41\x57\xB8\x10\x11\x00\x00", 10) != 0 ||
         MH_CreateHook(exe + 0x7531B0, (LPVOID)&script_block_hook, (LPVOID*)&g_script_block_orig) != MH_OK ||
         MH_EnableHook(exe + 0x7531B0) != MH_OK)
@@ -692,8 +718,8 @@ static void** g_strc = nullptr;
 // u16 cap; u16 size}). A paused engine still runs its net frame; it only stops sending, see send_job_hook.
 enum : uint8_t { RUNNING = 0, LOADING = 1, PAUSED = 2 };      // MSG_STATE payload
 static std::atomic<uint8_t> g_partner{RUNNING};               // the other game's last state
-static std::atomic<bool> g_partner_died{false};              // host: a script killed the client's player (MSG_DIED)
-static std::atomic<bool> g_partner_here{false};               // host: a client is connected; client: always
+static std::atomic<int> g_partner_died{0};                   // host: the client's player died there (MSG_DIED): 0 no, 1 yes, else 0x10000 | the body's id
+static std::atomic<bool> g_partner_here{false};               // host: a client is connected; client: never, ask g_client_world
 constexpr uint32_t kFull = 0x4C4C5546;                        // host to a third player: the reason why it is disconnected
 static std::atomic<bool> g_refused{false};                    // that player's side
 bool engine_refused() { return g_refused.exchange(false); }
@@ -913,6 +939,7 @@ static void __fastcall slog_hook(const char* s) {
     if (s && strstr(s, "creating main scene")) {  // a map or save load, before its entities exist
         act_log_clear();
         g_kit.clear(), g_kit_loose.clear(), g_kit_counts.clear();
+        loot_begin({});
         g_client_world = g_mp_flag && *g_mp_flag && local_slot() != 0;
     }
     if (s && strstr(s, "loader_finish: mapstate_running")) {
@@ -1048,54 +1075,47 @@ static DWORD game_window_thread() {
     return ctx.tid;
 }
 
-// The game pauses ("GAME PAUSED", game clock RVA 0xFC1124 stops) when its window loses focus. In a network game that
-// freezes the engine's send timer, so nothing is ever sent. With keep_active we swallow the deactivation messages.
-static bool g_keep_active = false;
-static WNDPROC g_wndproc_orig = nullptr;
-static LRESULT CALLBACK wndproc_hook(HWND h, UINT msg, WPARAM w, LPARAM l) {
-    if ((msg == WM_ACTIVATEAPP && !w) || (msg == WM_ACTIVATE && LOWORD(w) == WA_INACTIVE) || msg == WM_KILLFOCUS)
-        return 0;
-    return CallWindowProcA(g_wndproc_orig, h, msg, w, l);
+// When its window loses the focus, the game lets go of the mouse, shows the cursor (RVA 0x7536E0) and pauses (RVA 0x676CF0: stops the game clock RVA 0xFC1124,
+// opens the menu). In a network game that stops the engine's send timer, so nothing is ever sent. With keep_active only the pause is left out: the rest is
+// what brings mouse and cursor back when the player returns. Who plays alone gets the pause as without the mod.
+static bool g_keep_active = false, g_keep_alone = false;
+static void (*g_focus_pause_orig)(uint8_t*) = nullptr;
+static void focus_pause_hook(uint8_t* app) {
+    if (!g_keep_alone && coop_status().phase == CoopPhase::Level && !steam_in_lobby()) return g_focus_pause_orig(app);
+    // Keys that were down at that moment stay down in the game (Alt-Tab while running): the input object's +0x210 (input, 1) lets go of all.
+    if (uint8_t* input = *(uint8_t**)((uint8_t*)GetModuleHandleA(nullptr) + 0xFBD7B0)) (*(void (**)(uint8_t*, uint8_t))(*(uint8_t**)input + 0x210))(input, 1);
 }
-// The pause comes from polling GetForegroundWindow (the only focus API metro.exe imports), so the message filter
-// above isn't enough: report our game window as foreground too.
-using gfw_t = HWND(WINAPI*)();
-static gfw_t g_gfw_orig = nullptr;
-// Only metro.exe's own focus check gets the fake answer: other modules in the process (DirectInput decides from the
-// real foreground window whether it may hold the mouse) must see the truth, or after Alt-Tab the game kept the mouse
-// (cursor hidden, clicks swallowed; owner report 2026-11-13).
-static HWND WINAPI gfw_hook() {
-    static HMODULE exe = GetModuleHandleA(nullptr);
-    HMODULE from = nullptr;
-    GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                       (LPCSTR)_ReturnAddress(), &from);
-    if (from == exe) return g_game_hwnd ? g_game_hwnd : g_gfw_orig();
-    static HMODULE logged[8] = {};  // diagnostics: once per other module that asks
-    int k = 0;
-    while (k < 8 && logged[k] && logged[k] != from) ++k;
-    if (from && k < 8 && !logged[k]) {
-        logged[k] = from;
-        char n[MAX_PATH] = "?";
-        GetModuleFileNameA(from, n, MAX_PATH);
-        LOG_INFO(std::string("engine: GetForegroundWindow called from ") + n + " (real answer)");
+// Main thread, every frame. The mouse belongs to DirectInput while the window is in front, but it does not always get it back after Alt-Tab: the hidden
+// cursor then left the window, and a shot landed in the window beside it (owner report 2026-12-26).
+static void hold_cursor() {
+    static bool held = false;
+    static RECT want = {}, got = {};
+    if (GetForegroundWindow() != g_game_hwnd || IsIconic(g_game_hwnd)) {
+        if (held) ClipCursor(nullptr);
+        held = false;
+        return;
     }
-    return g_gfw_orig();
-}
-// While one of its menus is open the game pulls the mouse back into its window (RVA 0x534F40, 0x535550). It thinks it
-// always has the focus, so after Alt-Tab the mouse was trapped there.
-static BOOL(WINAPI* g_set_cursor_orig)(int, int) = nullptr;
-static BOOL WINAPI set_cursor_hook(int x, int y) {
-    return (g_gfw_orig ? g_gfw_orig() : GetForegroundWindow()) == g_game_hwnd ? g_set_cursor_orig(x, y) : TRUE;
+    RECT r, now;
+    if (!GetClientRect(g_game_hwnd, &r) || IsRectEmpty(&r) || !GetClipCursor(&now)) return;
+    MapWindowPoints(g_game_hwnd, nullptr, (POINT*)&r, 2);
+    if (held && EqualRect(&r, &want) && EqualRect(&now, &got)) return;
+    held = ClipCursor(&r) != 0;
+    want = r;
+    GetClipCursor(&got);  // smaller than wanted when the window hangs over the edge of the screen
 }
 
-void engine_keep_active() {
-    g_keep_active = true;
-    LPVOID gfw = (LPVOID)GetProcAddress(GetModuleHandleA("user32.dll"), "GetForegroundWindow");
-    if (MH_CreateHook(gfw, (LPVOID)&gfw_hook, (LPVOID*)&g_gfw_orig) != MH_OK || MH_EnableHook(gfw) != MH_OK)
-        LOG_ERROR("engine: GetForegroundWindow hook failed");
-    LPVOID scp = (LPVOID)GetProcAddress(GetModuleHandleA("user32.dll"), "SetCursorPos");
-    if (MH_CreateHook(scp, (LPVOID)&set_cursor_hook, (LPVOID*)&g_set_cursor_orig) != MH_OK || MH_EnableHook(scp) != MH_OK)
-        LOG_ERROR("engine: SetCursorPos hook failed");
+// Alt pressed alone (half an Alt-Tab, push-to-talk) opens the window's own menu, and the game stood still until it was closed (verified).
+static WNDPROC g_wndproc_orig = nullptr;  // RVA 0x753890
+static LRESULT CALLBACK wndproc_hook(HWND h, UINT msg, WPARAM w, LPARAM l) {
+    return msg == WM_SYSCOMMAND && (w & 0xFFF0) == SC_KEYMENU ? 0 : g_wndproc_orig(h, msg, w, l);
+}
+
+void engine_keep_active(bool alone) {
+    g_keep_active = true, g_keep_alone = alone;
+    uint8_t* base = (uint8_t*)GetModuleHandleA(nullptr);
+    if (MH_CreateHook(base + 0x676CF0, (LPVOID)&focus_pause_hook, (LPVOID*)&g_focus_pause_orig) != MH_OK || MH_EnableHook(base + 0x676CF0) != MH_OK ||
+        MH_CreateHook(base + 0x753890, (LPVOID)&wndproc_hook, (LPVOID*)&g_wndproc_orig) != MH_OK || MH_EnableHook(base + 0x753890) != MH_OK)
+        LOG_ERROR("engine: window hooks failed");
 }
 
 // Client: ride along when the host's body rides something (l03_chase handcar). In single player the level script
@@ -1370,15 +1390,16 @@ static void install_item_probes(void** vt, int from, int to) {
 
 static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
     static DWORD main_tid = 0;
-    if (g_keep_active && !g_wndproc_orig) {
+    if (g_keep_active) {
         if (!main_tid) main_tid = game_window_thread();
         if (g_game_hwnd && GetCurrentThreadId() == main_tid) {
-            g_wndproc_orig = (WNDPROC)SetWindowLongPtrA(g_game_hwnd, GWLP_WNDPROC, (LONG_PTR)&wndproc_hook);
-            // the window usually started unfocused, so the game already saw a deactivation: replay an activation
-            CallWindowProcA(g_wndproc_orig, g_game_hwnd, WM_ACTIVATEAPP, TRUE, 0);
-            CallWindowProcA(g_wndproc_orig, g_game_hwnd, WM_ACTIVATE, WA_ACTIVE, 0);
-            CallWindowProcA(g_wndproc_orig, g_game_hwnd, WM_SETFOCUS, 0, 0);
-            LOG_INFO("engine: keep_active window hook installed");
+            static bool first = true;
+            uint8_t *base = (uint8_t*)GetModuleHandleA(nullptr), *app = *(uint8_t**)(base + 0xFBD7A8);
+            if (first && app) {  // injected by the launcher, the mod comes after the window has lost the focus once: end that pause
+                first = false;
+                if (!base[0xFBDF54]) (*(void (**)(uint8_t*))(*(uint8_t**)app + 0x30))(app);
+            }
+            hold_cursor();
         }
     }
     if (g_players) {
@@ -1571,9 +1592,14 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                     }
                     continue;
                 }
-                if (c.rfind("@spawn_player", 0) == 0 || c.rfind("@spawn ", 0) == 0) {
-                    // "@spawn <id hex>" (server only): same path for any entity, with is_player=0 and slot -1 like
-                    // the engine's "spawn N copies" (RVA 0x6951C0, call at RVA 0x69547D).
+                if (c.rfind("@spawn ", 0) == 0) {  // "@spawn <id hex>" (server only): a copy of a thing in the same place
+                    uint8_t* e = entity_by_id(strtoul(c.c_str() + 7, nullptr, 16));
+                    char buf[160];
+                    snprintf(buf, sizeof(buf), "engine: copy of '%s': %X", e ? entity_name(e + 0xA0) : "", e ? thing_copy(e, 0xFFFF) : 0xFFFF);
+                    LOG_INFO(buf);
+                    continue;
+                }
+                if (c.rfind("@spawn_player", 0) == 0) {
                     // "@spawn_player [slot]" (server only): spawn a copy of the SP player for net player <slot>
                     // (default 1) the way the engine's player spawner (RVA 0x6F6210) does it: build clone id triples
                     // {src id, new id, parent} with RVA 0x6A9A80, then queue a reliable spawn event with RVA 0x6BA940
@@ -1581,48 +1607,38 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                     // RVA 0x6B2490 and replicated to clients).
                     // shortcut: fixed RVAs for one exe build (SHA-256 097df1a2...), checked by prologue bytes.
                     int slot = 1;
-                    unsigned src_id = 0xFFFF;
-                    bool is_player = c[6] == '_';
-                    if (is_player) sscanf(c.c_str() + 13, "%d", &slot);
-                    else { sscanf(c.c_str() + 7, "%x", &src_id); slot = -1; }
+                    sscanf(c.c_str() + 13, "%d", &slot);
                     uint8_t* exe = (uint8_t*)GetModuleHandleA(nullptr);
-                    uint8_t* player = is_player ? g_seen_actors[0] : entity_by_id(src_id);
+                    uint8_t* player = g_seen_actors[0];
                     void* server = *(void**)(exe + 0xFBD850);
                     bool ok = exe[0x6A9A80] == 0x66 && exe[0x6BA940] == 0x48 && exe[0x6BA941] == 0x8B;
                     char buf[200];
                     snprintf(buf, sizeof(buf), "engine: spawn_player slot %d from %p '%s' (server %p, players %d, ok %d)",
                              slot, player, entity_name(player), server, g_players ? g_players->size : -1, ok);
                     LOG_INFO(buf);
-                    if (is_player && c.find(" force") == std::string::npos && g_players && slot < g_players->size &&
+                    if (c.find(" force") == std::string::npos && g_players && slot < g_players->size &&
                         *(uint16_t*)((uint8_t*)g_players->array + slot * 0x70 + 0x64) != 0xFFFF) {
                         LOG_INFO("engine: spawn_player skipped, slot already has an actor");
-                    } else if (ok && player && server && g_players && (!is_player || slot < g_players->size)) {
+                    } else if (ok && player && server && g_players && slot < g_players->size) {
                         struct { void* data; uint16_t cap; uint16_t size; } list{};
                         void* src = *(void**)(player + 0xA0);  // entity's handle object
                         void* none = nullptr;
-                        using triples_t = void(__fastcall*)(void*, void**, void*, uint16_t);
-                        std::vector<uint16_t> mixed;
-                        if (is_player) {  // the body and its parts from the host's player, the rest its own; the body comes last
-                            const uint16_t me = (uint16_t)(((uint16_t(__fastcall*)(void*))(exe + 0x4BAC0))((uint8_t*)server + 0x148) + 0x100);
-                            auto add = [&](uint8_t* e) { void* h = *(void**)(e + 0xA0); ((triples_t)(exe + 0x6A9A80))(server, &h, &list, me); };
-                            auto own = spawn_kit(slot), parts = parts_of(player);
-                            if (own.empty()) own = kit_on(player);
-                            // While a door or a scene has the host's hands, the partner's old body lends its own.
-                            uint8_t* old = entity_by_id(*(uint16_t*)((uint8_t*)g_players->array + slot * 0x70 + 0x64));
-                            auto hands = [](const std::vector<uint8_t*>& v) { return std::any_of(v.begin(), v.end(), [](uint8_t* e) { return class_of(e) == 0xA70490; }); };
-                            if (!hands(parts) && metro_coop::is_player(old) && hands(parts_of(old))) parts = parts_of(old);
-                            for (uint8_t* e : parts) add(e);
-                            for (uint8_t* e : own) add(e);
-                            mixed.assign((uint16_t*)list.data, (uint16_t*)list.data + list.size * 3);
-                            for (int v : {(int)*(uint16_t*)(player + 0x108), (int)me, 0xFFFF}) mixed.push_back((uint16_t)v);
-                            list.data = mixed.data(), list.cap = list.size = (uint16_t)(mixed.size() / 3);  // the event copies it
-                        }
-                        using spawn_ev_t = void(__fastcall*)(void*, uint8_t, void*, void**, void**, void**, int, int, int,
-                                                             uint8_t, int, void*, void*);
-                        if (mixed.empty()) ((triples_t)(exe + 0x6A9A80))(server, &src, &list, 0xFFFF);
-                        uint16_t n = list.size;
-                        uint16_t root = n ? ((uint16_t*)list.data)[(n - 1) * 3 + 1] : 0xFFFF;
-                        for (uint16_t i = 0; is_player && i < n; ++i) g_bodies[((uint16_t*)list.data)[i * 3 + 1]] = nullptr;
+                        // the body and its parts from the host's player, the rest its own; the body comes last
+                        const uint16_t me = (uint16_t)(((uint16_t(__fastcall*)(void*))(exe + 0x4BAC0))((uint8_t*)server + 0x148) + 0x100);
+                        auto add = [&](uint8_t* e) { void* h = *(void**)(e + 0xA0); ((triples_t)(exe + 0x6A9A80))(server, &h, &list, me); };
+                        auto own = spawn_kit(slot), parts = parts_of(player);
+                        if (own.empty()) own = kit_on(player);
+                        // While a door or a scene has the host's hands, the partner's old body lends its own.
+                        uint8_t* old = entity_by_id(*(uint16_t*)((uint8_t*)g_players->array + slot * 0x70 + 0x64));
+                        auto hands = [](const std::vector<uint8_t*>& v) { return std::any_of(v.begin(), v.end(), [](uint8_t* e) { return class_of(e) == 0xA70490; }); };
+                        if (!hands(parts) && is_player(old) && hands(parts_of(old))) parts = parts_of(old);
+                        for (uint8_t* e : parts) add(e);
+                        for (uint8_t* e : own) add(e);
+                        std::vector<uint16_t> mixed((uint16_t*)list.data, (uint16_t*)list.data + list.size * 3);
+                        for (int v : {(int)*(uint16_t*)(player + 0x108), (int)me, 0xFFFF}) mixed.push_back((uint16_t)v);
+                        list.data = mixed.data(), list.cap = list.size = (uint16_t)(mixed.size() / 3);  // the event copies it
+                        const uint16_t n = list.size, root = me;
+                        for (uint16_t i = 0; i < n; ++i) g_bodies[((uint16_t*)list.data)[i * 3 + 1]] = nullptr;
                         g_bodies_at = GetTickCount64() + 3000;  // they exist once the host has run its own spawn event
                         snprintf(buf, sizeof(buf), "engine: spawn_player %u entities, root new id 0x%X", n, root);
                         LOG_INFO(buf);
@@ -1631,14 +1647,13 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                         for (uint16_t i = 0; i < n; ++i) {
                             uint16_t sid = ((uint16_t*)list.data)[i * 3];
                             uint8_t* se = entity_by_id(sid);
-                            if (int k = is_player && se && i + 1 < n ? count_slot(se) : -1; k >= 0) g_kit_counts.push_back({((uint16_t*)list.data)[i * 3 + 1], (uint16_t)k});
+                            if (int k = se && i + 1 < n ? count_slot(se) : -1; k >= 0) g_kit_counts.push_back({((uint16_t*)list.data)[i * 3 + 1], (uint16_t)k});
                             snprintf(buf, sizeof(buf), " %X:%s", sid, se ? entity_name(se + 0xA0) : "-");
                             names += buf;
                         }
                         LOG_INFO(names);
-                        // arg7 (event word5 bit 0): script spawners (e.g. RVA 0x4F7050) pass 1, the player spawn 0
-                        if (n) ((spawn_ev_t)(exe + 0x6BA940))(nullptr, 0, &list, &src, &none, &none, !is_player, is_player, slot,
-                                                             0, 0, nullptr, nullptr);
+                        // no_bone (event word5 bit 0): script spawners (e.g. RVA 0x4F7050) pass 1, the player spawn 0
+                        ((spawn_ev_t)(exe + 0x6BA940))(nullptr, 0, &list, &src, &none, &none, 0, 1, slot, 0, 0, nullptr, nullptr);
                         // shortcut: list.data leaks (a few bytes per spawn); the engine frees it with its own allocator.
                     }
                     continue;
@@ -2474,6 +2489,11 @@ static void game_tick() {  // every frame on the game thread: what walks or chan
             engine_exec("@tohost");
         }
     } else far_since = 0;
+    // Client: dead here and alive at the host's, by a hit that only this game knew of. The body would lie there for ever.
+    static uint64_t dead_here = 0;
+    if (!ctl || !engine_client_in_session() || *(float*)(ctl + 0x308) > 0) dead_here = 0;
+    else if (!dead_here) dead_here = GetTickCount64();
+    else if (GetTickCount64() - dead_here > 2000) dead_here = GetTickCount64(), engine_msg_send(6 /* MSG_DIED */, ctl + 0x108, 2);
     // Host: respawn a joiner whose body died (health float entity+0x308 <= 0), 5 s after death.
     // shortcut: fixed 5 s, respawns on the host's spot; upgrade with a respawn point / delay setting.
     // The old body goes 2 s after the new one has come: with it a script of its own per player and 30 items.
@@ -2502,7 +2522,8 @@ static void game_tick() {  // every frame on the game thread: what walks or chan
             }
             old_body[s] = 0;
         }
-        if (g_partner_died.exchange(false) && e && *(float*)(e + 0x308) > 0) partner_dies(e);  // shortcut: two players, so it is this one
+        if (const int died = g_partner_died.exchange(0); died && e && *(float*)(e + 0x308) > 0 && (died == 1 || died == (0x10000 | id)))
+            partner_dies(e);  // shortcut: two players, so it is this one
         if (!e || *(float*)(e + 0x308) > 0) { dead_since[s] = 0; continue; }
         if (!dead_since[s]) dead_since[s] = GetTickCount64();
         else if (GetTickCount64() - dead_since[s] > 5000) {
@@ -2517,14 +2538,21 @@ static void game_tick() {  // every frame on the game thread: what walks or chan
 
 // RVA 0x6A7D70 (server, list {data, u16 capacity, u16 count}, ...) makes the copies of a spawn event from the end of its list and gives
 // up at the first source that this game does not have: a body without hands, torch and map. Only that one thing may be missing.
+constexpr uintptr_t kChargerClass = 0xB0EDB8;
+static void charger_on(uint8_t* thing, uint16_t bone);
 using spawn_copies_t = uint64_t(__fastcall*)(void*, uint8_t*, void*, void*, uint64_t, uint64_t, uint64_t, uint64_t);
 static spawn_copies_t g_spawn_copies_orig = nullptr;
 static uint64_t __fastcall spawn_copies_hook(void* server, uint8_t* list, void* a, void* b, uint64_t c, uint64_t d, uint64_t e, uint64_t f) {
     struct Copy { uint16_t from, id, parent; } * l = *(Copy**)list;
     uint16_t& n = *(uint16_t*)(list + 0xA);
-    // The other player's mask hangs on the head here (masks_update). Copied like that it would never get into the new body's inventory.
-    for (int i = 0; i < n; ++i)
-        if (uint8_t* s = l[i].from != 0xFFFF ? entity_by_id(l[i].from) : nullptr; s && class_of(s) == 0xAFAA90 && is_player(parent_of(s))) mask_on_head(s, false);
+    // The other player's mask hangs on the head here (masks_update), its charger on the hand while it pumps (show_charger). Copied like that they would
+    // never get into the new body's inventory.
+    for (int i = 0; i < n; ++i) {
+        uint8_t* s = l[i].from != 0xFFFF ? entity_by_id(l[i].from) : nullptr;
+        if (!s || !is_player(parent_of(s))) continue;
+        if (class_of(s) == 0xAFAA90) mask_on_head(s, false);
+        if (class_of(s) == kChargerClass) charger_on(s, 0xFFFF);
+    }
     std::set<uint16_t> gone;
     int kept = n;
     for (int i = n; i-- > 0;) {  // a thing stands after what hangs on it
@@ -3082,8 +3110,18 @@ bool engine_set_bind_port(uint16_t port) {
 static std::atomic<uint64_t> g_netframes{0};
 using netframe_t = void(__fastcall*)(void*);
 static netframe_t g_netframe_orig = nullptr;
+// "fps_limit" in the ini, 0 = none. The game's own r_vsync does nothing in a window: two copies on one PC kept its graphics card at 99 %.
+static uint32_t g_fps_limit = 0;
+void engine_set_fps_limit(uint32_t fps) { g_fps_limit = fps; }
+static void frame_limit() {
+    static std::chrono::steady_clock::time_point next;
+    const auto now = std::chrono::steady_clock::now();
+    if (next > now) std::this_thread::sleep_until(next);
+    next = (std::max)(next, now) + std::chrono::microseconds(1000000 / g_fps_limit);
+}
 static void __fastcall netframe_hook(void* nc) {
     ++g_netframes;
+    if (g_fps_limit) frame_limit();
     // Network events (spawns) run 66 ms of game time after they were queued: net_core+0x108 { u16 seq; u32 time (+8);
     // void* data (+0x10) } x u16 count (+0x112), RVA 0x6B2490. A held game's clock stands still, so make them due now.
     for (int i = 0; g_held && g_net_time && i < *(uint16_t*)((uint8_t*)nc + 0x112); ++i) {
@@ -3116,7 +3154,7 @@ static const uint8_t kMsgMagic[4] = {0xFE, 'M', 'C', '1'};
 struct ActKey { uint16_t owner, count, index, pad; uint32_t cls; };  // a script block; cls = vtable RVA
 enum : uint8_t { MSG_PING = 1, MSG_PONG = 2, MSG_ACT = 3, MSG_LEVEL = 4, MSG_STATE = 5, MSG_DIED = 6, MSG_REPLAY = 7, MSG_BYE = 8, MSG_KEY = 9, MSG_GUNS = 10,
                  MSG_OWN = 11, MSG_LINK = 12, MSG_WAIT = 13, MSG_GIVE = 14, MSG_SHOT = 15, MSG_MOTION = 16, MSG_POSE = 17, MSG_FALL = 18, MSG_ROUNDS = 19,
-                 MSG_RIDE = 20, MSG_DIE = 21, MSG_BURN = 22, MSG_PUT = 23, MSG_TAKE = 24, MSG_RAIL = 25 };
+                 MSG_RIDE = 20, MSG_DIE = 21, MSG_BURN = 22, MSG_PUT = 23, MSG_TAKE = 24, MSG_RAIL = 25, MSG_HANDS = 26, MSG_LOOT = 27, MSG_CLIMB = 28 };
 #pragma pack(push, 1)
 struct Give { uint16_t what, times; uint8_t flag; uint64_t item; };  // MSG_GIVE, see give_hook; 0 times: a gun is sold
 struct Shot { uint16_t gun, left; float at[3], dir[3], spread; };  // MSG_SHOT, see bullet_hook; left = rounds
@@ -3125,6 +3163,7 @@ struct Ride { uint16_t on; float at[5]; };  // MSG_RIDE, see ride_tell; on = 0xF
 struct Put { uint16_t what, on; float at[16]; };  // MSG_PUT, and the name of a bone, see put_tell; on = 0xFFFF: nothing
 struct Take { uint16_t what; uint8_t by, flag, both; };  // MSG_TAKE, see take_hook and take_command. both: 1 a copy for the other player, 2 it melts into what each has
 struct Rail { uint16_t who, motion, part; float at, speed; };  // MSG_RAIL: the sender's game clock (u32), then these; see rails_update
+struct Hands { uint32_t clock; uint16_t on; float neck[3]; int16_t view[4]; struct { int16_t hand[3], elbow[3], turn[4]; int8_t finger[15][3]; } arm[2]; };  // MSG_HANDS, see hands_tell
 #pragma pack(pop)
 static std::mutex g_msg_mtx;
 static std::vector<std::vector<uint8_t>> g_msg_out;  // queued by engine_msg_send, sent from peer_send_hook
@@ -3151,6 +3190,10 @@ static std::vector<std::pair<uint16_t, std::string>> g_dies_in;  // MSG_DIE {cre
 static std::vector<std::pair<Put, std::string>> g_puts_in;  // MSG_PUT, the same
 static Ride g_ride_in = {0xFFFF};                    // the last MSG_RIDE and when it came (g_msg_mtx)
 static uint64_t g_ride_ms = 0;
+static std::vector<Hands> g_hands_in;                // MSG_HANDS, not looked at yet (g_msg_mtx)
+static std::atomic<uint16_t> g_climb_on{0xFFFF};     // MSG_CLIMB: the ladder the other player is on, 10 times a second
+static std::atomic<uint64_t> g_climb_at{0};
+static std::vector<Mine> g_loot_in;                  // MSG_LOOT, the same
 // ENet allocator callbacks the engine's ENet uses (enet_malloc/enet_free, set at RVA 0xFE6D20/0xFE6D28).
 // shortcut: fixed RVAs of this exe build, like g_level; upgrade to a pattern if another build must work.
 using enet_malloc_t = void*(__cdecl*)(size_t);
@@ -3178,7 +3221,7 @@ static bool msg_send_raw(void* peer, const std::vector<uint8_t>& m) {
     auto* data = (uint8_t*)enet_malloc_fn()(m.size());
     if (!data) { enet_free_fn()(pkt); return false; }
     memcpy(data, m.data(), m.size());
-    *(uint32_t*)(pkt + 8) = m[4] == MSG_SHOT || (m[4] >= MSG_MOTION && m[4] <= MSG_FALL) || m[4] == MSG_RIDE || m[4] == MSG_RAIL ? 2 : 1;
+    *(uint32_t*)(pkt + 8) = m[4] == MSG_SHOT || (m[4] >= MSG_MOTION && m[4] <= MSG_FALL) || m[4] == MSG_RIDE || m[4] == MSG_RAIL || m[4] == MSG_HANDS || m[4] == MSG_CLIMB ? 2 : 1;
     *(uint8_t**)(pkt + 16) = data;
     *(size_t*)(pkt + 24) = m.size();
     if (g_peer_send_orig(peer, 0, pkt) < 0) { msg_packet_destroy(pkt); return false; }  // refCount 0: still ours
@@ -3207,6 +3250,16 @@ static std::vector<uint8_t> msg_make(uint8_t type, const void* data, size_t len)
     return m;
 }
 
+// Lobby and LAN list offer only games that fit together, a typed address leads to any. Builds before protocol 6 don't tell theirs.
+static void other_version() {
+    static uint64_t said = 0;
+    if (said && GetTickCount64() - said < 10000) return;
+    said = GetTickCount64();
+    LOG_WARN("coopmsg ping of another version of the mod");
+    coop_notice("The other player has another version of the mod. Both need the same one.");
+    if (engine_hosting()) engine_msg_send(MSG_BYE, "", 0);
+    else coop_run("@leave");
+}
 static void msg_handle(void* peer, const uint8_t* p, size_t len) {
     ++g_msg_rx;
     uint8_t type = p[4];
@@ -3214,13 +3267,14 @@ static void msg_handle(void* peer, const uint8_t* p, size_t len) {
     size_t n = len - 5;
     static int logged = 0;
     if (type == MSG_PING && n >= 4) {
+        if (n < 12 || *(const uint32_t*)(body + 8) != kCoopProtocol) return other_version();
         uint32_t seq = *(const uint32_t*)body;
         if (logged++ < 20) LOG_INFO("coopmsg ping seq=" + std::to_string(seq) + " -> pong");
         engine_msg_send(MSG_PONG, &seq, 4);  // sent from the engine's send path, see msg_flush
-        if (n >= 8 && local_slot() > 0) g_clock_ahead = *(const uint32_t*)(body + 4) - game_clock();
+        if (local_slot() > 0) g_clock_ahead = *(const uint32_t*)(body + 4) - game_clock();
     } else if (type == MSG_PONG && n >= 4) {
         g_ping_ms = (int)(GetTickCount64() - g_ping_at);
-        if (logged++ < 20) LOG_INFO("coopmsg pong seq=" + std::to_string(*(const uint32_t*)body));
+        if (logged++ < 20) LOG_INFO("coopmsg pong seq=" + std::to_string(*(const uint32_t*)body) + " after " + std::to_string(g_ping_ms) + " ms");
     } else if (type == MSG_BYE) {
         if (ui_end_video().empty()) coop_notice("The host ended the session.");  // else the story is over for both
         coop_run("@leave");
@@ -3228,7 +3282,7 @@ static void msg_handle(void* peer, const uint8_t* p, size_t len) {
         coop_notice(kWaitHere);
     } else if (type == MSG_DIED) {  // from the client
         LOG_INFO("coopmsg partner died");
-        g_partner_died = true;
+        g_partner_died = n >= 2 ? 0x10000 | *(const uint16_t*)body : 1;
     } else if (type == MSG_STATE && n >= 1) {
         if (g_partner.exchange(body[0]) != body[0]) LOG_INFO("coopmsg partner state " + std::to_string(body[0]));
     } else if (type == MSG_LEVEL) {  // host: its new level is up and hosted
@@ -3263,6 +3317,18 @@ static void msg_handle(void* peer, const uint8_t* p, size_t len) {
     } else if (type == MSG_RIDE && n >= sizeof(Ride)) {
         std::lock_guard<std::mutex> lk(g_msg_mtx);
         memcpy(&g_ride_in, body, sizeof(Ride)), g_ride_ms = GetTickCount64();
+    } else if (type == MSG_LOOT && !engine_hosting()) {
+        std::lock_guard<std::mutex> lk(g_msg_mtx);  // kept while our level still loads
+        for (auto* m = (const Mine*)body; n >= sizeof(Mine); n -= sizeof(Mine), ++m)
+            if (m->what == 0xFFFF) g_loot_in.clear();
+            else if (g_loot_in.size() < 0x10000) g_loot_in.push_back(*m);
+    } else if (type == MSG_CLIMB && n >= 2) {
+        g_climb_on = *(const uint16_t*)body, g_climb_at = GetTickCount64();
+    } else if (type == MSG_HANDS && n >= sizeof(Hands)) {
+        std::lock_guard<std::mutex> lk(g_msg_mtx);
+        Hands h;
+        memcpy(&h, body, sizeof(h));
+        if (g_hands_in.size() < 64 && std::isfinite(h.neck[0] + h.neck[1] + h.neck[2])) g_hands_in.push_back(h);
     } else if (type == MSG_ROUNDS && n >= 4) {
         std::lock_guard<std::mutex> lk(g_msg_mtx);
         for (; n >= 4 && g_rounds_in.size() < 4096; n -= 4, body += 4) g_rounds_in.emplace_back(*(const uint16_t*)body, *(const uint16_t*)(body + 2));
@@ -3353,7 +3419,7 @@ static void msg_flush() {
     if (now >= next_ping) {
         next_ping = now + 5000;
         g_ping_at = now;
-        const uint32_t ping[] = {++seq, game_clock()};
+        const uint32_t ping[] = {++seq, game_clock(), kCoopProtocol};
         msg_send_all(msg_make(MSG_PING, ping, sizeof(ping)));
     }
 }
@@ -4860,6 +4926,117 @@ static std::vector<uint8_t*> use_zones(int target) {  // of all scripts that wai
     }
     return v;
 }
+// Loot. The engine has each thing of a level once: what one player took, the other one never got. Now each takes their own. When a player first takes a thing, the
+// host makes a copy of it in the same place, or in the same corpse or box. From then on one of the two is the host's and the other one the partner's, and each
+// game hides what is not for its own player. What a player has carried exists once: left behind, it lies there for both.
+struct Loot { uint8_t* e; uint8_t side, seen; uint64_t since; };  // e: null until it was there; side, seen: as in Mine
+static std::unordered_map<uint16_t, Loot> g_loot;  // game thread; only the host's has side 2
+static std::atomic<uint8_t> g_loot_for[0x10000];   // the same for all threads: 1 for the host only, 2 for the partner only
+static std::vector<Mine> loot_list(bool all) {
+    std::vector<Mine> v;
+    for (auto& [id, l] : g_loot) if (all || l.side < 2) v.push_back({id, l.side, l.seen});
+    return v;
+}
+static std::vector<Mine> g_loot_start;  // a world was loaded and this came with it (g_msg_mtx)
+static bool g_loot_anew = false;
+static void loot_begin(std::vector<Mine> with) {  // loader thread
+    std::lock_guard<std::mutex> lk(g_msg_mtx);
+    g_loot_start = std::move(with), g_loot_anew = true;
+}
+static void loot_take_over(const std::vector<Mine>& list) {
+    for (auto& m : list) g_loot[m.what] = {nullptr, m.side, m.seen, GetTickCount64()}, g_loot_for[m.what] = m.side < 2 ? m.side + 1 : 0;
+}
+static int loot_side(uint16_t id) {
+    auto l = g_loot.find(id);
+    return l == g_loot.end() || (l->second.e && l->second.e != entity_by_id(id)) ? -1 : l->second.side;
+}
+static void loot_split(uint8_t* e, int side) {  // host, before the use of the thing is queued: so the copy is made first
+    uint8_t *item = item_of(e), *in = parent_of(e);
+    const uint16_t id = *(uint16_t*)(e + 0x108);
+    if (!item || loot_side(id) >= 0) return;
+    const uintptr_t c = class_of(e);  // arrows, claymores, sticky grenades and knives that somebody has put there: once
+    if ((*(uint32_t*)(e + 0x10C) & 0x10000) && !(in && *(uint16_t*)(e + 0x120) == 0xFFFF) && (c == 0xA67B78 || c == 0xAE66E0 || c == 0xAE0558 || c == 0xAED058)) return;
+    const uint16_t copy = thing_copy(e, in ? *(uint16_t*)(in + 0x108) : 0xFFFF);
+    if (copy == 0xFFFF) return;
+    const uint8_t seen = *(uint32_t*)(e + 0x10C) & 2;
+    const std::vector<Mine> m = {{id, (uint8_t)side, seen}, {copy, (uint8_t)!side, seen}};
+    loot_take_over(m);
+    engine_msg_send(MSG_LOOT, m.data(), m.size() * sizeof(Mine));
+    char b[160];
+    snprintf(b, sizeof(b), "engine: %X '%s' is for the %s, its copy %X for the %s", id, entity_name(e + 0xA0), side ? "partner" : "host", copy, side ? "host" : "partner");
+    LOG_INFO(b);
+}
+// RVA 0x6A85C0 (server, &source, &where it goes in, &made, ..., id, no_bone), both games: copies one thing. The topmost thing of a copy loses the bone it hung on, and
+// lay unseen in the middle of its box. Not if it goes where its source is. In the pocket of a dead man the copy would be put to its source, one thing with twice
+// the number. It hangs on a bone instead (0).
+using copy_one_t = void(__fastcall*)(void*, uint8_t***, uint8_t***, void*, void*, void*, uint8_t, uint16_t, uint8_t);
+static copy_one_t g_copy_one_orig = nullptr;
+static void __fastcall copy_one_hook(void* server, uint8_t*** what, uint8_t*** in, void* made, void* a, void* b, uint8_t c, uint16_t id, uint8_t no_bone) {
+    uint8_t *e = *what && **what ? **what - 0xA0 : nullptr, *to = *in && **in ? **in - 0xA0 : nullptr;
+    const bool stays = e && to && !is_player(to) && parent_of(e) == to, pocket = stays && is_creature(to) && *(uint16_t*)(e + 0x120) == 0xFFFF;
+    if (pocket) *(uint16_t*)(e + 0x120) = 0;
+    g_copy_one_orig(server, what, in, made, a, b, c, id, stays ? 0 : no_bone);
+    if (pocket) *(uint16_t*)(e + 0x120) = 0xFFFF;
+}
+static void loot_update() {  // every frame, game thread
+    const bool host = engine_hosting();
+    std::vector<Mine> in;
+    {
+        std::lock_guard<std::mutex> lk(g_msg_mtx);
+        if (g_loot_anew) {
+            for (auto& [id, l] : g_loot) g_loot_for[id] = 0;
+            g_loot.clear(), loot_take_over(g_loot_start), g_loot_anew = false;
+        }
+        if (!host && engine_client_in_session()) in.swap(g_loot_in);
+    }
+    for (auto& m : in) {  // one by one: an id that is free again may come back in the same batch
+        loot_take_over({m});
+        if (m.side > 1) g_loot.erase(m.what);
+    }
+    std::vector<Mine> over;
+    if (host)
+        for (uint8_t* body : {controlled(), partner_entity()})
+            for (int i = 0; body && i < *(uint16_t*)(body + 0x15A); ++i) {
+                uint8_t* e = entity_child(body, i);
+                if (!e || !item_of(e)) continue;
+                const uint16_t id = *(uint16_t*)(e + 0x108);
+                if (loot_side(id) == 0 || loot_side(id) == 1) over.push_back({id, 2, 0});
+                g_loot[id] = {e, 2}, g_loot_for[id] = 0;
+            }
+    const uint64_t now = GetTickCount64();
+    static uint32_t clock = 0;
+    const bool paused = std::exchange(clock, game_clock()) == game_clock();  // copies come by the game clock
+    for (auto it = g_loot.begin(); it != g_loot.end();) {
+        Loot& l = it->second;
+        if (paused) l.since = now;
+        uint8_t *e = entity_by_id(it->first), *item = e ? item_of(e) : nullptr;
+        if (host && (l.e ? e != l.e : !item && now > l.since + 5000)) {  // gone; ids are used again
+            if (l.side < 2) over.push_back({it->first, 2, 0});
+            g_loot_for[it->first] = 0;
+            it = g_loot.erase(it);
+            continue;
+        }
+        ++it;
+        if (!item) continue;
+        l.e = e;
+        if (l.side > 1 || is_player(parent_of(e))) continue;
+        const uint32_t flags = *(uint32_t*)(e + 0x10C);
+        const bool ours = l.side == my_side(), seen = ours && l.seen;
+        // Hide it as before the engine hangs it on somebody: nothing to bump into either. Show it: the host's save has ours hidden.
+        if (seen ? !(flags & 0x202) : flags & (ours ? 2 : 3)) ((void(__fastcall*)(uint8_t*))(*(void***)e)[(seen ? 0xA38 : 0xA20) / 8])(e);
+    }
+    if (!over.empty()) engine_msg_send(MSG_LOOT, over.data(), over.size() * sizeof(Mine));
+}
+// RVA 0x246FF0, for claymores 0x3505E0 (thing, player, hint, &full, ...): may this player have it? Every sort of thing asks here: for the prompt, for what a box offers
+// and before it is used. "Full" shows its picture without a key.
+using may_take_t = uint64_t(__fastcall*)(uint8_t*, uint8_t*, uint64_t, uint32_t*, uint32_t, uint32_t);
+static may_take_t g_may_take_orig[2] = {};
+template <int i> static uint64_t __fastcall may_take_hook(uint8_t* e, uint8_t* who, uint64_t hint, uint32_t* full, uint32_t a, uint32_t b) {
+    const int l = g_loot_for[*(uint16_t*)(e + 0x108)];
+    if (!l || !is_player(who) || l - 1 == (who == controlled() ? my_side() : !my_side())) return g_may_take_orig[i](e, who, hint, full, a, b);
+    *full = 0;
+    return 0;
+}
 // RVA 0x6ACB70 (net core, event {+2 user, +4 target, +6 how}), host: somebody uses something. Its triggers hear of it some frames later.
 using use_event_t = uint64_t(__fastcall*)(void*, uint8_t*);
 static use_event_t g_use_event_orig = nullptr;
@@ -4878,7 +5055,11 @@ static uint64_t __fastcall use_event_hook(void* net, uint8_t* ev) {
                 g_use_sides.push_back({*(uint8_t**)(z + 0x10), z, GetTickCount64() + 500});
             }
     }
-    return g_use_event_orig(net, ev);
+    const uint16_t who = *(uint16_t*)(ev + 2), what = *(uint16_t*)(ev + 4);
+    const int side = !p ? -1 : who == *(uint16_t*)(p + 0x108) ? 1 : who == *(uint16_t*)(me + 0x108) ? 0 : -1;
+    const uint64_t r = g_use_event_orig(net, ev);
+    if (uint8_t* e = (uint32_t)r && side >= 0 && ((1 << (ev[6] & 15)) & 0b11101) ? entity_by_id(what) : nullptr) loot_split(e, side);
+    return r;
 }
 static bool leads_on(uint8_t* a);
 // "player/has target" and "entity/look at" wait for a look: beggars beg, people greet, things fall. Either player's counts, but not where it
@@ -5239,6 +5420,9 @@ static void attack_update() {
         std::vector<std::pair<uint8_t*, int>> all;
         { std::lock_guard<std::mutex> lk(g_act_mtx); for (auto& [g, o] : g_owned) all.push_back({g, o.owner}); }
         for (auto& [g, owner] : all) own_send(g, owner);
+        auto loot = loot_list(false);
+        loot.insert(loot.begin(), Mine{0xFFFF});  // what was told before is of another world
+        engine_msg_send(MSG_LOOT, loot.data(), loot.size() * sizeof(Mine));
     }
     uint8_t *me = controlled(), *p = partner_entity();
     if (!me || !p) return;
@@ -5622,10 +5806,10 @@ static uint64_t __fastcall take_hook(uint8_t* b, uint8_t*** what) {
     if ((std::max)(side, 0) != my_side())  // the other game does it, here only what comes of it: "finish" (with a player or gone already: that game was quicker) or "toomany"
         return ((uint64_t(__fastcall*)(void*))((uint8_t*)GetModuleHandleA(nullptr) + 0x735D60))(b + (!item || is_player(parent_of(e)) || gift_fits(e, other, b[0xCA]) ? 0x40 : 0x88));
     if (!item) return g_take_orig(b, what);
-    // What the story gives, both players get. Not what one finds: the grenade of a trap, a hidden box. The armory of l02 is a table to take things from. A script
-    // that comes with the thing itself would come with the copy too, and copy that one.
-    const bool own = !of || of == e || parent_of(of) == e, story = side < 0 || script_kind(g) != SCRIPT_PLAIN || !strncmp(entity_name(of + 0xA0), "armory", 6);
-    Take t = {*(uint16_t*)(e + 0x108), (uint8_t)my_side(), b[0xC9], (uint8_t)(!story ? 0 : melts(e, item) ? 2 : !own)};
+    // Both players get it: what the story gives, a hidden box. A script that comes with the thing itself would come with the copy too, and copy that one. What
+    // loot_split has shared out already is this player's. The grenade of a trap is not useful yet at the first press: nobody gets it then.
+    const bool own = !of || of == e || parent_of(of) == e, not_yet = !gift_fits(e, controlled(), b[0xCA]) && gift_fits(e, controlled());
+    Take t = {*(uint16_t*)(e + 0x108), (uint8_t)my_side(), b[0xC9], (uint8_t)(not_yet || loot_side(*(uint16_t*)(e + 0x108)) == my_side() ? 0 : melts(e, item) ? 2 : !own)};
     if (engine_hosting() && t.both == 1 && !(t.both = gift_copy(e, other, t.flag)) && gun_slot(item[0xAA])) gift_needs_room(g, t);
     const uint64_t r = g_take_orig(b, what);
     uint8_t* server = *(uint8_t**)((uint8_t*)GetModuleHandleA(nullptr) + 0xFBD850);  // +0xA8 what will be hung on somebody, 0x28 bytes each, count +0xB2
@@ -6071,7 +6255,7 @@ static uint64_t act_slot_call(uint8_t code, uint8_t* a, uint64_t x, uint64_t y, 
         if (own) act_tell(name, code, k, a);
         if (!own && (code == 1 || code == 2) && name == "actions/entity/hit[H]") zone = blow_zone(a);
         const int prey = zone || only_felt(name, a) ? 0 : code != 1 && code != 2 ? -1 : g_key_of >= 0 && name == kCamTrack ? g_key_of : prey_only(name, a);
-        if (prey == 2) g_partner_died = true, what = " (the partner dies)";
+        if (prey == 2) g_partner_died = 1, what = " (the partner dies)";
         if (prey == 1 && !leads_on(a)) what = " (the partner's, not run)";
         if (prey && prey != 2 && !act_host_only(name) && !(mine && g_signal_owner == 0)) {  // not what our own door or wheel tells our player
             uint8_t body[1 + sizeof(k)] = {code};
@@ -6100,7 +6284,7 @@ static uint64_t act_slot_call(uint8_t code, uint8_t* a, uint64_t x, uint64_t y, 
         // the mask. A dead body on both sides gets a new one like after a shot.
         if (mine && code == 1 && name == "actions/engine/show death menu" && *(float*)(me + 0x308) > 0) {
             *(float*)(me + 0x308) = -1;
-            engine_msg_send(MSG_DIED, "", 0);
+            engine_msg_send(MSG_DIED, me + 0x108, 2);
         }
         if (!mine && (round || code >= kActNpc || (!act_host_only(name) && only_felt(name, a)))) ;  // here as well
         else if (owner == 1 && class_of(entity_by_id(k.owner)) == kMountedGun) g_ahead.push_back({k, code, GetTickCount64()});
@@ -6387,7 +6571,8 @@ static void track_entity() {  // every frame, game thread
 // drift apart. The host tells once a second which one is at which second, the client moves its own there.
 // The body's animator (skeleton+0xA0, vtable RVA 0xE4FF00): +0x28 clock of its last tick, +0x218 state memory, +0x220 size. In there the
 // playing node, found by its contents: +0 that clock, +8 and +0xC the second now and at the tick before, +0x10 length, +0x18 1/length, and
-// 0x18 before it the number of the motion, twice. The motions' names: *(+0x9B8), +0x28 {data, name}[], +0x32 count.
+// 0x18 before it the number of the motion, twice, +0x2D flags: 1 = it runs. Until it does, up to a second after a change, it has the new number with the old motion's
+// second. The motions' names: *(+0x9B8), +0x28 {data, name}[], +0x32 count.
 static float* motion_time(uint8_t* e, uint32_t* name, bool* live) {
     __try {
         uint8_t *v = *(uint8_t**)(e + 0x100), *skel = v ? *(uint8_t**)(v + 0x100) : nullptr, *a = skel ? *(uint8_t**)(skel + 0xA0) : nullptr;
@@ -6395,10 +6580,10 @@ static float* motion_time(uint8_t* e, uint32_t* name, bool* live) {
         if (!mem || !given || *(uint8_t**)a != (uint8_t*)GetModuleHandleA(nullptr) + 0xE4FF00) return nullptr;
         const uint8_t* table = *(uint8_t**)(*(uint8_t**)(*(uint8_t**)(skel + 0x40) + 0x18) + 0x9B8);
         const uint32_t size = *(uint32_t*)(a + 0x220), clock = *(uint32_t*)(a + 0x28), count = table ? *(uint16_t*)(table + 0x32) : 0;
-        for (uint8_t* p = mem + 0x18; p + 0x1C <= mem + size; p += 4) {
+        for (uint8_t* p = mem + 0x18; p + 0x30 <= mem + size; p += 4) {
             const uint16_t n = *(uint16_t*)(p - 0x18);
             const float len = *(float*)(p + 0x10);
-            if (*(uint32_t*)p != clock || n >= count || *(uint16_t*)(p - 0x16) != n || !(len > 0) || fabsf(len * *(float*)(p + 0x18) - 1) > 0.01f ||
+            if (*(uint32_t*)p != clock || n >= count || *(uint16_t*)(p - 0x16) != n || !(len > 0) || fabsf(len * *(float*)(p + 0x18) - 1) > 0.01f || !(p[0x2D] & 1) ||
                 *(uint8_t**)(*(uint8_t**)(table + 0x28) + n * 16 + 8) != given) continue;
             *name = *(uint32_t*)(given + 0x10);
             *live = game_clock() - clock < 200;
@@ -6420,7 +6605,7 @@ static void motions_update() {  // every frame, game thread
             const float len = t[2], d = t[0] > len || m.at > len ? remainderf(m.at - t[0], len) : m.at - t[0];  // past its length = it loops
             if (fabsf(d) < 0.15f) continue;
             const float to = t[0] + (live && fabsf(d) < 1 ? copysignf(0.1f, d) : d);  // a small step is not seen
-            t[0] = t[1] = (std::max)(to, 0.f);
+            t[0] = t[1] = to < 0 ? to + len : to;
             static int logged = 0;
             if (fabsf(d) >= 1 && logged++ < 200) {
                 char s[96];
@@ -6750,6 +6935,294 @@ static void poses_update() {  // every frame, game thread
         if (out.size() > 900) send();
     }
     send();
+}
+// What a player does with bare hands (a wheel, a switch, a door, a case) only its own game shows: the script draws a pair of first-person hands (link
+// player+0x1740, drawn if (flags & 0x202) == 2) and hangs them on the thing. For the other player that body stood in front of it, arms down. So as long as
+// they are drawn the game tells where they are, 30 times a second, and in the other game the arms of the body follow (limbs.h, FINDINGS 7.14).
+// Bones: skeleton+0x50 = 0x90 bytes each, a 3 x 4 matrix first; +0x60 = definitions, 0xA0 each, parent u16 at +0x32; +0x80 = order. Names: motions+0x9D0.
+struct Bones { uint8_t *skel = nullptr, *motions = nullptr, *animator = nullptr; int count = 0; };
+static bool bones_in(uint8_t* skel, Bones* b) {
+    __try {
+        *b = {skel, *(uint8_t**)(*(uint8_t**)(skel + 0x40) + 0x18), *(uint8_t**)(skel + 0xA0), skel[0x89]};
+        return b->motions && b->count;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+static bool bones_of(uint8_t* e, Bones* b) {
+    __try {
+        uint8_t* v = *(uint8_t**)(e + 0x100);
+        return v && *(uint8_t**)v == (uint8_t*)GetModuleHandleA(nullptr) + 0xE59C90 && *(uint8_t**)(v + 0x100) && bones_in(*(uint8_t**)(v + 0x100), b);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+static bool bone_numbers(const Bones& b, bool whole, limbs::Body* out) {  // false: another kind of body. Not whole: a pair of hands
+    bool all = true;
+    const auto find = [&](std::string name) -> uint8_t {
+        const uint8_t* t = *(uint8_t**)(b.motions + 0x9D0);
+        for (int i = 0, n = *(uint16_t*)(b.motions + 0x9DA); i < n; ++i)
+            if (const uint8_t* s = *(uint8_t* const*)(t + 16 * i); s && name == (const char*)s + 0x14) return t[16 * i + 8];
+        all = false;
+        return 0;
+    };
+    *out = {};
+    const int palm = find("bip01_l_finger13") != 0;  // these fingers have a joint more, inside the palm: 1, 11, 12, 13 against 1, 11, 12
+    all = true;
+    out->neck = find("bip01_neck");
+    for (int i = 0; i < 2; ++i) {
+        const std::string side = i ? "bip01_r_" : "bip01_l_";
+        limbs::Arm& a = out->arm[i];
+        a.upper = find(side + "upperarm"), a.fore = find(side + "forearm"), a.hand = find(side + "hand");
+        for (int k = 0; k < 15; ++k) a.finger[k] = find(side + "finger" + std::to_string(k / 3) + (k % 3 + palm ? std::to_string(k % 3 + palm) : ""));
+        if (whole) out->leg[i] = {find(side + "thigh"), find(side + "calf"), find(side + "foot")};
+    }
+    out->count = b.count;
+    for (int i = 0; i < b.count; ++i) out->order[i] = (*(uint8_t**)(b.skel + 0x80))[i], out->parent[i] = *(uint16_t*)(*(uint8_t**)(b.skel + 0x60) + 0xA0 * i + 0x32);
+    if (!whole) return all;
+    out->root = find("bip01"), out->head = find("bip01_head");
+    for (int i = 0; i < 4; ++i) {
+        out->spine[i] = find("bip01_spine" + (i ? std::to_string(i) : ""));
+        if (i && out->parent[out->spine[i]] != out->spine[i - 1]) all = false;
+    }
+    return all;
+}
+static DirectX::XMMATRIX place_of(const uint8_t* e) {  // of an entity, without its size
+    using namespace DirectX;
+    XMMATRIX m = XMLoadFloat4x4((const XMFLOAT4X4*)(e + 0xC0));
+    for (int i = 0; i < 3; ++i) m.r[i] = XMVector3Normalize(XMVectorSetW(m.r[i], 0));
+    m.r[3] = XMVectorSetW(m.r[3], 1);
+    return m;
+}
+// The hands of the gun in hand are another model (56 bones, in the axes of the camera): *(player+0x12A8)+8 -> [0]+8 -> skeleton +0x10. Shooting, reloading
+// and the knife the body plays by itself. Not so what these motions show: lighter, map, mask, charger, medkit, night vision, pumping a gun up, the clock.
+static bool gun_hands(uint8_t* me, Bones* b) {
+    __try {
+        uint8_t *own = *(uint8_t**)(me + 0x12A8), *first = own && *(uint16_t*)(own + 0x12) ? **(uint8_t***)(own + 8) : nullptr, *view = first ? *(uint8_t**)(first + 8) : nullptr;
+        return view && *(uint8_t**)(view + 0x10) && bones_in(*(uint8_t**)(view + 0x10), b);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+constexpr uint16_t kJustHands = 0xFFFF, kCharger = 0xFFFE, kNoGesture = 0;  // Hands.on, if the hands are not on a thing of the level
+static uint16_t plays_gesture(const Bones& b) {
+    if (!b.animator || *(uint8_t**)b.animator != (uint8_t*)GetModuleHandleA(nullptr) + 0xE4B420) return kNoGesture;
+    const uint8_t *t = *(uint8_t**)(b.motions + 0x9B8), *list = t ? *(uint8_t* const*)(t + 0x28) : nullptr;  // it grows with every new gun
+    for (int i = 0; list && i < *(uint16_t*)(b.animator + 0x178); ++i) {  // see plain_motions
+        const uint8_t* m = ((uint8_t**)(b.animator + 0xF8))[i];
+        const uint16_t number = *(const uint16_t*)(m + 0x10);
+        const uint8_t* name = (m[0x67] & 5) == 1 && number < *(const uint16_t*)(t + 0x32) ? *(uint8_t* const*)(list + 16 * number + 8) : nullptr;
+        if (!name) continue;
+        for (const char* part : {"dynamo", "zazigalka", "lighter", "map_", "gasmask", "med_kit", "night", "_pamp", "_pump", "_time"})
+            if (strstr((const char*)name + 0x14, part)) return *part == 'd' ? kCharger : kJustHands;
+    }
+    return kNoGesture;
+}
+static void hands_tell() {  // every frame, game thread
+    using namespace DirectX;
+    using namespace DirectX::PackedVector;
+    static uint64_t next = 0;
+    static uint8_t* motions = nullptr;
+    static int count = 0;
+    static limbs::Body body;
+    static bool known = false;
+    uint8_t *me = *g_mp_flag && (g_client_world || g_partner_here) ? controlled() : nullptr, *e = me ? entity_by_id(*(uint16_t*)(me + 0x1748)) : nullptr, *on = nullptr;
+    if (!me || GetTickCount64() < next) return;
+    if (uint8_t** ladder = *(uint8_t***)(me + 0x1298); ladder && *ladder) {
+        next = GetTickCount64() + 100;
+        engine_msg_send(MSG_CLIMB, *ladder - 0xA0 + 0x108, 2);
+        return;
+    }
+    Bones b;
+    XMMATRIX world;
+    uint16_t what = kJustHands;
+    if (e && (*(uint32_t*)(e + 0x10C) & 0x202) == 2 && bones_of(e, &b)) {
+        world = place_of(e);
+        if (on = parent_of(e); on && is_player(on)) on = nullptr;
+    } else if (gun_hands(me, &b) && (what = plays_gesture(b)) != kNoGesture) {
+        const float* cam = (const float*)((uint8_t*)GetModuleHandleA(nullptr) + 0xFC1170);  // position, ahead, up: 4 floats each
+        const XMVECTOR ahead = XMVectorSet(cam[4], cam[5], cam[6], 0), up = XMVectorSet(cam[8], cam[9], cam[10], 0);
+        world.r[0] = XMVector3Cross(up, ahead), world.r[1] = up, world.r[2] = ahead, world.r[3] = XMVectorSet(cam[0], cam[1], cam[2], 1);
+    } else return;
+    next = GetTickCount64() + 30;
+    if (b.motions != motions || b.count != count) motions = b.motions, count = b.count, known = bone_numbers(b, false, &body);
+    if (!known) return;
+    const XMMATRIX to = XMMatrixInverse(nullptr, place_of(on ? on : me));
+    const XMVECTOR turn = XMQuaternionMultiply(XMQuaternionRotationMatrix(world), XMQuaternionRotationMatrix(to));
+    struct At { XMVECTOR at, turn; };
+    const auto bone = [&](int i) -> At {
+        const float* m = (const float*)(*(uint8_t**)(b.skel + 0x50) + 0x90 * i);
+        XMMATRIX r = XMMatrixIdentity();
+        for (int k = 0; k < 3; ++k) r.r[k] = XMVectorSet(m[k], m[4 + k], m[8 + k], 0);
+        return {XMVector3Transform(XMVector3Transform(XMVectorSet(m[3], m[7], m[11], 1), world), to), XMQuaternionMultiply(XMQuaternionRotationMatrix(r), turn)};
+    };
+    const auto pack = [](int16_t* out, FXMVECTOR q) { XMSHORTN4 v; XMStoreShortN4(&v, q); memcpy(out, &v, 8); };
+    const auto mm = [](int16_t* out, FXMVECTOR v) { for (int i = 0; i < 3; ++i) out[i] = (int16_t)lrintf((std::clamp)(XMVectorGetByIndex(v, i), -32.f, 32.f) * 1000); };
+    Hands h = {game_clock(), on ? *(uint16_t*)(on + 0x108) : what};
+    const At neck = bone(body.neck);
+    XMStoreFloat3((XMFLOAT3*)h.neck, neck.at);
+    pack(h.view, turn);
+    for (int i = 0; i < 2; ++i) {
+        const limbs::Arm& a = body.arm[i];
+        const At hand = bone(a.hand);
+        mm(h.arm[i].hand, XMVectorSubtract(hand.at, neck.at));
+        mm(h.arm[i].elbow, XMVectorSubtract(bone(a.fore).at, neck.at));
+        pack(h.arm[i].turn, hand.turn);
+        XMVECTOR before = hand.turn;
+        for (int k = 0; k < 15; ++k) {
+            const XMVECTOR now = bone(a.finger[k]).turn;
+            XMVECTOR q = XMQuaternionMultiply(now, XMQuaternionConjugate(k % 3 ? before : hand.turn));
+            if (XMVectorGetW(q) < 0) q = XMVectorNegate(q);
+            for (int c = 0; c < 3; ++c) h.arm[i].finger[k][c] = (int8_t)lrintf((std::clamp)(XMVectorGetByIndex(q, c), -1.f, 1.f) * 127);
+            before = now;
+        }
+    }
+    engine_msg_send(MSG_HANDS, &h, sizeof(h));
+}
+struct Held { uint32_t clock; uint16_t on; limbs::Pose pose; };  // a MSG_HANDS, places in the axes of the thing
+static Held held_from(const Hands& h) {
+    using namespace DirectX;
+    using namespace DirectX::PackedVector;
+    const auto turn = [](const int16_t* v) { XMFLOAT4 q; XMStoreFloat4(&q, XMQuaternionNormalize(XMLoadShortN4((const XMSHORTN4*)v))); return q; };
+    Held r = {h.clock, h.on};
+    const bool on = h.on < kCharger;
+    const XMFLOAT3 neck = on ? XMFLOAT3{h.neck[0], h.neck[1], h.neck[2]} : XMFLOAT3{};
+    const auto at = [&](const int16_t* v) { return XMFLOAT3{neck.x + v[0] / 1000.f, neck.y + v[1] / 1000.f, neck.z + v[2] / 1000.f}; };
+    r.pose.place = on, r.pose.neck = neck, r.pose.view = turn(h.view);
+    for (int i = 0; i < 2; ++i) {
+        limbs::Hold& a = r.pose.arm[i];
+        a.hand = at(h.arm[i].hand), a.elbow = at(h.arm[i].elbow), a.turn = turn(h.arm[i].turn);
+        for (int k = 0; k < 15; ++k) {
+            const float x = h.arm[i].finger[k][0] / 127.f, y = h.arm[i].finger[k][1] / 127.f, z = h.arm[i].finger[k][2] / 127.f;
+            XMStoreFloat4(&a.finger[k], XMQuaternionNormalize(XMVectorSet(x, y, z, sqrtf((std::max)(0.f, 1 - x * x - y * y - z * z)))));
+        }
+    }
+    return r;
+}
+static std::mutex g_hands_mtx;  // the bones are worked out on worker threads
+static struct { uint8_t* bones = nullptr; bool hold = false, climb = false; uint32_t clock = 0; limbs::Body body; limbs::Pose pose; limbs::Ladder ladder; limbs::State state; } g_hands_now;
+static std::atomic<uint8_t*> g_hands_bones{nullptr};  // of the body that is in such a pose
+// RVA 0x25DB20 (inventory of the other player's body, state): the lowest 5 bits are the slot in hand, 22 = none. The other game tells the charger's slot only for
+// half a second, then the gun's again, though its player has both hands at the charger: the gun stays on the back until that is away.
+typedef uint64_t(__fastcall* in_hand_t)(uint8_t*, uint8_t*);
+static in_hand_t g_in_hand_orig = nullptr;
+static uint8_t* g_pumps = nullptr;  // the inventory of a body with the charger out
+static uint8_t g_in_hand = 22;      // the state it got meanwhile
+static uint64_t __fastcall in_hand_hook(uint8_t* inv, uint8_t* state) {
+    if (inv != g_pumps) return g_in_hand_orig(inv, state);
+    g_in_hand = *state;
+    uint8_t none = (uint8_t)((*state & ~31) | 22);
+    return g_in_hand_orig(inv, &none);
+}
+// The charger hangs on the other player's body unseen, as all that is in its pockets. While its player pumps, it is in the hand. Not so the filter: the last one is
+// gone in the middle of the change, and what hangs on a bone then never leaves the inventory (see mask_leaves). Map and lighter have no model but the first-person one.
+static void charger_on(uint8_t* thing, uint16_t bone) {  // 0xFFFF: in the pocket
+    // 3 x 4: where the first-person hands have bone_hand_right, seen from their hand
+    static const float at[12] = {0.819f, -0.013f, 0.574f, 0.046f, 0.013f, 1, 0.005f, 0.044f, -0.574f, 0.004f, 0.819f, 0.048f};
+    if (*(volatile uint16_t*)(thing + 0x120) == bone) return;
+    memcpy(thing + 0x160, at, sizeof(at));
+    *(volatile uint16_t*)(thing + 0x120) = bone;
+    if (bone != 0xFFFF) _InterlockedOr((volatile long*)(thing + 0x10C), 2);
+    else _InterlockedAnd((volatile long*)(thing + 0x10C), ~3L);
+}
+static void show_charger(uint8_t* body, bool on, const limbs::Body& bones) {
+    uint8_t *inv = *(uint8_t**)(body + 0xB70), *was = std::exchange(g_pumps, on ? inv : nullptr);
+    if (inv && was != g_pumps && (on || was == inv)) {
+        uint8_t state = on ? inv[8] : g_in_hand;
+        px<void>(inv, 0x2F8, &state);
+    }
+    for (int i = 0; i < *(uint16_t*)(body + 0x15A); ++i)
+        if (uint8_t* thing = entity_child(body, i); thing && class_of(thing) == kChargerClass) charger_on(thing, on ? bones.arm[1].hand : 0xFFFF);
+}
+static void hands_show() {  // every frame, game thread
+    using namespace DirectX;
+    static std::vector<Held> got;
+    static uint64_t came = 0;
+    static int lead = kNoLead;
+    static uint8_t* motions = nullptr;
+    static int count = 0;
+    static limbs::Body body;
+    static bool known = false;
+    std::vector<Hands> in;
+    { std::lock_guard<std::mutex> lk(g_msg_mtx); in.swap(g_hands_in); }
+    const uint64_t now = GetTickCount64();
+    for (const Hands& h : in) {
+        const int l = (int)(h.clock - game_clock());
+        if (now - came > 1000) got.clear(), lead = kNoLead;
+        lead = l > lead || l < lead - 500 ? l : lead + (l - lead) / 8;  // as in rails_update
+        came = now;
+        if (got.empty() || (int)(h.clock - got.back().clock) > 0) got.push_back(held_from(h));
+        if (got.size() > 12) got.erase(got.begin());
+    }
+    const bool climb = now - g_climb_at < 400, hold = !climb && now - came < 300 && !got.empty();
+    if (!hold && !climb && !g_hands_bones && !g_pumps) return;
+    uint8_t* e = my_side() ? host_body() : partner_entity();
+    if (const bool pumps = known && hold && got.back().on == kCharger; is_player(e) && (pumps || g_pumps)) show_charger(e, pumps, body);
+    Bones b;
+    if (!e || (now - came > 2000 && now - g_climb_at > 2000) || !bones_of(e, &b) || !b.animator || *(uint8_t**)b.animator != (uint8_t*)GetModuleHandleA(nullptr) + 0xE4FF00) {
+        g_hands_bones = nullptr;
+        return;
+    }
+    if (b.motions != motions || b.count != count) motions = b.motions, count = b.count, known = bone_numbers(b, true, &body);
+    const auto begin = [&](limbs::Ladder* on) {  // g_hands_mtx is held
+        if (g_hands_now.bones != b.animator + 0x2880 || !g_hands_bones) g_hands_now.state = {}, g_hands_now.clock = game_clock();
+        g_hands_now.bones = b.animator + 0x2880, g_hands_now.hold = !on, g_hands_now.climb = on, g_hands_now.body = body;
+        if (on) g_hands_now.ladder = *on;
+        g_hands_bones = g_hands_now.bones;
+    };
+    if (uint8_t* ladder = known && climb ? entity_by_id(g_climb_on) : nullptr) {
+        // The rungs are in the ladder's x-y plane; the body is on one side of it
+        const XMMATRIX to = XMMatrixMultiply(place_of(ladder), XMMatrixInverse(nullptr, place_of(e)));
+        XMFLOAT3 out;
+        XMStoreFloat3(&out, XMVectorScale(to.r[2], XMVectorGetX(XMVector3Dot(to.r[2], to.r[3])) < 0 ? -1.f : 1.f));
+        limbs::Ladder on;
+        on.at = {XMVectorGetX(to.r[3]), 0, XMVectorGetZ(to.r[3])}, on.ahead = atan2f(out.x, out.z), on.height = -XMVectorGetY(to.r[3]);
+        std::lock_guard<std::mutex> lk(g_hands_mtx);
+        begin(&on);
+        return;
+    }
+    if (!known || !hold) {
+        if (!known) g_hands_bones = nullptr;
+        std::lock_guard<std::mutex> lk(g_hands_mtx);
+        g_hands_now.hold = g_hands_now.climb = false;
+        return;
+    }
+    // 60 ms behind, between two messages
+    const int at = (int)(game_clock() + lead - 60);
+    size_t i = 0;
+    while (i + 1 < got.size() && (int)(got[i + 1].clock - at) <= 0) ++i;
+    limbs::Pose p = got[i].pose;
+    if (i + 1 < got.size() && got[i + 1].on == got[i].on && (int)(at - got[i].clock) > 0)
+        p = limbs::between(p, got[i + 1].pose, (float)(int)(at - got[i].clock) / (int)(got[i + 1].clock - got[i].clock));
+    if (p.place) {
+        uint8_t* on = entity_by_id(got[i].on);
+        if (!on) return;
+        const XMMATRIX to = XMMatrixMultiply(place_of(on), XMMatrixInverse(nullptr, place_of(e)));
+        const XMVECTOR turn = XMQuaternionRotationMatrix(to);
+        const auto place = [&](XMFLOAT3& v) { XMStoreFloat3(&v, XMVector3Transform(XMLoadFloat3(&v), to)); };
+        const auto turned = [&](XMFLOAT4& q) { XMStoreFloat4(&q, XMQuaternionMultiply(XMLoadFloat4(&q), turn)); };
+        place(p.neck), turned(p.view);
+        p.place = p.neck.x * p.neck.x + p.neck.z * p.neck.z < 9;  // else the scene took its player elsewhere: the hands alone
+        for (limbs::Hold& a : p.arm) {
+            place(a.hand), place(a.elbow), turned(a.turn);
+            if (p.place) continue;
+            for (XMFLOAT3* v : {&a.hand, &a.elbow}) v->x -= p.neck.x, v->y -= p.neck.y, v->z -= p.neck.z;
+        }
+    }
+    std::lock_guard<std::mutex> lk(g_hands_mtx);
+    begin(nullptr);
+    g_hands_now.pose = p;
+}
+// RVA 0x7F8EF0 (.., bones in their parents' axes, 0x30 bytes each, u32 how many, ..): the last step of a body's pose (feet on the ground) before the tree is worked out.
+typedef uint64_t(__fastcall* pose_end_t)(void*, uint8_t*, uint32_t, uint32_t, void*, void*, void*);
+static pose_end_t g_pose_end_orig = nullptr;
+static uint64_t __fastcall pose_end_hook(void* a, uint8_t* bones, uint32_t each, uint32_t count, void* b, void* c, void* d) {
+    const uint64_t r = g_pose_end_orig(a, bones, each, count, b, c, d);
+    if (bones != g_hands_bones.load(std::memory_order_relaxed)) return r;
+    std::lock_guard<std::mutex> lk(g_hands_mtx);
+    auto& h = g_hands_now;
+    if (bones != h.bones || each != sizeof(limbs::Local) || (int)count != h.body.count) return r;
+    const float dt = (std::clamp)((int)(game_clock() - h.clock), 0, 100) / 1000.f;
+    h.clock = game_clock();
+    h.state.climb = (std::clamp)(h.state.climb + (h.climb ? dt : -dt) * 4, 0.f, 1.f);
+    if (limbs::tick(h.state, h.hold, h.pose.place, dt)) limbs::apply((limbs::Local*)bones, h.body, h.pose, h.state, dt);
+    else if (!h.hold && !h.climb && h.state.climb <= 0) g_hands_bones = nullptr;
+    if (h.state.climb > 0) limbs::climb((limbs::Local*)bones, h.body, h.ladder, limbs::smooth(h.state.climb));
+    return r;
 }
 // Corpses, dropped guns and other loose things fall by themselves, in each game its own way: they came to rest up to 3 m apart, and
 // what the partner pushed stayed where it was for the host. The game in which a thing starts to move sends where its parts
@@ -7425,8 +7898,11 @@ static uint64_t __fastcall cam_update_hook(uint8_t* mgr) {
     motions_update();
     rails_update();
     poses_update();
+    hands_tell();
+    hands_show();
     dies_update();
     falls_update();
+    loot_update();
     ghost_update();
     attack_update();
     use_sides_back(false);
@@ -7515,6 +7991,7 @@ static uint64_t __fastcall load_save_hook(void* engine, void* name, void* stream
     if (*(void**)(exe + 0xFBD820)) {
         const uint64_t r = g_load_save_orig(engine, name, stream, flags);
         g_kit = std::move(g_kit_next), g_kit_next.clear();  // after the load: it starts the world anew ("creating main scene")
+        loot_begin(std::move(g_loot_next)), g_loot_next.clear();
         return r;
     }
     LOG_INFO("engine: save not loaded, its level is gone");
@@ -7613,6 +8090,12 @@ static void install_netframe_counter() {
         MH_CreateHook(exe + 0x1F61F0, (LPVOID)&place_hook, (LPVOID*)&g_place_orig) != MH_OK || MH_EnableHook(exe + 0x1F61F0) != MH_OK ||
         MH_CreateHook(exe + 0x2406A0, (LPVOID)&speed_hook, (LPVOID*)&g_speed_orig) != MH_OK || MH_EnableHook(exe + 0x2406A0) != MH_OK)
         LOG_ERROR("engine: rider hook failed: the other player hangs behind on trains");
+    if (memcmp(exe + 0x7F8EF0, "\x48\x8B\xC4\x44\x89\x48\x20\x44\x89\x40\x18\x48\x89\x50\x10\x48\x89\x48\x08\x55\x53\x57", 22) != 0 ||
+        MH_CreateHook(exe + 0x7F8EF0, (LPVOID)&pose_end_hook, (LPVOID*)&g_pose_end_orig) != MH_OK || MH_EnableHook(exe + 0x7F8EF0) != MH_OK)
+        LOG_ERROR("engine: pose hook failed: the other player's hands stay down at wheels and switches");
+    if (memcmp(exe + 0x25DB20, "\x48\x89\x5C\x24\x10\x48\x89\x6C\x24\x18\x48\x89\x7C\x24\x20\x41\x56\x48\x83\xEC\x30", 21) != 0 ||
+        MH_CreateHook(exe + 0x25DB20, (LPVOID)&in_hand_hook, (LPVOID*)&g_in_hand_orig) != MH_OK || MH_EnableHook(exe + 0x25DB20) != MH_OK)
+        LOG_ERROR("engine: slot hook failed: the other player keeps the gun in hand at the charger");
     if (memcmp(exe + 0x19DEDC, "\x48\x8B\xC4\x48\x89\x58\x10\x48\x89\x70\x18\x48\x89\x78\x20\x55", 16) != 0 ||
         MH_CreateHook(exe + 0x19DEDC, (LPVOID)&place_creature_hook, (LPVOID*)&g_place_creature_orig) != MH_OK || MH_EnableHook(exe + 0x19DEDC) != MH_OK)
         LOG_ERROR("engine: dying hook failed: creatures die on the spot on the client and jump when they fall");
@@ -7678,8 +8161,14 @@ static void install_netframe_counter() {
         LOG_ERROR("engine: trap hook failed: a rope trap the partner walks into shakes the host");
     if (memcmp(exe + 0x2704D0, "\x48\x89\x5C\x24\x08\x57\x48\x83\xEC\x20\x48\x8B\xDA\x48\x8B\xF9\xE8", 17) != 0 || memcmp(exe + 0x22A0D0, "\x40\x55\x56\x41\x56", 5) != 0 ||
         MH_CreateHook(exe + 0x6ACB70, (LPVOID)&use_event_hook, (LPVOID*)&g_use_event_orig) != MH_OK || MH_EnableHook(exe + 0x6ACB70) != MH_OK ||
+        memcmp(exe + 0x6A85C0, "\x48\x89\x5C\x24\x08\x48\x89\x74\x24\x10\x48\x89\x7C\x24\x20\x4C\x89\x44\x24\x18", 20) != 0 ||
+        MH_CreateHook(exe + 0x6A85C0, (LPVOID)&copy_one_hook, (LPVOID*)&g_copy_one_orig) != MH_OK || MH_EnableHook(exe + 0x6A85C0) != MH_OK ||
+        memcmp(exe + 0x246FF0, "\x48\x89\x5C\x24\x10\x48\x89\x6C\x24\x18\x48\x89\x74\x24\x20\x57\x41\x56\x41\x57", 20) != 0 ||
+        MH_CreateHook(exe + 0x246FF0, (LPVOID)&may_take_hook<0>, (LPVOID*)&g_may_take_orig[0]) != MH_OK || MH_EnableHook(exe + 0x246FF0) != MH_OK ||
+        memcmp(exe + 0x3505E0, "\x41\xC7\x01\x00\x00\x00\x00\x48\x85\xD2\x74\x19\x80\xB9\x58\x06\x00\x00\x08\x74", 20) != 0 ||
+        MH_CreateHook(exe + 0x3505E0, (LPVOID)&may_take_hook<1>, (LPVOID*)&g_may_take_orig[1]) != MH_OK || MH_EnableHook(exe + 0x3505E0) != MH_OK ||
         MH_CreateHook(exe + 0x2704D0, (LPVOID)&fires_hook, (LPVOID*)&g_fires_orig) != MH_OK || MH_EnableHook(exe + 0x2704D0) != MH_OK)
-        LOG_ERROR("engine: shot hook failed: nobody hears the partner's shots in the story's scripts");
+        LOG_ERROR("engine: use hooks failed: what one player takes the other does not get, and nobody hears the partner's shots in the story's scripts");
     if (memcmp(exe + 0x37B6A0, "\x40\x57\x41\x56\x48\x83\xEC\x58\x80\xB9\x76\x07\x00\x00\x00", 15) != 0 ||
         MH_CreateHook(exe + 0x37B6A0, (LPVOID)&web_burns_hook, (LPVOID*)&g_web_burns_orig) != MH_OK || MH_EnableHook(exe + 0x37B6A0) != MH_OK)
         LOG_ERROR("engine: web hook failed: webs burn in one game only");

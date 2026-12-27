@@ -49,7 +49,8 @@ While you play
   friend keeps them in the next level, after a death, and when you go back to a checkpoint.
 - Where the air is bad each of you needs a gas mask and puts it on (G). When the host already wears one, the friend's new body
   puts it on by itself. Filters run out: change yours with T, and look for new ones. Each of you has your own.
-- What the story hands out, both of you get. What you find or buy belongs to whoever takes it.
+- Each of you takes your own: what you pick up disappears for you only, and your friend still finds it there. That goes for things on
+  the ground, in boxes and on the dead. What the story hands out, both of you get. What you drop exists once: your friend can take it.
 - When one player opens the pause menu, the game stands still for both.
 - When the host reaches the next level, the friend follows without doing anything. The host presses a key when the loading
   screen asks for one; until then the friend's game waits.
@@ -88,6 +89,8 @@ Settings (metro_coop.ini in the metro_coop folder)
 - menu_key: F1 to F12 (not F10), if F7 does not suit you.
 - player_name: the name others see in the list of games on the local network. Empty = your Steam name.
 - discord_status, steam_status: true or false, the same as F7, SETTINGS.
+- fps_limit: frames per second at most, for example 60. 0 = no limit. Try it when the graphics card gets too hot or the driver
+  resets: in a window the game's own vertical sync does nothing.
 
 Remove the mod
 - Delete dinput8.dll and the metro_coop folder from the game folder.

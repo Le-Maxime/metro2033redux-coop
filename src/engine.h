@@ -13,8 +13,9 @@ bool engine_init(const std::string& engine_log_path);
 // (same console path the game uses for "-map"/"-server" on the command line). Any-thread safe.
 bool engine_exec(const std::string& cmd);
 
-// Keep the game running while its window is unfocused (no "GAME PAUSED"); needed for network play.
-void engine_keep_active();
+// Keep a co-op session running while the window is unfocused (no "GAME PAUSED"); alone = also what one plays alone, for tests.
+void engine_keep_active(bool alone);
+void engine_set_fps_limit(uint32_t fps);  // 0 = none
 
 // One-line diagnostics for the heartbeat: MP flag (1 = network game), net frame count, players vector size.
 std::string engine_stats();

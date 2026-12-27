@@ -4,11 +4,12 @@ Play the story of **Metro 2033 Redux** (Steam, PC) with a friend. 4A Games left 
 wakes it up and makes it run the story levels for two players. The mod is one DLL. It changes no game file, and this repo
 contains none.
 
-## Status (2026-12-26)
+## Status (2026-12-27)
 
 An early build. Everything below was tested with two copies of the game on one PC, with a stand-in for Steam that follows
-Steam's documentation. With one real Steam account the game starts from Steam, opens a lobby, lists the friends and runs a level
-as the host. **Not tested yet: a second real player, two PCs.** Back up your saves first.
+Steam's documentation. Two people on two PCs have played it once, for a few minutes: invite, join and loading over Steam worked, and
+what they saw wrong (loot, people's movements, the other player's hands, the mouse after Alt-Tab) is fixed since. Back up your saves
+first.
 
 What works:
 
@@ -22,7 +23,10 @@ What works:
   running and the world as the host has it, down to the lamps that are switched off.
 - **Both can act**: doors, levers, wheels, switches, cases, lockers, shops, barmen, diaries and the crane work for both players, and
   so does picking things up and searching the dead. Whoever uses something that takes over the hands and the view plays that scene;
-  the other one stays free. A scene that moves both waits until both are there. People speak to whoever looks at them.
+  the other one stays free and sees the hands turn the wheel, throw the switch or change the filter. A scene that moves both waits
+  until both are there. People speak to whoever looks at them.
+- **Loot for both**: each takes their own. What you pick up, from the ground, a box or a dead man, disappears for you only; your friend
+  still finds it there. What a player drops exists once, so you can hand things over.
 - **The surroundings react to both**: tin cans, glass, insects, bats, lianas, rope traps, falling floors and pits. Both can burn webs
   with the lighter.
 - **Fights**: enemies see and attack both. A monster or a trap grabs the player it catches, who then has to fight free. Both can
@@ -48,9 +52,9 @@ Known limits:
 
 - Two players. More has not been tried.
 - The story follows the host: a scene that begins when somebody walks into a place waits for the host.
-- No slow motion. The other player's night vision goggles are not drawn.
-- All 27 story levels start for both players, but none has been played from start to end yet. Expect scripts in the middle of a
-  level that treat the partner badly.
+- No slow motion. The other player's night vision goggles, map and lighter are not drawn.
+- All 27 story levels start for both players. A script that steers two test players has played the first two levels to their end and
+  parts of later ones; nobody has played the whole story yet. Expect scripts in the middle of a level that treat the partner badly.
 
 [docs/FINDINGS.md](docs/FINDINGS.md) has the engine facts behind this, with what is verified and what is not.
 
@@ -91,8 +95,8 @@ cmake --build build --config Release
 The mod is `build\Release\metro_coop.dll`; in the game folder it has to be called `dinput8.dll`. `scripts\package.ps1` builds it and
 makes the zip for players.
 
-Self-checks: `cmake --build build --config Release --target lan_test steam_mock steam_test presence_test`, then run
-`build\Release\lan_test.exe`, `steam_test.exe` and `presence_test.exe` there.
+Self-checks: `cmake --build build --config Release --target lan_test steam_mock steam_test presence_test limbs_test`, then run
+`build\Release\lan_test.exe`, `steam_test.exe`, `presence_test.exe` and `limbs_test.exe` there.
 
 ## Test with two copies on one PC
 
@@ -123,7 +127,8 @@ controls, `p` its parent, `h` its health.
 | `player_name` | empty | your name in the list of games on the local network; empty = your Steam name |
 | `menu_key` | F7 | F1 to F12, not F10 (the game uses it) |
 | `discord_status`, `steam_status` | true | whether Discord and Steam show friends what you play; the same as F7, SETTINGS |
-| `keep_active` | true | go on while the window is in the background |
+| `keep_active` | true | a co-op session goes on while the window is in the background |
+| `fps_limit` | 0 | frames per second at most, 0 = no limit |
 | `join_address` | empty | the address joined last |
 | `engine_bind_port` | 0 | UDP port of the game, 0 = 1000; a second copy on the same PC needs another one |
 | `exec_on_start`, `exec_delay_s`, `mode` | empty, 5, empty | tests: commands to run after the start, and what the launcher asks for |
@@ -161,6 +166,7 @@ Whatever does not start with `@` goes to the game's console: `map 2033\l01_hunte
 |---|---|
 | `src/dllmain.cpp` | start, settings, command queue, what brings a session back after a death or a lost host |
 | `src/engine.cpp` | engine hooks and commands, with the addresses they rely on |
+| `src/limbs.h` | puts the arms of the other player's body where that player's hands are |
 | `src/steam.cpp` | Steam lobbies, invites, and the engine's packets over Steam |
 | `src/lan.cpp` | games on the local network (UDP 2033) |
 | `src/presence.cpp` | what friends see in Discord and Steam |

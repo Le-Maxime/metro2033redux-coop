@@ -1,0 +1,160 @@
+// Self-check for the pose of the other player's hands (src/limbs.h). Exit code 0 = fine.
+#undef NDEBUG
+#include <cassert>
+#include <cstdio>
+#include <vector>
+
+#include "../src/limbs.h"
+
+using namespace DirectX;
+using namespace metro_coop::limbs;
+
+static XMFLOAT4 turned(float x, float y, float z) { XMFLOAT4 q; XMStoreFloat4(&q, XMQuaternionRotationRollPitchYaw(x, y, z)); return q; }
+static XMFLOAT4 back(FXMVECTOR q) { XMFLOAT4 r; XMStoreFloat4(&r, XMQuaternionConjugate(q)); return r; }
+static float off(FXMVECTOR a, const XMFLOAT3& b) { return XMVectorGetX(XMVector3Length(XMVectorSubtract(a, XMLoadFloat3(&b)))); }
+static float angle(FXMVECTOR a, const XMFLOAT4& b) { return 2 * acosf((std::min)(1.f, fabsf(XMVectorGetX(XMQuaternionDot(a, XMLoadFloat4(&b)))))); }
+
+int main() {
+    // A small body: root 1 m up, spine and neck straight up, arms and legs bent around their y like the engine's
+    Body b;
+    std::vector<Local> l;
+    const auto bone = [&](int parent, FXMVECTOR turn, float x, float y, float z) {
+        b.order[l.size()] = (uint8_t)l.size(), b.parent[l.size()] = parent < 0 ? 0xFFFF : (uint16_t)parent;
+        l.push_back({back(turn), {x, y, z, 0}, {}});
+        b.count = (int)l.size();
+        return (uint8_t)(l.size() - 1);
+    };
+    const XMVECTOR none = XMQuaternionIdentity();
+    // the root's x looks ahead, y up, z to the left; the neck's x up, y left, z ahead
+    b.root = bone(-1, axes(g_XMIdentityR2, g_XMIdentityR1), 0, 1, 0);
+    const XMVECTOR root = axes(g_XMIdentityR2, g_XMIdentityR1), upright = axes(g_XMIdentityR1, XMVectorNegate(g_XMIdentityR0));
+    for (int i = 0; i < 4; ++i) b.spine[i] = bone(i ? b.spine[i - 1] : b.root, i ? none : XMQuaternionMultiply(upright, XMQuaternionConjugate(root)), i ? 0.15f : 0, i ? 0 : 0.05f, 0);
+    b.neck = bone(b.spine[3], none, 0.12f, 0, 0);
+    b.head = bone(b.neck, none, 0.08f, 0, 0);
+    const XMVECTOR down = axes(XMVectorNegate(g_XMIdentityR1), g_XMIdentityR0), bent = XMQuaternionRotationNormal(g_XMIdentityR1, 0.6f);
+    for (int i = 0; i < 2; ++i) {
+        const float side = i ? 1.f : -1.f;
+        Arm& a = b.arm[i];
+        a.upper = bone(b.spine[3], XMQuaternionMultiply(down, XMQuaternionConjugate(upright)), 0.02f, -side * 0.18f, 0);
+        a.fore = bone(a.upper, bent, 0.33f, 0, 0), a.hand = bone(a.fore, none, 0.31f, 0, 0);
+        for (int k = 0; k < 15; ++k) a.finger[k] = bone(k % 3 ? a.finger[k - 1] : a.hand, none, 0.04f, 0, 0);
+        Leg& g = b.leg[i];
+        g.thigh = bone(b.root, XMQuaternionMultiply(down, XMQuaternionConjugate(root)), 0, 0, -side * 0.1f);
+        g.calf = bone(g.thigh, XMQuaternionRotationNormal(g_XMIdentityR1, -0.1f), 0.495f, 0, 0), g.foot = bone(g.calf, none, 0.483f, 0, 0);
+    }
+    const std::vector<Local> rest = l;
+    Spot was[256], now[256];
+    tree(l.data(), b, was);
+
+    Pose p;
+    p.place = true, p.neck = {0.25f, 1.2f, 0.4f};  // 0.42 m lower
+    XMStoreFloat4(&p.view, XMQuaternionRotationRollPitchYaw(0.3f, 0.2f, 0));
+    for (int i = 0; i < 2; ++i) {
+        const float side = i ? 1.f : -1.f;
+        p.arm[i].hand = {0.25f + side * 0.2f, 1.1f, 0.8f}, p.arm[i].elbow = {0.25f + side * 0.3f, 0.9f, 0.6f}, p.arm[i].turn = turned(0.4f, side, 0.2f);
+        for (int k = 0; k < 15; ++k) p.arm[i].finger[k] = turned(0.1f * k, 0.3f, 0);
+    }
+    State state;
+    const auto frames = [&](int n, bool hold) {  // at 60 a second; the animation gives the same pose each time
+        bool some = true;
+        for (int i = 0; i < n; ++i) if (l = rest; (some = tick(state, hold, p.place, 1 / 60.f))) apply(l.data(), b, p, state, 1 / 60.f);
+        tree(l.data(), b, now);
+        return some;
+    };
+    const auto place = [&](int bone) { XMFLOAT3 v; XMStoreFloat3(&v, now[bone].at); return v; };
+    const auto as_before = [&] {
+        for (int i = 0; i < b.count; ++i) {
+            XMFLOAT3 at; XMFLOAT4 turn;
+            XMStoreFloat3(&at, was[i].at), XMStoreFloat4(&turn, was[i].turn);
+            assert(off(now[i].at, at) < 1e-3f && angle(now[i].turn, turn) < 5e-3f);
+        }
+    };
+    apply(l.data(), b, p, state, 0);  // nothing yet
+    tree(l.data(), b, now);
+    as_before();
+
+    frames(120, true);
+    const auto held = [&](float miss = 1e-3f) {
+        for (int i = 0; i < 2; ++i) {
+            assert(off(now[b.arm[i].hand].at, p.arm[i].hand) < miss && angle(now[b.arm[i].hand].turn, p.arm[i].turn) < 5e-3f);
+            for (int k = 0; k < 15; ++k) assert(angle(XMQuaternionConjugate(XMLoadFloat4(&l[b.arm[i].finger[k]].turn)), p.arm[i].finger[k]) < 5e-3f);
+        }
+    };
+    held();
+    assert(off(now[b.neck].at, p.neck) < 1e-3f);
+    XMFLOAT3 feet[2] = {place(b.leg[0].foot), place(b.leg[1].foot)};
+    for (int i = 0; i < 2; ++i) {
+        assert(fabsf(feet[i].y - XMVectorGetY(was[b.leg[i].foot].at)) < 1e-3f);  // on the floor
+        assert(fabsf(feet[i].x - XMVectorGetX(was[b.leg[i].foot].at) - 0.25f) < 0.2f && fabsf(feet[i].z - XMVectorGetZ(was[b.leg[i].foot].at) - 0.4f) < 0.2f);
+        assert(XMVectorGetZ(now[b.leg[i].calf].at) > feet[i].z + 0.1f);  // knees go ahead
+    }
+    XMFLOAT3 look;
+    XMStoreFloat3(&look, XMVector3Rotate(g_XMIdentityR2, XMLoadFloat4(&p.view)));
+    assert(off(XMVector3Rotate(g_XMIdentityR2, now[b.head].turn), look) < 1e-2f);
+
+    p.neck.x += 0.1f;  // it sways: the feet stand
+    frames(30, true);
+    held();
+    for (int i = 0; i < 2; ++i) assert(off(now[b.leg[i].foot].at, feet[i]) < 1e-3f);
+
+    p.neck.y = 1.6f;
+    for (Hold& h : p.arm) h.hand.y = 1.75f, h.hand.z = 1.1f;  // too far: the body goes there
+    frames(120, true);
+    held(0.01f);
+    for (int i = 0; i < 2; ++i) assert(XMVectorGetY(now[b.leg[i].foot].at) < feet[i].y + 1e-3f);
+
+    p.view = turned(0, 2.5f, 0);  // turned right round
+    for (Hold& h : p.arm) h.hand.y = 1.2f;
+    frames(120, true);
+    XMFLOAT3 front;
+    XMStoreFloat3(&front, XMVector3Rotate(g_XMIdentityR0, now[b.root].turn));
+    assert(fabsf(atan2f(front.x, front.z) - 2.1f) < 0.01f);
+
+    assert(!frames(120, false));  // it lets go: all is as the animation has it
+    as_before();
+
+    state = {}, p.place = false;  // places count from the body's own neck
+    for (int i = 0; i < 2; ++i) p.arm[i].hand = {i ? 0.2f : -0.2f, -0.1f, 0.4f}, p.arm[i].elbow = {i ? 0.3f : -0.3f, -0.3f, 0.2f};
+    frames(60, true);
+    for (int i = 0; i < 2; ++i) {
+        XMFLOAT3 to;
+        XMStoreFloat3(&to, XMVectorAdd(was[b.neck].at, XMLoadFloat3(&p.arm[i].hand)));
+        assert(off(now[b.arm[i].hand].at, to) < 1e-3f && off(now[b.leg[i].foot].at, [&] { XMFLOAT3 v; XMStoreFloat3(&v, was[b.leg[i].foot].at); return v; }()) < 1e-3f);
+    }
+    p.arm[0].hand = {0, 0, 3};  // out of reach: the arm points there
+    frames(60, true);
+    const float reach = size(XMVectorSubtract(now[b.arm[0].hand].at, now[b.arm[0].upper].at));
+    assert(reach > 0.63f && reach < 0.641f);
+
+    // On a ladder 0.5 m ahead and a little to the right, up by 1 cm a frame: a limb that holds a rung stays there, one of the two hands and one of the two feet always does
+    XMFLOAT3 last[4] = {};
+    const Ladder at{{0.2f, 0, 0.5f}, 0.4f, 0};
+    for (int k = 0; k < 200; ++k) {
+        l = rest;
+        Ladder on = at;
+        on.height = k * 0.01f;
+        climb(l.data(), b, on, 1);
+        tree(l.data(), b, now);
+        const int limb[4] = {b.arm[0].hand, b.arm[1].hand, b.leg[0].foot, b.leg[1].foot};
+        int still = 0;
+        for (int i = 0; i < 4; ++i) {
+            XMFLOAT3 v = place(limb[i]);
+            v.y += on.height;
+            const float move = off(XMLoadFloat3(&v), last[i]);
+            assert(!k || move < 0.06f);  // no jumps
+            still |= k && move < 1e-3f ? 1 << i : 0;
+            last[i] = v;
+        }
+        assert(!k || k % 45 == 0 || k % 45 == 1 || ((still & 3) && (still & 12)));
+        const float reach = size(XMVectorSubtract(now[b.arm[0].hand].at, now[b.arm[0].upper].at)), leg = size(XMVectorSubtract(now[b.leg[0].foot].at, now[b.leg[0].thigh].at));
+        assert(reach < 0.639f && leg < 0.97f && leg > 0.3f);  // nothing is out of reach
+        XMFLOAT3 to;
+        XMStoreFloat3(&to, XMVector3Rotate(g_XMIdentityR2, XMQuaternionRotationNormal(g_XMIdentityR1, at.ahead)));
+        for (int i : {0, 1}) assert(off(XMVector3Rotate(g_XMIdentityR0, now[b.root].turn), to) < 1e-3f && XMVectorGetZ(now[b.leg[i].calf].at) > XMVectorGetZ(now[b.leg[i].thigh].at));
+    }
+    l = rest;
+    climb(l.data(), b, at, 0);  // it begins where the animation has the body
+    tree(l.data(), b, now);
+    for (int i = 0; i < b.count; ++i) assert(size(XMVectorSubtract(now[i].at, was[i].at)) < 1e-3f);
+    puts("ok");
+}

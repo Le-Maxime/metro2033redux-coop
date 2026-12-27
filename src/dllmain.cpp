@@ -32,7 +32,8 @@ namespace metro_coop {
 struct Config {
     std::string exec_on_start;      // ';'-separated engine console commands and @-commands (see README)
     uint32_t exec_delay_s = 5;      // delay after injection before exec_on_start starts
-    bool keep_active = true;        // keep running while the window is unfocused (network play needs this)
+    bool keep_active = true;        // keep a session running while the window is unfocused (network play needs this)
+    uint32_t fps_limit = 0;         // frames per second at most, 0 = no limit
     uint16_t engine_bind_port = 0;  // 0 = engine default 1000; e.g. 1001 for a second instance on the same PC
     std::string join_address;       // the host joined last
     std::string player_name;        // shown in the game list of other players; empty = the Steam name
@@ -65,6 +66,7 @@ static Config load_config(const std::string& path) {
         if (k == "exec_on_start") c.exec_on_start = v;
         else if (k == "exec_delay_s") c.exec_delay_s = (uint32_t)strtoul(v.c_str(), nullptr, 0);
         else if (k == "keep_active") c.keep_active = v == "true" || v == "1";
+        else if (k == "fps_limit") c.fps_limit = (uint32_t)strtoul(v.c_str(), nullptr, 0);
         else if (k == "engine_bind_port") c.engine_bind_port = (uint16_t)strtoul(v.c_str(), nullptr, 0);
         else if (k == "join_address") c.join_address = v;
         else if (k == "player_name") c.player_name = v;
@@ -280,7 +282,8 @@ static DWORD WINAPI main_thread(LPVOID) {
         return 0;
     }
     engine_set_bind_port(cfg.engine_bind_port);
-    if (cfg.keep_active) engine_keep_active();
+    if (cfg.keep_active) engine_keep_active(!g_installed);
+    engine_set_fps_limit(cfg.fps_limit);
     lan_init(cfg.player_name, cfg.engine_bind_port ? cfg.engine_bind_port : 1000);
     ui_init(dir + "metro_coop.ini");
     if (g_installed) presence_init();  // not from the launcher's test copies: they would show on the tester's profile
