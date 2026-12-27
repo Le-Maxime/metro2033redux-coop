@@ -21,6 +21,7 @@ struct SteamLobby {
                                        // Running: the host's level runs, a partner in the lobby joins it by itself
     bool host = false;                 // we own it
     std::string pick;                  // what the host is going to play, for display ("Riga", "Last checkpoint: Riga")
+    bool revive = false;               // the host's rule, see CoopStatus
     std::vector<SteamPlayer> players;  // the host first
 };
 

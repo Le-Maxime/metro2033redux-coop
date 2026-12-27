@@ -106,7 +106,7 @@ size}`, +0x168 networked entities, +0x1CB difficulty (0 to 5, 3 and up = ranger)
 
 ### 1.4 Our own messages (verified)
 Packets with the prefix `FE 'M' 'C' '1'` and a type byte travel on the engine's connection, channel 0. All are reliable
-except types 15 to 18, 20, 25, 26 and 28 (unsequenced), which come again and again. The hook on `enet_host_service` (RVA 0x9410E0) takes them out before the
+except types 15 to 18, 20, 25, 26, 28 and 30 (unsequenced), which come again and again. The hook on `enet_host_service` (RVA 0x9410E0) takes them out before the
 engine sees them. The hook on `enet_peer_send` (RVA 0x93DB60) sends them before the engine's state of the world (1.2), so they come
 after the events they may refer to.
 
@@ -130,7 +130,7 @@ after the events they may refer to.
 | 17 | people and monsters: the state of the body and the inputs of its animation graph; 10 times a second near the partner, less often further away (7.3) |
 | 18 | where things are that fall or get pushed, and bodies on the ground (2.8) |
 | 19 | how many rounds, medkits, minutes of air and so on a carried thing holds (9.1); for the guns of a new body also the slot (3.2) |
-| 20 | what this player rides and its place there; at a mounted gun also which way it points (7.5) |
+| 20 | what this player rides, whether they sit on it, and their place there; at a mounted gun also which way it points (7.5) |
 | 21 | which death motion the host has chosen (2.7) |
 | 22 | a web that this player's lighter has set on fire (7.12) |
 | 23 | where this player left a thing that it took another one for (9.3) |
@@ -140,6 +140,7 @@ after the events they may refer to.
 | 27 | which things of the level are for which player only (9.8) |
 | 28 | the ladder this player is on, 10 times a second (8.4) |
 | 29 | how the people stand whom the story has switched off, once for each joining partner (7.3) |
+| 30 | from the host: who lies on the ground, how much time and help is left, and the rule the host chose; from the client: it helps the host's player up (3.7) |
 
 ### 1.5 Steam (verified with a stand-in for Steam; the last two points with real accounts)
 - The game loads `steam_api64.dll` itself and takes its functions by name. Its object at RVA 0xFBD768 holds them: +8 type
@@ -642,6 +643,25 @@ new body could draw its guns, had no tasks on its map and no way point.
 - Death protection from an own script (vtbl+0xE40) must end when the partner's body goes while the script runs, or the guard it was
   taking from behind can never be killed again.
 
+### 3.7 Down instead of dead (verified unless marked)
+The host can choose in the menu that a deadly hit does not kill (`revive` in the ini). Whom it would kill lies on the ground, and the other player gets them up by holding the
+use key beside them for 4 s. After 30 s without help, or when the second one is shot too, both go back to the checkpoint as in 3.3.
+- RVA 0x224360 decides a death: health at or below 0 becomes 0.01, then 0x6D4F10 (entity, hit, died = 1) queues it, on the host only. The mod answers 0 there instead. Only
+  the host's game has that moment, for either player, so the host keeps the state and tells it in message 30, ten times a second while somebody is down. A client asks for help the same way.
+- Deaths without a hit stay deaths: bad air, water, pits and scenes go through `player_dead_by_*` and `show death menu`. The same while a script or a monster holds the
+  player's camera, because its script would go on for one who lies elsewhere.
+- Each game keeps its own player's health at 0.01, the copy follows. Who gets up has 0.35 and cannot be hurt for 3 s.
+- Enemies let go of a player whose team (entity+0x321) is 0, that is nobody's enemy. The host sets that byte, as the minds run there only; the two of its players are team 2.
+- Keys go through 0x273CA0 (8.3). Who is down can look around, use the gun, reload, change guns, filter, mask and lamp, and open the menus. Walking is asked for by 0x276C10
+  (player, wanted, ...); with nothing but 0x10 the player stays on the spot and crouches, and still falls when the ground is missing.
+- The view: RVA 0x6C3200 (camera manager, place, direction, up, near, far) gets the player's view every frame, made anew, before the camera tracks. The mod lowers the place by 0.75 m and turns "up" by
+  0.2; the gun moves along.
+- The other player's copy plays `m_crt_to_wnd_lie_01` (falls), then `m_wnd_lie_idle_0` (lies on the back, the gun raised), see "Motions for a player's body" in 7.3.
+- A checkpoint, the next level and a scene that takes hold of the player get them up first: a save would hold a player whom nobody attacks.
+- At a mounted gun the player gets off by the use event the key would send, on a ladder by the ladder's own switch (8.4). In a seat that cannot be left they stay in it, and help reaches 5 m instead of 2.
+- Checked in `l16_frontline` and `l19_defence`: either player down and helped; the partner down, nobody comes, both back 16 s later; both shot within 5 s by soldiers; the partner down at gun 213
+  gets off it, lies behind it, is helped up, takes the gun again and leaves it with the use key; the partner hanging on ladder 303 drops to the floor; a checkpoint while the partner lies there. Not checked: the host on a ladder, a seat that cannot be left.
+
 ## 4. Loading in step (verified)
 
 ### 4.1 The hold
@@ -886,6 +906,16 @@ from a hit (`aim_*`, `hit_*`, `crit_*`, the clock) and attach points.
   the partner's game.
 - Checked in a melee in `l21`: of 43 people 9 differed for at most 2 % of the time, the longest for 0.6 s.
 
+**Motions for a player's body.** People and both players share one graph. A player's body is put into its state `player` when it is made (asked for by 0x1E3080, 0x272210 and
+0x2F5ED0), and from there the graph refuses every other state, even `idle`, while a soldier's takes them.
+- 0x2250A0 (entity+0x438, name*, 1) asks for a state: 1 done, 0 no way leads there. The object of the graph is `**(entity+0x440)`: vtbl+0x88 begins (0x7CB2D0), +0x90 ends it (0x7CB230), +0x78
+  both, +0x98 goes to a state (0x7C1930). Ended with +0x90, the body takes any state.
+- A script's motion is the state `do_not_disturb` with the motion's number in the input `default`. The graph sees a new number by itself. Motion numbers differ from level to level, so the mod looks
+  them up by name.
+- Outside of `player` the body also takes `move` and `crouch_move`, which 0x27D380 asks for every frame (0x1EBCF0 chooses), and the motion was over after one frame. The mod answers "done" for
+  the body that lies there. To get up: end the graph, ask for `player`.
+- Setting the brain's state (vtbl+0x4A8, for example 181 `wounded_lie_idle`) changes the name but nothing one can see.
+
 Compared bone by bone at the start of `l19_defence`, 28 of 31 animated people had the same motion in both games, most of them
 within 3 mm once the delay of 60 to 100 ms is taken out.
 
@@ -1032,6 +1062,9 @@ always the host.
   calls it.
 - When the owner is the client, such a pin sends its call to the other game (message 12): the host's call of a personal block
   goes to the client, and what that block sets off comes back.
+- Both press the key at the same thing in the same moment: a script needs a frame or more to get hold of a player, and until then the thing looked free. The second one took it over, the script waited
+  for an answer from the wrong game, and a mounted gun was dead for both. Whoever comes first now has it for a second. Of 109 scripts that hold the player after a use only four take longer than a frame
+  (`l03_chase` 3113 and FEFF, `l26_depository` A502, `l32_cave` 4608). Checked at gun 213 with the two presses 0 to 110 ms apart: 30 times in a row exactly one of the two had it.
 - When the owner dies or leaves, the host plays the script to its end alone, as if the keys were pressed. Otherwise the door
   would stay shut for good.
 - Two used things never let go of a player who is gone. The crane of `l33_d6` (CA00 `megakran`, 189 blocks) waits for its steering keys (walk, fire, aim) until
@@ -1194,7 +1227,8 @@ player saw a body in front of the wheel that let its arms hang.
 RVA 0x1E1850 per frame: wanted directions at +0x134C, filtered by 0x276C10 into +0x1348 (an item in the hands can forbid
 walking), then the displacement (0x276F00) and the capsule's move (0x79FAB0). Speed factors on the player: walk +0x16CC, run
 +0x16D0, sprint +0x16D4, crouch +0x16D8, jump +0x16DC; a script can set them to 0 for a scene. Crouched = bit 0x10 of +0x1348
-(verified). The eyes are at player+0x1238: 1.80 m above the feet, 1.26 m crouched, before camera tracks (3.6).
+(verified). The eyes are 1.80 m above the feet, 1.26 m crouched, before camera tracks (3.6). The view is made from `*(player+0x640)`: place +0, direction +0x10, up +0x20,
+written every frame by 0x1E2250 (verified). player+0x1238, which looked like the eyes, was 0 for the host's own player.
 
 ### 8.2 The capsule
 - Capsule = `*(*(entity+0x4F8)+8)`: flags +0x98, PhysX controller +0xC8, centre +0xE0, height +0x11C.
@@ -1226,6 +1260,8 @@ walking), then the displacement (0x276F00) and the capsule's move (0x79FAB0). Sp
 Class vtable RVA 0xA77F30, names `ladder_*`, in `l16`, `l19`, `l21`, `l32`, `l33` and `l36`. Each game lets its own body climb (player+0x1298 =
 the ladder), the other one sees the copy go up about 0.3 s later. Host and partner both climbed 3.7 m and got off at the top.
 - 0x140273110 sets that link and 0x1402732C0 clears it; ladder+0x210 is who climbs. The gun is put away meanwhile (not if byte ladder+0x263 is set).
+- To take a player off: a number other than 0 in the byte ladder+0x25E. The ladder then lets go in its next frame (0x140364080), as when a script switches it off (0x1403638A0, which writes 5).
+  Clearing the link alone leaves the player hanging in the air, because the capsule still belongs to the ladder.
 - The climber stands 0.5 m before the ladder's origin, on its -z side, and looks along its +z, into the wall. 3.5 m take about a second.
 - The game has no motion for a climbing body: the copy went up with its arms down. Message 28 names the ladder 10 times a second, and the mod gives the body a pose
   (`climb` in `src/limbs.h`): it faces the wall, hands and feet hold the wall and go up 0.9 m at a time, left hand with right foot. Where they are follows from the height

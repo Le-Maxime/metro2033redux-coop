@@ -55,7 +55,7 @@ static Config load_config(const std::string& path) {
         // [coop] lets the launcher use Get/WritePrivateProfileString; load_config skips the section line (no '=')
         out << "[coop]\n; Metro 2033 Redux co-op - see README for exec_on_start commands\n"
                "exec_on_start = \nexec_delay_s = 5\nkeep_active = true\nengine_bind_port = 0\n"
-               "join_address = \nmode = \nmenu_key = F7\nplayer_name = \ndiscord_status = true\nsteam_status = true\n";
+               "join_address = \nmode = \nmenu_key = F7\nplayer_name = \ndiscord_status = true\nsteam_status = true\nrevive = false\n";
         return c;
     }
     for (std::string line; std::getline(in, line);) {
@@ -343,7 +343,6 @@ static DWORD WINAPI main_thread(LPVOID) {
         // Host: a player died, either of the two. Both go back: load the newest save, a checkpoint this game wrote while hosting
         // ("coop_auto_save", written loadable since FINDINGS 6) or "coop_session" (written by @host). The client loses the host and
         // joins again (below).
-        // shortcut: no way to help a dying partner; a down/revive system would go in here.
         if (const int who = leaving ? 0 : engine_who_died()) {
             if (!dead_since) dead_since = now, engine_tell_death(who);
             if (now - dead_since > 4000) run("@reload");

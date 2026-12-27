@@ -264,6 +264,7 @@ static void refresh_lobby() {
         const int state = atoi(SteamAPI_ISteamMatchmaking_GetLobbyData(g_match, g_id, "state"));
         g_lobby.state = state >= SteamLobby::Open && state <= SteamLobby::Running ? (SteamLobby::State)state : SteamLobby::Open;
         g_lobby.pick = SteamAPI_ISteamMatchmaking_GetLobbyData(g_match, g_id, "pick");
+        g_lobby.revive = *SteamAPI_ISteamMatchmaking_GetLobbyData(g_match, g_id, "revive") == '1';
         return;
     }
     static uint64_t loading = 0;
@@ -275,6 +276,7 @@ static void refresh_lobby() {
     g_lobby.state = s.host ? SteamLobby::Running : starting ? SteamLobby::Starting : SteamLobby::Open;
     publish("state", std::to_string(g_lobby.state));
     publish("pick", g_lobby.pick);
+    publish("revive", (g_lobby.revive = s.revive) ? "1" : "0");
 }
 
 // What friends see: "status" in Steam's "view game info", and both players as one group in the friends list. A line of text in

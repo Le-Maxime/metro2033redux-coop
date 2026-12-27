@@ -21,7 +21,7 @@ Start
 
 Play over Steam
 1. One player, the host: F7, CREATE LOBBY. LEVEL chooses what to play: your last checkpoint, a level you have reached in the
-   story, or the game's own menu for a new game.
+   story, or the game's own menu for a new game. IF ONE DIES chooses between CHECKPOINT and REVIVE, see "While you play".
 2. Host: INVITE FRIENDS and pick your friend.
 3. Friend: accept the invite in Steam. If the game is not running, Steam starts it and you land in the lobby. You can also
    open F7 and pick the host under FRIENDS PLAYING CO-OP, or use Join Game in Steam's friend list.
@@ -55,6 +55,10 @@ While you play
 - When the host reaches the next level, the friend follows without doing anything. The host presses a key when the loading
   screen asks for one; until then the friend's game waits.
 - When one of you dies, both of you go back to the last checkpoint, as in single player. After about 15 seconds you play again.
+- The host can switch that to REVIVE: IF ONE DIES in the lobby, under LAN / DIRECT IP, or in the co-op menu while you play. Then
+  whoever is shot goes down instead. An arrow and the distance show the way. Hold the use key (E, X on a gamepad) beside your
+  partner for 4 seconds and they are up again. On the ground you can still look around, shoot and reload. After 30 seconds without
+  help, or when you are both down, it is back to the checkpoint. Bad air, deep water, pits and scenes of the story kill as before.
 - Friend: F8, or GO TO MY PARTNER in the co-op menu, takes you to the host. Use it when you are stuck, or behind a door that
   has closed. It happens by itself when you are more than 60 m away for 6 seconds.
 - To stop: F7, LEAVE THE SESSION, or quit in the game's pause menu. When the host leaves, the session ends for both.
@@ -88,6 +92,7 @@ Settings (metro_coop.ini in the metro_coop folder)
 - menu_key: F1 to F12 (not F10), if F7 does not suit you.
 - player_name: the name others see in the list of games on the local network. Empty = your Steam name.
 - discord_status, steam_status: true or false, the same as F7, SETTINGS.
+- revive: true or false, the same as IF ONE DIES in the menu. Only the host's counts.
 - fps_limit: frames per second at most, for example 60. 0 = no limit. Try it when the graphics card gets too hot or the driver
   resets: in a window the game's own vertical sync does nothing.
 

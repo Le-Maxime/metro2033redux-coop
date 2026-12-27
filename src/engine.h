@@ -39,6 +39,9 @@ int engine_who_died();
 // Host: says so on both screens. Client: whether the host has said so lately, then it is about to be gone for a while.
 void engine_tell_death(int who);
 bool engine_host_reloads();
+// A player whom a hit would kill goes down and the other one can help. Host: the choice for its sessions. Asked by a client: the host's.
+void engine_set_revive(bool on);
+bool engine_revive();
 // Client in a network game with its own controlled body (false once the host is gone).
 bool engine_client_in_session();
 // Client: the host turned us away, it has a partner already. True once.

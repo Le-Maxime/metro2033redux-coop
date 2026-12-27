@@ -42,7 +42,8 @@ What works:
   other one sees them hold it, where it points and what it fires.
 - **Level changes**: the partner follows into the next level without doing anything. The video at the end of the story plays for both.
 - **Death**: when either player dies, both go back to the last checkpoint, as in single player. Both read who it was, and play
-  again after about 15 seconds.
+  again after about 15 seconds. The host can choose REVIVE instead: whoever is shot goes down, and the other one has 30 seconds to
+  help them up.
 - **Saves**: the host's checkpoints go to a save of their own. The partner's game writes none.
 - **Friends see what you play**, with nothing to set up: Discord shows the level, co-op or single player, and how many of two are
   in. Steam shows the same under "View game info" and puts the two players into one group in the friends list. F7, SETTINGS switches
@@ -107,12 +108,13 @@ Self-checks: `cmake --build build --config Release --target lan_test steam_mock 
 2. Set `METRO_HOST_DIR` and `METRO_CLIENT_DIR` to the two folders.
 3. Make the save the test starts from, once: start a new game with one copy, play the intro of `l01_hunter`, and enter the
    console command `gamesave coop_start` (or put it into `metro_coop\cmd.txt`, see below).
-4. Run the smoke test. It starts both copies, plays, and checks 11 facts from the logs, 15 with `-Death`:
+4. Run the smoke test. It starts both copies, plays, and checks 11 facts from the logs, 15 with `-Death`, 17 with `-Revive`:
 
    ```
    scripts\smoke_test.ps1 -Steam                              # mod as dinput8.dll, lobby, invite, packets over the stand-in
    scripts\smoke_test.ps1                                     # join by address
    scripts\smoke_test.ps1 -Save <save> -Death                 # a save with a gun: the host shoots at the partner, then the partner dies
+   scripts\smoke_test.ps1 -Revive                             # the partner goes down: helped up once, left alone once
    ```
 
 The scripts use `MetroCoopLauncher.exe`, which starts a second copy next to the first (the game allows one) and loads
@@ -129,6 +131,7 @@ controls, `p` its parent, `h` its health.
 | `player_name` | empty | your name in the list of games on the local network; empty = your Steam name |
 | `menu_key` | F7 | F1 to F12, not F10 (the game uses it) |
 | `discord_status`, `steam_status` | true | whether Discord and Steam show friends what you play; the same as F7, SETTINGS |
+| `revive` | false | the host's rule: who is shot goes down and can be helped up; the same as IF ONE DIES in the menu |
 | `keep_active` | true | a co-op session goes on while the window is in the background |
 | `fps_limit` | 0 | frames per second at most, 0 = no limit |
 | `join_address` | empty | the address joined last |
@@ -153,11 +156,12 @@ Whatever does not start with `@` goes to the game's console: `map 2033\l01_hunte
 | `@pass_title` | past the intro video and the title screen |
 | `@finish_load`, `@unpause_all` | after a level load: "press any key", and end every pause |
 | `@wait <s>`, `@wait_log <text> [s]` | wait, or wait until the engine logs a text |
-| `@pad <buttons hex> <lx> <ly> <ms> [rx ry lt rt]` | gamepad input: A 1000, B 2000, X 4000, Y 8000, START 10, BACK 20; `rt` 255 fires |
+| `@pad <buttons hex> <lx> <ly> <ms> [rx ry lt rt]` | gamepad input: A 1000, B 2000, X 4000, Y 8000, START 10, BACK 20; `rt` 255 fires. `@pad off`: the real one again |
 | `@key <code hex> <ms>`, `@mouse <x> <y>` | a key for the co-op menu, and where its mouse points |
 | `@hb` | log the state line now |
 | `@respawn [slot]` | host: a new body for the partner |
 | `@teleport <dx> <dy> <dz>`, `@goto <id>`, `@aim <id> [ms]`, `@use <id>`, `@health <v>` | move, turn, use, hurt our own player |
+| `@revive 0\|1`, `@down 0\|1 [s]` | host: the rule for deadly hits; the host's (0) or the partner's player (1) goes down |
 | `@enemy <creature id> <id>` | host: the creature hunts that player |
 | `@dump [name]`, `@ids <from> <to>`, `@blocks <text>`, `@tracks`, `@inv <id>`, `@links <id>`, `@slotdump` | log entities, script actions, camera tracks, inventories, player slots |
 | `@hexdump`, `@poke`, `@setflag`, `@watch`, `@track` | look at and change memory; described at the code in `src/engine.cpp` |
