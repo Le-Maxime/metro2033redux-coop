@@ -7316,7 +7316,8 @@ static uint64_t __fastcall pose_end_hook(void* a, uint8_t* bones, uint32_t each,
     return r;
 }
 // RVA 0x245410 (gun+0x430, out: where the gun is) hangs what a body carries on its loc_wpn_* points. In the motions of a player who stands with a revolver
-// in hand that point is 14 cm past the fingers, in those of one who crouches it is in them. The other player's revolver gets the second place in all of them.
+// in hand that point is 14 cm past the fingers, in those of one who crouches it is in them. The other player's revolver gets the second place in all of them. The threads that work out poses come here too:
+// no entity_by_id, the game thread may be changing that table.
 typedef void(__fastcall* gun_place_t)(uint8_t*, DirectX::XMFLOAT4X4*);
 static gun_place_t g_gun_place_orig = nullptr;
 static void __fastcall gun_place_hook(uint8_t* part, DirectX::XMFLOAT4X4* at) {
@@ -7326,7 +7327,7 @@ static void __fastcall gun_place_hook(uint8_t* part, DirectX::XMFLOAT4X4* at) {
     if (class_of(gun) != 0xAD2B98 || *(uint16_t*)(gun + 0x120) != 0xFFFF) return;  // a revolver, and not on a bone
     uint8_t* body = parent_of(gun);
     Bones b;
-    if (!is_player(body) || body != other_body() || px<int>(body, 0xA70, gun) != 0 || !bones_of(body, &b)) return;  // 0 = in hand
+    if (!is_player(body) || body == controlled() || px<int>(body, 0xA70, gun) != 0 || !bones_of(body, &b)) return;  // 0 = in hand
     const int hand = bone_by_name(b, "bip01_r_hand");
     if (hand < 0) return;
     const XMMATRIX to = XMLoadFloat3x4((XMFLOAT3X4*)(*(uint8_t**)(b.skel + 0x50) + 0x90 * hand)) * place_of(body);

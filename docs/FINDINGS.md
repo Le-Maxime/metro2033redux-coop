@@ -1265,6 +1265,8 @@ the ladder), the other one sees the copy go up about 0.3 s later. Host and partn
 - A carried gun is placed by RVA 0x245410 (gun+0x430, out: matrix), only while its +0x120 is FFFF: the body's point times the inverse of the gun's `loc_npc_act`.
   The names of the points are in the gun's settings (*(gun+0x440)): in hand +0x78 (`loc_wpn_rifle` for all guns looked at), put away +0x80, +0x88 and +0x90. Which one:
   body vtbl+0xA70 (body, gun), 0 = in hand (derived). Bones are at skeleton+0x50, 0x90 bytes each; the points follow at skeleton+0x58, 0x40 bytes each.
+- An entity's place comes from its vtbl+0xF8 (_, 0, out = entity+0xC0); for a gun that ends in 0x245410. RVA 0x6D2300 asks it of everything that hangs on a body, under a
+  lock that holds the thread's id (entity+0xA8): the threads that work out poses come through here too, so a hook must not search the entity table (derived).
 - `loc_wpn_rifle` is part of the motions. For a revolver (class 0xAD2B98) it is 0.19 m from the right hand while the player crouches, in the fingers, and 0.33 m while
   the player stands: the gun floated 14 cm in front of the hand. The mod gives the other player's revolver the first place in every pose. Verified in a picture for
   a standing partner. While the partner walks, aims, shoots and reloads only the distance was measured. Not looked at: the revolver's variants with a stock.
