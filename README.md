@@ -1,67 +1,119 @@
-# Metro 2033 Redux co-op
+<p align="center">
+  <img src="docs/img/banner.jpg" width="100%" alt="Metro 2033 Redux co-op. Play the story with a friend.">
+</p>
 
-Play the story of **Metro 2033 Redux** (Steam, PC) with a friend. 4A Games left a network mode inside `metro.exe`; this mod
-wakes it up and makes it run the story levels for two players. The mod is one DLL. It changes no game file, and this repo
-contains none.
+<p align="center">
+  <code>early build</code> <code>2 players</code> <code>Windows x64</code> <code>Steam, Next-Gen update</code> <a href="LICENSE"><code>MIT</code></a>
+</p>
 
-## Status (2026-12-27)
+<h3 align="center">The story of Metro 2033 Redux, from the prologue to the tower, for two players.</h3>
 
-An early build. Everything below was tested with two copies of the game on one PC, with a stand-in for Steam that follows
-Steam's documentation. Two people on two PCs have played it once, for a few minutes: invite, join and loading over Steam worked, and
-what they saw wrong (loot, people's movements, the other player's hands, the mouse after Alt-Tab) is fixed since. Back up your saves
-first.
+<p align="center">
+  4A Games left a network mode inside <code>metro.exe</code>. This mod wakes it up and makes it run the story levels.<br>
+  It is one DLL. It changes no game file, and you don't have to open a port.
+</p>
 
-What works:
+<p align="center">
+  <b><a href="https://github.com/realblastex/metro2033redux-coop/releases/latest">Download</a></b> &middot;
+  <a href="#install">Install</a> &middot;
+  <a href="docs/PLAYING.md">How to play</a> &middot;
+  <a href="#known-limits">Known limits</a> &middot;
+  <a href="https://github.com/realblastex/metro2033redux-coop/issues">Report a bug</a> &middot;
+  <a href="#for-developers">For developers</a>
+</p>
 
-- **Lobby in the game's own look** (F7, or BACK + START): create a Steam lobby, invite a friend, both see who is ready, the
-  host picks the level and starts. A friend can also join from Steam's friend list. The connection goes through Steam, so
-  nobody has to open a port. Without Steam's help: a list of games on the local network, or the host's address.
-- **Loading in step**: both games stand still until both have loaded the level, then start within about 0.3 s of each other. The
-  same happens when one player pauses.
-- **One story for both**: the host's game runs the scripts. Scenes, camera moves, sounds, effects, objects in the hands and
-  what happens to the player are sent to the partner. Both hear the same lines and tunes. Who joins late gets the scene that is
-  running and the world as the host has it, down to the lamps that are switched off.
-- **Both can act**: doors, levers, wheels, switches, cases, lockers, shops, barmen, diaries and the crane work for both players, and
-  so does picking things up and searching the dead. Whoever uses something that takes over the hands and the view plays that scene;
-  the other one stays free and sees the hands turn the wheel, throw the switch or change the filter. A scene that moves both waits
-  until both are there. People speak to whoever looks at them.
-- **Loot for both**: each takes their own. What you pick up, from the ground, a box or a dead man, disappears for you only; your friend
-  still finds it there. What a player drops exists once, so you can hand things over.
-- **The surroundings react to both**: tin cans, glass, insects, bats, lianas, rope traps, falling floors and pits. Both can burn webs
-  with the lighter.
-- **Fights**: enemies see and attack both. A monster or a trap grabs the player it catches, who then has to fight free. Both can
-  take an enemy from behind, to kill or to knock out. The players cannot hurt each other, and their shots pass through each other.
-- **Enemies and people look the same in both games**: where they are, what they do, how they aim, shoot, take cover, fall and lie. The
-  same goes for things that are pushed, thrown or shot to pieces.
-- **Each player has their own things**: three slots for guns, rounds, medkits, grenades, money. They swap, drop, buy and pick up by the
-  story's rules, and keep it all over deaths, level changes and checkpoints. What the story hands out, both get. What one player
-  leaves behind lies there for the other.
-- **Air and light**: each player has a mask and filters of their own, and they run out as in the story. Each sees the other one wear
-  the mask, with the same cracks, and it can break. Both have their own torch, lighter and night vision goggles.
-- **Vehicles**: handcar, railcar, trolley, trains and lifts move in step in both games. Either player can take a mounted gun, and the
-  other one sees them hold it, where it points and what it fires.
-- **Level changes**: the partner follows into the next level without doing anything. The video at the end of the story plays for both.
-- **Death**: when either player dies, both go back to the last checkpoint, as in single player. Both read who it was, and play
-  again after about 15 seconds. The host can choose REVIVE instead: whoever is shot goes down, and the other one has 30 seconds to
-  help them up.
-- **Saves**: the host's checkpoints go to a save of their own. The partner's game writes none.
-- **Friends see what you play**, with nothing to set up: Discord shows the level, co-op or single player, and how many of two are
-  in. Steam shows the same under "View game info" and puts the two players into one group in the friends list. F7, SETTINGS switches
-  each of the two off.
+> [!NOTE]
+> **An early build.** All 27 story levels start for both players, and a script with two test players has played in every one of them. Two
+> people have not played the whole story together yet. Expect bugs, back up your saves, and report what breaks.
 
-Known limits:
+<p align="center">
+  <img src="docs/img/scene.jpg" width="100%" alt="Bourbon at the table in Riga, the same scene in both games"><br>
+  <sub>One scene, two games: Bourbon's table in Riga, as the host (left) and the partner (right) see it in the same moment.</sub>
+</p>
 
-- Two players. More has not been tried.
-- The story follows the host: a scene that begins when somebody walks into a place waits for the host.
-- No slow motion. The other player's night vision goggles, map and lighter are not drawn.
-- All 27 story levels start for both players. A script that steers two test players has played all of them, up to 9 minutes each and six
-  to their end; nobody has played the whole story yet. Expect scripts in the middle of a level that treat the partner badly.
-- In a checkpoint that v0.2.0 or older has written, doors, switches or guns that the partner had used may no longer work. The next checkpoint
-  does not repair them, the next level does.
+| ![The lobby: level, what happens if one dies, both players](docs/img/lobby.jpg) | ![The partner lies on the rails: player 2 is down, hold X to help](docs/img/down.jpg) |
+|:---:|:---:|
+| The lobby, in the game's own look, on F7 | Down, not dead: the host can switch REVIVE on |
 
-[docs/FINDINGS.md](docs/FINDINGS.md) has the engine facts behind this, with what is verified and what is not.
+## What works
 
-## Game version
+**Getting together**
+
+- **Lobby in the game** (F7, or BACK + START on a gamepad): create a Steam lobby, invite a friend, pick the level, start. A friend can
+  also join from Steam's friend list. The connection goes through Steam. Without Steam's help there is a list of games on the local
+  network, and the host's address.
+- **Loading in step**: both games stand still until both have loaded the level, then start within about 0.3 s of each other. When one
+  of you pauses, both games stand still.
+- **Joining late**: who comes later gets the scene that is running and the world as the host has it, down to the lamps that are switched off.
+- **Friends see what you play**, with nothing to set up: Discord and Steam show the level and how many of two are in. F7, SETTINGS
+  switches each of the two off.
+
+**One story, two players in it**
+
+- **The same scenes for both**: the host's game runs the story. Scenes, camera moves, voices, music, effects and what happens to the
+  player reach the partner.
+- **Both can act**: doors, levers, wheels, switches, cases, lockers, shops, barmen and diaries work for either of you. Whoever starts
+  something that takes the hands and the view plays that scene; the other one stays free and sees the hands do it. A scene that moves
+  both waits until both are there. People speak to whoever looks at them.
+- **Loot for both**: what you pick up disappears for you only, and your friend still finds it there. What the story hands out, both get.
+  What a player drops exists once, so you can hand things over.
+- **Your own things**: guns, rounds, medkits, grenades, money, mask, filters, torch, lighter and night vision goggles are each player's
+  own, and stay over deaths, checkpoints and level changes.
+- **You see each other**: where the other one looks and aims, what they carry, the hands at work, the mask with its cracks, the torch.
+
+**Fights and rides**
+
+- **Enemies go for both of you**, and look the same in both games: where they are, how they aim, take cover, fall and lie. A monster or a
+  trap grabs the player it catches, who then has to fight free. Either of you can take an enemy from behind, to kill or to knock out.
+- **You cannot shoot each other**: bullets pass through the other player.
+- **Mounted guns** are for either of you. The other one sees who sits there, where the gun points and what it fires.
+- **Handcar, railcar, trolley, trains and lifts** move in step, with both of you on them.
+- **The surroundings react to both**: tin cans, glass, insects, bats, lianas, rope traps, falling floors and webs that want a lighter.
+
+## When one of you dies
+
+The host chooses, in the lobby or while you play: **IF ONE DIES**.
+
+| | CHECKPOINT (as in the story) | REVIVE |
+|---|---|---|
+| A deadly hit | Both go back to the last checkpoint, and play again after about 15 seconds. | That player goes down, but can still look around, shoot and reload. |
+| The other player | Reads who it was. | Has 30 seconds to get there, and holds the use key for 4 seconds to help them up. |
+| Nobody comes, or both are down | | Both go back to the last checkpoint. |
+| Bad air, deep water, pits, scenes of the story | They kill, as always. | They kill, as always. |
+
+## The story, level by level
+
+What is different when two of you play it. All of this was tried with two copies of the game.
+
+| Chapter | Levels | For two |
+|---|---|---|
+| Prologue | Prologue, 8 Days Earlier | Either of you turns the wheel, throws the switches and pushes the doors open. Hunter's box has something for both. |
+| 1 Let the Journey Begin | Let the Journey Begin, Chase | The armory hands out two kits. You ride the handcar together, and the dream takes you both. |
+| 2 Bourbon | Bourbon, Lost Tunnels, Market, Dead City | Both sit at Bourbon's table. Each buys from their own purse, and a prize is for both. In the Dead City each breathes through their own filters. |
+| 3 Khan | Khan, Ghosts, Cursed, Armory | Either lighter burns the webs. Either of you sets the bomb at the airlock. |
+| 4 War | War, Trolley Combat, Depot, Defense, Outpost, Black Station | One takes the mounted gun, the other one covers. Soldiers hunt both of you. |
+| 5 Hope | Hope, Alley, Depository, Archives, Driving to Sparta | Demons and librarians go for whoever comes too close. Falling rocks hit whoever stands under them. |
+| 6 D6 | D6, Dungeon, D6 | Two flamethrowers. Either torch keeps the arachnids away. Either of you drives the crane. |
+| 7 Tower | Tower | The visions take both, either of you can fire the last shots, and the video of the ending plays for both. |
+
+## Install
+
+You both need Metro 2033 Redux on Steam (the Next-Gen update, on Windows) and **the same version of the mod**. Back up your saves first.
+
+1. Download the zip from the [latest release](https://github.com/realblastex/metro2033redux-coop/releases/latest).
+2. Extract it into the game folder. (In Steam: right-click the game, Manage, Browse local files.) `dinput8.dll` has to lie next to
+   `metro.exe`. The game loads a file of that name from Windows; ours passes everything on.
+3. Start the game from Steam and press **F7**. One of you picks CREATE LOBBY and INVITE FRIENDS, the other one accepts.
+
+[How to play](docs/PLAYING.md) has the rest: the lobby, playing without Steam's lobby, saves, settings, and what to do when something breaks.
+It is also in the zip.
+
+**Remove the mod**: delete `dinput8.dll` and the folder `metro_coop`, which holds the settings and logs. **Your saves**: the host's checkpoints
+go to a save of their own, and the partner's game writes none.
+
+<details>
+<summary><b>Which game version?</b></summary>
+<br>
 
 | | |
 |---|---|
@@ -72,126 +124,52 @@ Known limits:
 The mod uses fixed addresses of this build. With any other `metro.exe` it says so and stays off. It leaves Steam's DRM alone:
 the game starts from Steam as always, and the mod begins once the game is running.
 
-## Install and play
+</details>
 
-1. Download the zip from the [latest release](https://github.com/realblastex/metro2033redux-coop/releases/latest).
-2. Extract it into the game folder. (In Steam: right-click the game, Manage, Browse local files.) `dinput8.dll` has to lie next to
-   `metro.exe`. The game loads a file of that name from Windows; ours passes everything on.
-3. Start the game from Steam and press **F7**. One player picks CREATE LOBBY and INVITE FRIENDS, the other one accepts.
+## Known limits
 
-Both players need the same version of the mod. [docs/PLAYING.md](docs/PLAYING.md) is the guide for players; it is also in the zip.
-To uninstall, delete `dinput8.dll` and the folder `metro_coop`, which holds the settings and logs.
+- Two players. More has not been tried.
+- The story follows the host: a scene that begins when somebody walks into a place waits for the host.
+- No slow motion. The other player's night vision goggles, map and lighter are not drawn.
+- The test script has played every level for up to 9 minutes and six of them to their end. Expect scripts in the middle of a level that treat
+  the partner badly.
+- v0.2.1 does not play together with older versions.
+- In a checkpoint that v0.2.0 or older has written, doors, switches or guns that the partner had used may no longer work. The next checkpoint
+  does not repair them, the next level does.
 
-Something went wrong? Open an [issue](https://github.com/realblastex/metro2033redux-coop/issues): the level, who hosted, what
-happened, and the logs from the folder `metro_coop` of both players. Look through the logs first: they hold folder names of your PC
-and your partner's Steam name.
+## How it is tested
 
-## Build
+With two copies of the game on one PC and a stand-in for Steam that follows Steam's documentation. Scripts start both copies, steer both
+players and compare the two games: who stands where, what everybody does, carries and hears. Two people on two PCs have played it once,
+for a few minutes: invite, join and loading over Steam worked, and what they saw wrong is fixed since.
 
-Visual Studio 2022 (MSVC, x64) and CMake 3.20 or newer.
+v0.2.1 went through the whole round, all 27 levels included, before REVIVE went in. REVIVE then had tests of its own. The whole round on the
+final build is still to be done.
+
+**Something went wrong?** Open an [issue](https://github.com/realblastex/metro2033redux-coop/issues/new/choose): the level, who hosted, what
+happened, and the logs of both players from the folder `metro_coop`. Look through the logs first: they hold folder names of your PC and your
+partner's Steam name.
+
+## For developers
+
+Visual Studio 2022 (MSVC, x64) and CMake 3.20 or newer:
 
 ```
 cmake -S . -B build
 cmake --build build --config Release
 ```
 
-The mod is `build\Release\metro_coop.dll`; in the game folder it has to be called `dinput8.dll`. `scripts\package.ps1` builds it and
-makes the zip for players.
+- [docs/DEVELOPING.md](docs/DEVELOPING.md): self-checks, tests with two copies on one PC, settings, commands, what is in which file.
+- [docs/FINDINGS.md](docs/FINDINGS.md): how the multiplayer code in the engine works, with addresses, and what of it is verified.
 
-Self-checks: `cmake --build build --config Release --target lan_test steam_mock steam_test presence_test limbs_test`, then run
-`build\Release\lan_test.exe`, `steam_test.exe`, `presence_test.exe` and `limbs_test.exe` there.
-
-## Test with two copies on one PC
-
-1. Make two copies of the game folder (hard links are fine), each with a `metro.exe` without Steam's DRM and with a Steam
-   emulator, which keeps the test saves away from the real ones. Never use your real install or your real saves.
-2. Set `METRO_HOST_DIR` and `METRO_CLIENT_DIR` to the two folders.
-3. Make the save the test starts from, once: start a new game with one copy, play the intro of `l01_hunter`, and enter the
-   console command `gamesave coop_start` (or put it into `metro_coop\cmd.txt`, see below).
-4. Run the smoke test. It starts both copies, plays, and checks 11 facts from the logs, 15 with `-Death`, 17 with `-Revive`:
-
-   ```
-   scripts\smoke_test.ps1 -Steam                              # mod as dinput8.dll, lobby, invite, packets over the stand-in
-   scripts\smoke_test.ps1                                     # join by address
-   scripts\smoke_test.ps1 -Save <save> -Death                 # a save with a gun: the host shoots at the partner, then the partner dies
-   scripts\smoke_test.ps1 -Revive                             # the partner goes down: helped up once, left alone once
-   ```
-
-The scripts use `MetroCoopLauncher.exe`, which starts a second copy next to the first (the game allows one) and loads
-`metro_coop.dll` if the mod is not installed as `dinput8.dll`. `run_test.ps1` starts the two copies without checking anything.
-
-Logs are in `<game folder>\metro_coop\`: `metro_coop.log` (the mod) and `engine.log` (the engine). The mod writes a line like
-this every 10 seconds: `sN=<body id>/<slot state>/(<position>)` for each player, `ctl=<id>@(<position>)` for the body this game
-controls, `p` its parent, `h` its health.
-
-## Settings: `metro_coop\metro_coop.ini`
-
-| key | default | meaning |
-|---|---|---|
-| `player_name` | empty | your name in the list of games on the local network; empty = your Steam name |
-| `menu_key` | F7 | F1 to F12, not F10 (the game uses it) |
-| `discord_status`, `steam_status` | true | whether Discord and Steam show friends what you play; the same as F7, SETTINGS |
-| `revive` | false | the host's rule: who is shot goes down and can be helped up; the same as IF ONE DIES in the menu |
-| `keep_active` | true | a co-op session goes on while the window is in the background |
-| `fps_limit` | 0 | frames per second at most, 0 = no limit |
-| `join_address` | empty | the address joined last |
-| `engine_bind_port` | 0 | UDP port of the game, 0 = 1000; a second copy on the same PC needs another one |
-| `exec_on_start`, `exec_delay_s`, `mode` | empty, 5, empty | tests: commands to run after the start, and what the launcher asks for |
-
-## Commands
-
-For tests, in `exec_on_start` or live: write them into a file and rename it to `metro_coop\cmd.txt`. They are separated by `;`.
-Whatever does not start with `@` goes to the game's console: `map 2033\l01_hunter`, `gameload <save>`, `gamesave <save>`,
-`disconnect`.
-
-| command | what it does |
-|---|---|
-| `@host` | host the level that is running |
-| `@join <ip>[:port]` | join a host |
-| `@leave` / `@reload` | end the session / host: load the last checkpoint for both |
-| `@lobby [s]` | before a level load: stand still at the start of the level until the partner is in, at most `s` seconds |
-| `@nowait` | stop waiting for the partner |
-| `@tohost` | partner: go to the host (F8) |
-| `@steam create`, `join`, `ready`, `invite` | the Steam lobby without the menu; `join` and `invite` take the first friend |
-| `@pass_title` | past the intro video and the title screen |
-| `@finish_load`, `@unpause_all` | after a level load: "press any key", and end every pause |
-| `@wait <s>`, `@wait_log <text> [s]` | wait, or wait until the engine logs a text |
-| `@pad <buttons hex> <lx> <ly> <ms> [rx ry lt rt]` | gamepad input: A 1000, B 2000, X 4000, Y 8000, START 10, BACK 20; `rt` 255 fires. `@pad off`: the real one again |
-| `@key <code hex> <ms>`, `@mouse <x> <y>` | a key for the co-op menu, and where its mouse points |
-| `@hb` | log the state line now |
-| `@respawn [slot]` | host: a new body for the partner |
-| `@teleport <dx> <dy> <dz>`, `@goto <id>`, `@aim <id> [ms]`, `@use <id>`, `@health <v>` | move, turn, use, hurt our own player |
-| `@revive 0\|1`, `@down 0\|1 [s]` | host: the rule for deadly hits; the host's (0) or the partner's player (1) goes down |
-| `@enemy <creature id> <id>` | host: the creature hunts that player |
-| `@dump [name]`, `@ids <from> <to>`, `@blocks <text>`, `@tracks`, `@inv <id>`, `@links <id>`, `@slotdump` | log entities, script actions, camera tracks, inventories, player slots |
-| `@hexdump`, `@poke`, `@setflag`, `@watch`, `@track` | look at and change memory; described at the code in `src/engine.cpp` |
-
-## Layout
-
-| path | what |
-|---|---|
-| `src/dllmain.cpp` | start, settings, command queue, what brings a session back after a death or a lost host |
-| `src/engine.cpp` | engine hooks and commands, with the addresses they rely on |
-| `src/limbs.h` | puts the arms of the other player's body where that player's hands are |
-| `src/steam.cpp` | Steam lobbies, invites, and the engine's packets over Steam |
-| `src/lan.cpp` | games on the local network (UDP 2033) |
-| `src/presence.cpp` | what friends see in Discord and Steam |
-| `src/ui.cpp` | the co-op menu, and the game's own menus during a session |
-| `src/status.h` | what engine code and menu share |
-| `tests/` | self-checks, and the stand-in for Steam (`steam_mock.cpp`) |
-| `injector/` | the launcher for tests |
-| `scripts/` | package, test runner, smoke test, screenshots |
-| `docs/` | findings, guide for players |
-
-The repo holds only source that the build uses: no game files, saves, logs or personal data. A claim is written down as
-verified only after a test run.
+The repo holds only the source that the build uses and the pictures of this page: no game files, saves, logs or personal data.
 
 ## Credits and license
 
-- [MinHook](https://github.com/TsudaKageyu/minhook) by Tsuda Kageyu (BSD-2-Clause), copy from MetroDeveloper.
+- [MinHook](https://github.com/TsudaKageyu/minhook) by Tsuda Kageyu (BSD-2-Clause).
 - [Dear ImGui](https://github.com/ocornut/imgui) by Omar Cornut and contributors (MIT).
-- [MetroDeveloper](https://github.com/tsnest/MetroDeveloper): its notes and its `multiplayer_fix` pointed at the engine's
-  leftover multiplayer.
+- [MetroDeveloper](https://github.com/tsnest/MetroDeveloper): its notes and its `multiplayer_fix` pointed at the engine's leftover multiplayer.
 
-MIT, see [LICENSE](LICENSE). Third-party code keeps its own license (`third_party/minhook/LICENSE.txt`,
-`third_party/imgui/LICENSE.txt`). Game files are not covered and not part of this repo.
+MIT, see [LICENSE](LICENSE). Third-party code keeps its own license (`third_party/minhook/LICENSE.txt`, `third_party/imgui/LICENSE.txt`).
+
+A fan project, not affiliated with 4A Games, Deep Silver or Valve. You need your own copy of the game. Metro 2033 Redux and its name belong to their owners.

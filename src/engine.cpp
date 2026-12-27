@@ -2178,7 +2178,7 @@ static void set_connect_port(uint16_t port) {
     g_connect_port = port;
 }
 
-// Port of MetroDeveloper's multiplayer_fix to the Next-Gen exe. net_core is a global (RVA 0xFD5020); its players
+// The same fix as MetroDeveloper's multiplayer_fix, written for the Next-Gen exe. net_core is a global (RVA 0xFD5020); its players
 // vector is at +0x18: { net_player* array; u16 capacity; u16 size; }, net_player = 0x70 bytes. When a peer connects,
 // the server (net update RVA 0x6B32F0, "[net] incoming connection") looks for a free slot and, if there is none,
 // uses index == size without growing the vector, then send_props_pack(pid) (RVA 0x4CA00) and touches the

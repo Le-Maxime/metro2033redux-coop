@@ -30,7 +30,7 @@
 namespace metro_coop {
 
 struct Config {
-    std::string exec_on_start;      // ';'-separated engine console commands and @-commands (see README)
+    std::string exec_on_start;      // ';'-separated engine console commands and @-commands (see docs/DEVELOPING.md)
     uint32_t exec_delay_s = 5;      // delay after injection before exec_on_start starts
     bool keep_active = true;        // keep a session running while the window is unfocused (network play needs this)
     uint32_t fps_limit = 0;         // frames per second at most, 0 = no limit
@@ -53,7 +53,7 @@ static Config load_config(const std::string& path) {
     if (!in) {
         std::ofstream out(path);
         // [coop] lets the launcher use Get/WritePrivateProfileString; load_config skips the section line (no '=')
-        out << "[coop]\n; Metro 2033 Redux co-op - see README for exec_on_start commands\n"
+        out << "[coop]\n; Metro 2033 Redux co-op - docs/DEVELOPING.md in the repository explains the settings\n"
                "exec_on_start = \nexec_delay_s = 5\nkeep_active = true\nengine_bind_port = 0\n"
                "join_address = \nmode = \nmenu_key = F7\nplayer_name = \ndiscord_status = true\nsteam_status = true\nrevive = false\n";
         return c;

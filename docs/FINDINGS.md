@@ -1513,6 +1513,12 @@ Used by `src/ui.cpp` and `src/dllmain.cpp`.
 - Only "use" (E, or pad A) skips the intro video; Esc and Enter just bring up "PRESS E TO SKIP".
 - After 2 minutes without input the main menu plays a video, and a level that loads behind it shows nothing. The console
   command `skip_video` ends it (handler RVA 0x53D40, does nothing without a video).
+- A game whose window has no focus at its start, or loses it before the title screen is passed, stays black at 1024x768. As soon as the window gets the focus the log has
+  `POP PAUSE - REASON [play_video]` and then `[window] resize`, and the game goes on. `skip_video` alone does not wake it. Derived: the key gets through while the intro
+  video still counts as running, because the log says `!P not empty pause stack when loading new level!` in that case. A player who accepts an invite and clicks elsewhere
+  while the game starts could meet the same; not seen yet.
+- While the game starts, moving its window from outside is harmless. A change of the window's style or size from outside froze it, and the engine puts its own style and
+  place back later. A window larger than the screen is cut to the work area.
 
 ### 10.4 Leaving, loading and joining again in one process (verified)
 - `disconnect;server;map 2033\000` brings the main menu back from a session, from a level and from a failed `connect`; then
@@ -1581,6 +1587,8 @@ nothing until a profile is signed in (pad A, START, A at the title). After it, w
 | `coop_ch3` | `l03_chase`, on the handcar, before the vision |
 | `coop_cx1` | `l03_chase`, after the vision; a nosalis attacks after 16 s |
 
+- The game reads its options (`user.cfg`: resolution, sound volume, keys) from Steam's cloud storage, not from the game folder. With a Steam emulator that is the emulator's folder for the
+  app, so two copies with the same emulator settings share one file. The start option `-cfg <name>` names another file there.
 - Any level: `disconnect;server;map 2033\<level>`, then `@wait_log mapstate_loaded_and_waiting 90;@finish_load;@unpause_all`.
 - `@pad` buttons are hexadecimal XInput bits, `lx` comes before `ly`.
 - Case for tests: `l05_lost_tunnel`, entity 191A at (475, 1, -58) with the medkit 1D00 in it; `@goto 191A 1.2`, then
@@ -1623,5 +1631,5 @@ nothing until a profile is signed in (pad A, START, A at the title). After it, w
   and instructions.
 - A caught access violation inside the mod's own DLL shows up in the log as `metro_coop.dll+RVA` in the stack. A build with
   `-DCMAKE_SHARED_LINKER_FLAGS=-MAP` gives the names.
-- In the running game: `@dump`, `@blocks`, `@tracks`, `@hexdump`, `@watch` and more, listed in the README. Commands go into
+- In the running game: `@dump`, `@blocks`, `@tracks`, `@hexdump`, `@watch` and more, listed in [DEVELOPING.md](DEVELOPING.md). Commands go into
   `metro_coop/cmd.txt` while the game runs.

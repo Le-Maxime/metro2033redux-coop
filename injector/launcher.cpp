@@ -51,7 +51,7 @@ static std::wstring start(const std::wstring& mode, const std::wstring& address,
     if (exe.empty()) return L"metro.exe not found. Put the metro_coop folder into the game folder.";
     if (!supported_game(exe))
         return L"This metro.exe is not the build the mod supports (Next-Gen update, without SteamStub).\n"
-               L"See \"Game identity\" in the README.";
+               L"See \"Which game version?\" in the README.";
     const bool installed = fs::exists(exe.parent_path() / L"dinput8.dll");  // then the game loads the mod by itself
     if (!installed && !fs::exists(dll)) return L"metro_coop.dll not found next to the launcher.";
     if (mode == L"join" && !valid_address(address)) return L"--join needs the host's IP address.";

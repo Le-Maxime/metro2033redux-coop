@@ -1,4 +1,4 @@
-# Two-instance smoke test with pass/fail checks (no human needed). Uses the fast-start save (see README).
+# Two-instance smoke test with pass/fail checks (no human needed). Uses the fast-start save (see docs/DEVELOPING.md).
 # usage: smoke_test.ps1 [-Save coop_start] [-Wait 105] [-Death | -Revive] [-Launcher | -Steam]
 # -Launcher (the default): start both through MetroCoopLauncher.exe; the DLL hosts/joins by itself (mode in the ini).
 # -Steam: as -Launcher, but the two meet in a Steam lobby (stand-in for Steam, target steam_mock) and all packets go
