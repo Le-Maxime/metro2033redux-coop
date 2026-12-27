@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/img/banner.jpg" width="100%" alt="Metro 2033 Redux co-op. Play the story with a friend.">
+  <img src="docs/img/banner.jpg" width="100%" alt="Metro 2033 Redux co-op: the other player in a tunnel, seen over your own rifle">
 </p>
 
 <p align="center">
