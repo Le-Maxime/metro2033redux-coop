@@ -53,8 +53,8 @@ Known limits:
 - Two players. More has not been tried.
 - The story follows the host: a scene that begins when somebody walks into a place waits for the host.
 - No slow motion. The other player's night vision goggles, map and lighter are not drawn.
-- All 27 story levels start for both players. A script that steers two test players has played the first two levels to their end and
-  parts of later ones; nobody has played the whole story yet. Expect scripts in the middle of a level that treat the partner badly.
+- All 27 story levels start for both players. A script that steers two test players has played the first 16 of them, up to 9 minutes
+  each and four to their end; nobody has played the whole story yet. Expect scripts in the middle of a level that treat the partner badly.
 
 [docs/FINDINGS.md](docs/FINDINGS.md) has the engine facts behind this, with what is verified and what is not.
 
