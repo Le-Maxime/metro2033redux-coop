@@ -1,7 +1,7 @@
 # Findings: the multiplayer left in the Metro 2033 Redux engine
 
 Everything here is about the unpacked Next-Gen `metro.exe`, SHA-256
-`097df1a2be592e652e5f082bb7ecbcf4043d159034f65d2ec6ed34b7efb96f31`. Addresses are RVAs (add `0x140000000` for a VA).
+`097df1a2be592e652e5f082bb7ecbcf4043d159034f65d2ec6ed34b7efb96f31`. Addresses are RVAs (add `0x140000000` for a VA). Last Light Redux runs on the same file (16.1).
 
 Labels: **verified** = seen in a running game, **derived** = read from the code and not exercised on its own,
 **unknown** = not found. A section's label covers everything in it that has no label of its own. The dated diary this
@@ -1633,3 +1633,30 @@ nothing until a profile is signed in (pad A, START, A at the title). After it, w
   `-DCMAKE_SHARED_LINKER_FLAGS=-MAP` gives the names.
 - In the running game: `@dump`, `@blocks`, `@tracks`, `@hexdump`, `@watch` and more, listed in [DEVELOPING.md](DEVELOPING.md). Commands go into
   `metro_coop/cmd.txt` while the game runs.
+
+## 16. What the files say, read without running a game
+
+### 16.1 Last Light Redux is the same program (verified)
+- The `metro.exe` of Metro: Last Light Redux (Steam app 287390, build 26163386, the Next-Gen update) is the one of 2033 Redux: same PE time stamp and linker id, and without Steam's encryption all seven
+  sections are identical byte for byte. Every address in this document holds for it. On disk only the encrypted `.text` and Steam's `.bind` differ.
+- Which game it is, the exe finds out at its start (derived, RVA 0x65938C): it looks for `content\maps\2033\000\level` and `content\maps\2034\000\level` and keeps "2033", "2034" or, with both, "33_34" as an
+  interned string at RVA 0xF43ED0. Menus, save names, the first level and the watch go by it, about 50 functions in all.
+- The check of this mod for the right exe lets Last Light in, but the menu then offers levels that are not there. The mod is not for that game yet.
+
+### 16.2 Archives and level files (verified: the counts are those of the running game)
+- `content.vfx` is the index: u32 version 1, u32 packing, a GUID, then u32 numbers of archives, entries and duplicates. Archives: name, u32 count and names of their levels, u32 size. Entries: u16 flags; 8 = folder
+  with u16 count and u32 first entry; else u16 archive, u32 offset, size and packed size; then u8 length and u8 key of the name, whose characters are XORed with the key. Packed data is a row of LZ4 blocks {u32 length with this
+  header, u32 unpacked length}, and each block refers back into the 64 KB before it.
+- `level.bin` holds a level's entities and scripts without names. A script block starts with the CRC32 of its class name. That name is not always the one in the registry: `triggers/zone/player` is `triggers/player` there,
+  `triggers/entity/use` is `triggers/use`. The names are strings in the exe.
+- Counted that way, 2033 Redux has 159,609 blocks in 27 levels, Last Light 183,520 in 30 levels and 122,576 in the 9 of its old add-ons.
+- Many of these blocks have a page of their own in the manual of the [Metro Exodus SDK](https://exodus-sdk.atlassian.net/wiki/spaces/ESDK/pages/1714585662/Editor+Documentation), the only official text
+  about them. It is about a later version of the engine, so check what it says.
+
+### 16.3 4A's own co-op (derived, none of it was run)
+- The settings of both games (`content/config.bin`) still name two co-op game types beside deathmatch, team deathmatch, siege, capture points, flags and survival: `game_type_coop_rush` with two characters
+  (`coop_player_rush_1` and `_2`) and `game_type_coop_def` with four (scout, soldier, heavy, ranger), ten stages (`coop_stage_1` to `_10`), and the levels `l03_camp_1_coop`, "Camp (COOP)", and
+  `l06_revolution_coop`, "Revolution (COOP)", with the task "Destroy Red Line battle railcars". Neither level is in the archives of either game.
+- A fallen player was to be healed by the partner: `net_require_medkit`, `mp_wounded_coop_rush_1`, `mp_healing_...`, `mp_thx_heal_coop_rush_1`.
+- The exe has the blocks for it: `triggers/player/revive`, `triggers/net/mp/avenger`, `triggers/game/coop person trigger`, four "respawn coop" points, and the actor names `mp_actor` and `mp_actor_coop`
+  (RVA 0x3D95D0 tells whether a name is one of the two). No level of either game uses these blocks.
