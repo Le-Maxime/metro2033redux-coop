@@ -548,7 +548,10 @@ is already gone (crash RVA 0x74C6CB); a hook checks the table first.
   only while its own health (+0x308) is above 0. So a client whose player died in its own game only would lie there for ever; after 2 s it
   tells the host (message 6), which replaces the body. Verified six times in a row (`owndeath.sh`).
 - A test tool that writes health into a player who has just died does bring it back, and the game then crashes at RVA 0x2F13D7 (called from
-  0x2F14E0; brain+0x890 is null by then). Seen twice, both times while such a tool ran.
+  0x2F14E0; brain+0x890 is null by then). Seen twice, both times while such a tool ran. The same with a monster or a soldier: RVA 0x95BEC1, the parts of
+  the brain at +0x50 to +0x78 are gone. `@poke` leaves the health of the dead alone now.
+- Derived: a deadly hit (RVA 0x2243C6) leaves 0.01 health and queues the death. That event takes the damage off again and dies in any case:
+  RVA 0x21ECB0 sets the health to -1, whatever is left.
 - Right after a respawn the weapon's HUD view can be created twice (RVA 0x2496A0 returns none, used at 0x249390). Seen
   once; the guard's branch has not been seen running.
 
@@ -1190,7 +1193,7 @@ walking), then the displacement (0x276F00) and the capsule's move (0x79FAB0). Sp
   the focus from the game (messages swallowed, `GetForegroundWindow` answered): after Alt-Tab the game did not get the mouse back.
 - DirectInput (mouse input+0x638, read by 0x9496D0, keyboard +0x630) takes the mouse's movements but does not hold the cursor. The hidden cursor could leave the window,
   and a shot was a click into the window beside it. The mod holds it with `ClipCursor` as long as the game's window is in front.
-- The game draws its own text (menus, hints, numbers of the ammo) only while its window is in front. In the window behind it is missing, and comes back with the focus.
+- The game draws its own text (menus, hints, numbers of the ammo, digits of the watch) only while its window is in front. In the window behind it is missing, and comes back with the focus.
 - Alt alone opened the window's own menu (SC_KEYMENU), and the game stood still until that was closed. The mod drops this message.
 - Checked in both games, in a window and in full screen: away and back with Alt-Tab and with clicks, several times; the view turns, keys and clicks arrive, the clock goes on.
 
@@ -1259,6 +1262,12 @@ the ladder), the other one sees the copy go up about 0.3 s later. Host and partn
 - How a body holds its gun is the animation parameter `player_weapon` (7.3), set from the gun's type (gun vtbl+0x260: rifle 0,
   revolver 1, other 2) by RVA 0x27DD80 and 0x27DFC0. Each type has two values, 3 apart, that alternate so that the draw motion
   plays again: 0 and 3 are the same stance. Both games agree.
+- A carried gun is placed by RVA 0x245410 (gun+0x430, out: matrix), only while its +0x120 is FFFF: the body's point times the inverse of the gun's `loc_npc_act`.
+  The names of the points are in the gun's settings (*(gun+0x440)): in hand +0x78 (`loc_wpn_rifle` for all guns looked at), put away +0x80, +0x88 and +0x90. Which one:
+  body vtbl+0xA70 (body, gun), 0 = in hand (derived). Bones are at skeleton+0x50, 0x90 bytes each; the points follow at skeleton+0x58, 0x40 bytes each.
+- `loc_wpn_rifle` is part of the motions. For a revolver (class 0xAD2B98) it is 0.19 m from the right hand while the player crouches, in the fingers, and 0.33 m while
+  the player stands: the gun floated 14 cm in front of the hand. The mod gives the other player's revolver the first place in every pose. Verified in a picture for
+  a standing partner. While the partner walks, aims, shoots and reloads only the distance was measured. Not looked at: the revolver's variants with a stock.
 - Judge held weapons from full-size, brightened frames. In small thumbnails of dark scenes a held revolver looks like empty
   hands.
 

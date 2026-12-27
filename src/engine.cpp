@@ -1946,6 +1946,7 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                         if (g_players && (int)id < g_players->size && slot_state((int)id) == 5) e = entity_by_id(*(uint16_t*)((uint8_t*)g_players->array + id * 0x70 + 0x64));
                     } else { sscanf(c.c_str() + 6, "%x %x %u %x", &id, &off, &size, &val); e = entity_by_id(id); }
                     if (!e) { LOG_WARN("engine: poke: no entity"); continue; }
+                    if (off == 0x308 && *(float*)(e + 0x308) <= 0) { LOG_WARN("engine: poke: it is dead"); continue; }  // health without a brain crashes at RVA 0x95BEC1
                     if (size == 1) e[off] = (uint8_t)val;
                     else if (size == 2) *(uint16_t*)(e + off) = (uint16_t)val;
                     else if (size == 4) *(uint32_t*)(e + off) = val;
@@ -7039,14 +7040,18 @@ static void stills_update() {  // every frame, game thread
         ((void(__fastcall*)(uint8_t*, uint32_t))((uint8_t*)GetModuleHandleA(nullptr) + 0x7CC840))(b.skel, 1);
     }
 }
+static int bone_by_name(const Bones& b, const char* name) {  // -1: it has none
+    const uint8_t* t = *(uint8_t**)(b.motions + 0x9D0);
+    for (int i = 0, n = *(uint16_t*)(b.motions + 0x9DA); i < n; ++i)
+        if (const uint8_t* s = *(uint8_t* const*)(t + 16 * i); s && strcmp(name, (const char*)s + 0x14) == 0) return t[16 * i + 8];
+    return -1;
+}
 static bool bone_numbers(const Bones& b, bool whole, limbs::Body* out) {  // false: another kind of body. Not whole: a pair of hands
     bool all = true;
     const auto find = [&](std::string name) -> uint8_t {
-        const uint8_t* t = *(uint8_t**)(b.motions + 0x9D0);
-        for (int i = 0, n = *(uint16_t*)(b.motions + 0x9DA); i < n; ++i)
-            if (const uint8_t* s = *(uint8_t* const*)(t + 16 * i); s && name == (const char*)s + 0x14) return t[16 * i + 8];
-        all = false;
-        return 0;
+        const int i = bone_by_name(b, name.c_str());
+        if (i < 0) all = false;
+        return (uint8_t)(std::max)(i, 0);
     };
     *out = {};
     const int palm = find("bip01_l_finger13") != 0;  // these fingers have a joint more, inside the palm: 1, 11, 12, 13 against 1, 11, 12
@@ -7309,6 +7314,23 @@ static uint64_t __fastcall pose_end_hook(void* a, uint8_t* bones, uint32_t each,
     else if (!h.hold && !h.climb && h.state.climb <= 0) g_hands_bones = nullptr;
     if (h.state.climb > 0) limbs::climb((limbs::Local*)bones, h.body, h.ladder, limbs::smooth(h.state.climb));
     return r;
+}
+// RVA 0x245410 (gun+0x430, out: where the gun is) hangs what a body carries on its loc_wpn_* points. In the motions of a player who stands with a revolver
+// in hand that point is 14 cm past the fingers, in those of one who crouches it is in them. The other player's revolver gets the second place in all of them.
+typedef void(__fastcall* gun_place_t)(uint8_t*, DirectX::XMFLOAT4X4*);
+static gun_place_t g_gun_place_orig = nullptr;
+static void __fastcall gun_place_hook(uint8_t* part, DirectX::XMFLOAT4X4* at) {
+    using namespace DirectX;
+    g_gun_place_orig(part, at);
+    uint8_t* gun = part - 0x430;
+    if (class_of(gun) != 0xAD2B98 || *(uint16_t*)(gun + 0x120) != 0xFFFF) return;  // a revolver, and not on a bone
+    uint8_t* body = parent_of(gun);
+    Bones b;
+    if (!is_player(body) || body != other_body() || px<int>(body, 0xA70, gun) != 0 || !bones_of(body, &b)) return;  // 0 = in hand
+    const int hand = bone_by_name(b, "bip01_r_hand");
+    if (hand < 0) return;
+    const XMMATRIX to = XMLoadFloat3x4((XMFLOAT3X4*)(*(uint8_t**)(b.skel + 0x50) + 0x90 * hand)) * place_of(body);
+    XMStoreFloat3((XMFLOAT3*)at->m[3], XMVector3Transform(XMVectorSet(0.19f, 0.01f, 0.02f, 1), to));
 }
 // Corpses, dropped guns and other loose things fall by themselves, in each game its own way: they came to rest up to 3 m apart, and
 // what the partner pushed stayed where it was for the host. The game in which a thing starts to move sends where its parts
@@ -8180,6 +8202,9 @@ static void install_netframe_counter() {
     if (memcmp(exe + 0x7F8EF0, "\x48\x8B\xC4\x44\x89\x48\x20\x44\x89\x40\x18\x48\x89\x50\x10\x48\x89\x48\x08\x55\x53\x57", 22) != 0 ||
         MH_CreateHook(exe + 0x7F8EF0, (LPVOID)&pose_end_hook, (LPVOID*)&g_pose_end_orig) != MH_OK || MH_EnableHook(exe + 0x7F8EF0) != MH_OK)
         LOG_ERROR("engine: pose hook failed: the other player's hands stay down at wheels and switches");
+    if (memcmp(exe + 0x245410, "\x48\x89\x5C\x24\x10\x48\x89\x74\x24\x18\x57\x48\x83\xEC\x40", 15) != 0 ||
+        MH_CreateHook(exe + 0x245410, (LPVOID)&gun_place_hook, (LPVOID*)&g_gun_place_orig) != MH_OK || MH_EnableHook(exe + 0x245410) != MH_OK)
+        LOG_ERROR("engine: gun place hook failed: the other player's revolver floats beside the hand");
     if (memcmp(exe + 0x25DB20, "\x48\x89\x5C\x24\x10\x48\x89\x6C\x24\x18\x48\x89\x7C\x24\x20\x41\x56\x48\x83\xEC\x30", 21) != 0 ||
         MH_CreateHook(exe + 0x25DB20, (LPVOID)&in_hand_hook, (LPVOID*)&g_in_hand_orig) != MH_OK || MH_EnableHook(exe + 0x25DB20) != MH_OK)
         LOG_ERROR("engine: slot hook failed: the other player keeps the gun in hand at the charger");
