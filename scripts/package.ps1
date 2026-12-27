@@ -12,6 +12,7 @@ New-Item -ItemType Directory -Force "$stage\metro_coop" | Out-Null
 Copy-Item "$root\build\Release\metro_coop.dll" "$stage\dinput8.dll"
 Copy-Item "$root\docs\PLAYING.md" "$stage\metro_coop\README.txt"
 Copy-Item "$root\LICENSE" "$stage\metro_coop\LICENSE.txt"
+Copy-Item "$root\NOTICE" "$stage\metro_coop\NOTICE.txt"
 Copy-Item "$root\third_party\minhook\LICENSE.txt" "$stage\metro_coop\LICENSE-MinHook.txt"
 Copy-Item "$root\third_party\imgui\LICENSE.txt" "$stage\metro_coop\LICENSE-DearImGui.txt"
 $zip = "$root\build\metro2033redux-coop-$rev.zip"

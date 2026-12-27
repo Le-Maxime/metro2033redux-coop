@@ -1,0 +1,24 @@
+Metro 2033 Redux co-op
+Copyright (C) 2026 realblastex
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along with this program (LICENSE, in the zip for players LICENSE.txt). If
+not, see <https://www.gnu.org/licenses/>.
+
+Source code: https://github.com/realblastex/metro2033redux-coop
+
+Additional permission under GNU GPL version 3 section 7
+
+If you modify this Program, or any covered work, by linking or combining it with Metro 2033 Redux or with Steam's client library
+(steam_api64.dll), or modified versions of these, containing parts covered by their own terms, the licensors of this Program grant you
+additional permission to convey the resulting work. This gives no right to the game or to that library.
+
+Everything published before this file was added, v0.2.0 included, was under the MIT License and stays available under it.
+
+Third-party code keeps its own license: MinHook (third_party/minhook/LICENSE.txt, BSD-2-Clause) and Dear ImGui
+(third_party/imgui/LICENSE.txt, MIT).

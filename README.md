@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <code>early build</code> <code>2 players</code> <code>Windows x64</code> <code>Steam, Next-Gen update</code> <a href="LICENSE"><code>MIT</code></a>
+  <code>early build</code> <code>2 players</code> <code>Windows x64</code> <code>Steam, Next-Gen update</code> <a href="LICENSE"><code>GPL-3.0</code></a>
 </p>
 
 <h3 align="center">The story of Metro 2033 Redux, from the prologue to the tower, for two players.</h3>
@@ -170,6 +170,7 @@ The repo holds only the source that the build uses and the pictures of this page
 - [Dear ImGui](https://github.com/ocornut/imgui) by Omar Cornut and contributors (MIT).
 - [MetroDeveloper](https://github.com/tsnest/MetroDeveloper): its notes and its `multiplayer_fix` pointed at the engine's leftover multiplayer.
 
-MIT, see [LICENSE](LICENSE). Third-party code keeps its own license (`third_party/minhook/LICENSE.txt`, `third_party/imgui/LICENSE.txt`).
+GPL-3.0 or later, see [LICENSE](LICENSE) and [NOTICE](NOTICE): you may use, change and share the mod, and whoever shares a changed version shares its source
+under the same terms. Versions up to v0.2.0 stay under the MIT License. Third-party code keeps its own license.
 
 A fan project, not affiliated with 4A Games, Deep Silver or Valve. You need your own copy of the game. Metro 2033 Redux and its name belong to their owners.

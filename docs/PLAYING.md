@@ -98,3 +98,6 @@ Settings (metro_coop.ini in the metro_coop folder)
 
 Remove the mod
 - Delete dinput8.dll and the metro_coop folder from the game folder.
+
+License
+- GPL-3.0 or later, see LICENSE.txt and NOTICE.txt. The source code of every version is next to its zip on the releases page.
