@@ -139,6 +139,7 @@ after the events they may refer to.
 | 26 | where this player's hands are and what they hold on to, 30 times a second while its own game shows a gesture (7.14) |
 | 27 | which things of the level are for which player only (9.8) |
 | 28 | the ladder this player is on, 10 times a second (8.4) |
+| 29 | how the people stand whom the story has switched off, once for each joining partner (7.3) |
 
 ### 1.5 Steam (verified with a stand-in for Steam; the last two points with real accounts)
 - The game loads `steam_api64.dll` itself and takes its functions by name. Its object at RVA 0xFBD768 holds them: +8 type
@@ -828,7 +829,21 @@ look out, 97 to 102 attack, 171 to 173 at a mounted gun, 174 to 182 and 216 woun
 - On a client the command 0x4B only sets the wanted state, and nobody carried it out: in `l11_dry` Bourbon held his hand up
   for 29 s. The client now does it. What follows by itself under one command (attack, idle, reload) is in no message of the engine, so
   the host sends the state itself (message 17).
-- Creatures that their level has not switched on yet show "reset" in one game and "idle" in the other. They are drawn, frozen on the spot, in both games.
+- Creatures that are switched off show "reset" in one game and "idle" in the other. Nobody can see that.
+
+**Switched off.** `actions/activate-deactivate` (vtable RVA 0xBCCA70) switches off whom the story does not need yet: creature vtbl+0xCD0 (RVA 0x232350; its second
+argument is an object whose first function says on or off), then 0x758C80 (entity, on), which sets bit 0x20 of entity+0x10C. The memory of the graph is freed and
+nothing works out the pose again, but the body is still drawn as it last stood. On a fresh level everybody lives for about 0.1 s before the level's script switches
+some of them off, so these sit or lean as they should.
+- A save does not hold the pose. After loading one the skeleton is in its default pose, arms stretched out, until the story switches the body on. Single player has
+  that too: 31 of 81 people in `l02_exhibition` after loading. The partner's world always comes out of a save, so the partner saw it on every level (24 of 80 people
+  at the start of `l02`), for example around the campfire.
+- The host now reads the bones of everybody who is switched off when it writes a save (into `<save>.kit`) and for a joining partner (message 29). They are written into
+  bodies that are switched off and in the default pose. Each bone's 0x90 bytes are three matrices: the bone, its skin, the skin one frame before. RVA 0x7CC840
+  (skeleton, 1) then moves what hangs on the bones. In the default pose the skin matrix of 105 of 113 bones is 1, in any other pose of none.
+- Checked in `l02_exhibition`, `l04_riga` and `l08_market`, at the start and after a checkpoint: nobody with stretched arms in either game, all bones of switched-off
+  people within 1 mm, except for one to four who fell asleep at another moment in the two games (4 to 28 cm). A save from single player has no such list: there both
+  games show the stretched arms, as the plain game does.
 
 **At ease or tense.** brain+0x170A and +0x170B are the calmest and the tensest look a body may have (0xFF = any), +0x87A is the present one; it is the graph's
 input `mental_state` (0 at ease: the arms hang and the gun is not seen, 2 armed). The block `actions/npc[Q]/anim state` sets the two with RVA 0x3BF330. The player's
@@ -1141,7 +1156,8 @@ player saw a body in front of the wheel that let its arms hang.
   inventory (2.2).
 - The state byte of the inventory (3.2) tells the other game that a medkit (slot 7) or the knife (11) is in hand, and the gun goes on the back meanwhile. For the charger
   (12) it does so only for 0.4 s at the start and at the end, in between it names the gun. The hook on 0x25DB20 makes that "nothing in hand" as long as the charger is out.
-- The charger comes out only if the battery (+0x480 of the own charger) is not full.
+- The charger comes out only if the battery (+0x480 of the own charger) is not full. If the partner gets a new body, a copy of the host's, while the host pumps, the copy's
+  charger goes into the pocket and works (checked twice).
 - Not checked: the goggles, pumping up a gun, the hands in shops. The case 191A of `l05` has no movement of the hands in the game itself.
 
 ## 8. Movement, collision and input
@@ -1385,7 +1401,7 @@ one can take it too. What a player leaves behind exists once and can be handed o
   rule before it lets a use of the partner through.
 - In the pocket of a dead man the copy would melt into its source (2.2). It hangs on bone 0 instead.
 - What a player has carried is nobody's own any more. Arrows, knives, sticky bombs and claymores that somebody shot or laid are not shared out either.
-- Ids stay the same in a save, so the marks do too: `<save>.kit` has them behind the partner's things, 4 bytes each. After a join or a checkpoint the host tells all of them
+- Ids stay the same in a save, so the marks do too: `<save>.kit` has them behind the partner's things, 4 bytes each, up to the id FFFF (then follow the poses of 7.3). After a join or a checkpoint the host tells all of them
   again.
 - Who has no room for a thing leaves the own copy there, and gets it later.
 - The copy comes by the game clock, so not while somebody pauses. A mark whose thing has not come after 5 s is dropped, and those seconds count only while the clock runs.

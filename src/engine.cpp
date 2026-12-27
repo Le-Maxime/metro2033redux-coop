@@ -185,6 +185,8 @@ struct Mine { uint16_t what; uint8_t side, seen; };  // see "Loot". side: 0 the 
 static std::vector<Mine> g_loot_next, g_loot_save;  // as g_kit_next and g_kit_save
 static std::vector<Mine> loot_list(bool all);
 static void loot_begin(std::vector<Mine> with);
+static std::vector<uint8_t> stills(), g_stills_save;  // see "Bodies that the story has switched off"
+static void stills_begin(std::vector<uint8_t> with);
 static int count_of(uint8_t* e);
 static void count_set(uint8_t* e, int n);
 static int count_slot(uint8_t* e);
@@ -205,6 +207,7 @@ static void __fastcall change_map_hook(const char* level) {
     }
     LOG_INFO(std::string("engine: change level to ") + (level ? level : "?"));
     if (engine_hosting()) g_kit_next = kit_of(partner_entity());
+    stills_begin({});
     g_change_map_orig(level);
 }
 // RVA 0x3CA400 (virtual, no direct callers) replaces the controlled player *(g_level+0x38) with the one in a level's
@@ -413,7 +416,7 @@ static std::vector<Packed> g_kit_save;  // game thread: as it was when the save 
 static void kit_write(const char* save) {
     FILE* f = nullptr;
     const auto& kit = g_kit_save;
-    if (kit.empty() && g_loot_save.empty()) { DeleteFileA(kit_file(save).c_str()); return; }
+    if (kit.empty() && g_loot_save.empty() && g_stills_save.empty()) { DeleteFileA(kit_file(save).c_str()); return; }
     if (fopen_s(&f, kit_file(save).c_str(), "wb") != 0) return;
     const uint32_t head[] = {0x3154494B, (uint32_t)kit.size()};  // "KIT1"
     fwrite(head, 4, 2, f);
@@ -422,10 +425,12 @@ static void kit_write(const char* save) {
         fwrite(h, 4, 3, f), fwrite(p.data.data(), 1, p.data.size(), f);
     }
     fwrite(g_loot_save.data(), sizeof(Mine), g_loot_save.size(), f);
+    const Mine end = {0xFFFF};
+    fwrite(&end, sizeof(end), 1, f), fwrite(g_stills_save.data(), 1, g_stills_save.size(), f);
     fclose(f);
 }
 void engine_save_chosen(const char* save) {  // a save is about to be loaded: g_kit once its level is there
-    g_kit_next.clear(), g_loot_next.clear();
+    g_kit_next.clear(), g_loot_next.clear(), stills_begin({});
     FILE* f = nullptr;
     if (!save || strpbrk(save, "\\/:") || fopen_s(&f, kit_file(save).c_str(), "rb") != 0) return;
     uint32_t head[2] = {};
@@ -437,7 +442,10 @@ void engine_save_chosen(const char* save) {  // a save is about to be loaded: g_
         g_kit_next.push_back({h[0], h[1], std::vector<uint8_t>(h[2])});
         ok = fread(g_kit_next.back().data.data(), 1, h[2], f) == (size_t)h[2];
     }
-    for (Mine m; ok && fread(&m, sizeof(m), 1, f) == 1;) g_loot_next.push_back(m);
+    for (Mine m; ok && fread(&m, sizeof(m), 1, f) == 1 && m.what != 0xFFFF;) g_loot_next.push_back(m);
+    std::vector<uint8_t> still, part(1 << 16);
+    while (size_t n = ok ? fread(part.data(), 1, part.size(), f) : 0) still.insert(still.end(), part.begin(), part.begin() + n);
+    stills_begin(std::move(still));
     fclose(f);
     if (!ok) g_kit_next.clear();
     LOG_INFO("engine: the partner's own things in save '" + std::string(save) + "': " + std::to_string(g_kit_next.size()));
@@ -518,7 +526,7 @@ static uint32_t __fastcall serialize_hook(void* mgr, void* buf, uint32_t mode) {
     }
     const bool hosted = mode == 0 && g_mp_flag && *g_mp_flag && local_slot() == 0;
     if (hosted && *(uint16_t*)((uint8_t*)g_players - 0x18 + 0x112)) return 0;
-    if (mode == 0) g_kit_save = kit_of(hosted ? partner_entity() : nullptr), g_loot_save = loot_list(true);
+    if (mode == 0) g_kit_save = kit_of(hosted ? partner_entity() : nullptr), g_loot_save = loot_list(true), g_stills_save = stills();
     if (!hosted) return g_serialize_orig(mgr, buf, mode);
     *g_mp_flag = 0;
     g_saving = true;
@@ -3154,7 +3162,7 @@ static const uint8_t kMsgMagic[4] = {0xFE, 'M', 'C', '1'};
 struct ActKey { uint16_t owner, count, index, pad; uint32_t cls; };  // a script block; cls = vtable RVA
 enum : uint8_t { MSG_PING = 1, MSG_PONG = 2, MSG_ACT = 3, MSG_LEVEL = 4, MSG_STATE = 5, MSG_DIED = 6, MSG_REPLAY = 7, MSG_BYE = 8, MSG_KEY = 9, MSG_GUNS = 10,
                  MSG_OWN = 11, MSG_LINK = 12, MSG_WAIT = 13, MSG_GIVE = 14, MSG_SHOT = 15, MSG_MOTION = 16, MSG_POSE = 17, MSG_FALL = 18, MSG_ROUNDS = 19,
-                 MSG_RIDE = 20, MSG_DIE = 21, MSG_BURN = 22, MSG_PUT = 23, MSG_TAKE = 24, MSG_RAIL = 25, MSG_HANDS = 26, MSG_LOOT = 27, MSG_CLIMB = 28 };
+                 MSG_RIDE = 20, MSG_DIE = 21, MSG_BURN = 22, MSG_PUT = 23, MSG_TAKE = 24, MSG_RAIL = 25, MSG_HANDS = 26, MSG_LOOT = 27, MSG_CLIMB = 28, MSG_STILL = 29 };
 #pragma pack(push, 1)
 struct Give { uint16_t what, times; uint8_t flag; uint64_t item; };  // MSG_GIVE, see give_hook; 0 times: a gun is sold
 struct Shot { uint16_t gun, left; float at[3], dir[3], spread; };  // MSG_SHOT, see bullet_hook; left = rounds
@@ -3194,6 +3202,8 @@ static std::vector<Hands> g_hands_in;                // MSG_HANDS, not looked at
 static std::atomic<uint16_t> g_climb_on{0xFFFF};     // MSG_CLIMB: the ladder the other player is on, 10 times a second
 static std::atomic<uint64_t> g_climb_at{0};
 static std::vector<Mine> g_loot_in;                  // MSG_LOOT, the same
+static std::vector<uint8_t> g_stills_in;             // MSG_STILL or from the .kit, the same
+static bool g_stills_anew = false;
 // ENet allocator callbacks the engine's ENet uses (enet_malloc/enet_free, set at RVA 0xFE6D20/0xFE6D28).
 // shortcut: fixed RVAs of this exe build, like g_level; upgrade to a pattern if another build must work.
 using enet_malloc_t = void*(__cdecl*)(size_t);
@@ -3322,6 +3332,8 @@ static void msg_handle(void* peer, const uint8_t* p, size_t len) {
         for (auto* m = (const Mine*)body; n >= sizeof(Mine); n -= sizeof(Mine), ++m)
             if (m->what == 0xFFFF) g_loot_in.clear();
             else if (g_loot_in.size() < 0x10000) g_loot_in.push_back(*m);
+    } else if (type == MSG_STILL && !engine_hosting()) {
+        stills_begin({body, body + n});
     } else if (type == MSG_CLIMB && n >= 2) {
         g_climb_on = *(const uint16_t*)body, g_climb_at = GetTickCount64();
     } else if (type == MSG_HANDS && n >= sizeof(Hands)) {
@@ -5423,6 +5435,8 @@ static void attack_update() {
         auto loot = loot_list(false);
         loot.insert(loot.begin(), Mine{0xFFFF});  // what was told before is of another world
         engine_msg_send(MSG_LOOT, loot.data(), loot.size() * sizeof(Mine));
+        const auto still = stills();
+        engine_msg_send(MSG_STILL, still.data(), still.size());
     }
     uint8_t *me = controlled(), *p = partner_entity();
     if (!me || !p) return;
@@ -6953,6 +6967,78 @@ static bool bones_of(uint8_t* e, Bones* b) {
         return v && *(uint8_t**)v == (uint8_t*)GetModuleHandleA(nullptr) + 0xE59C90 && *(uint8_t**)(v + 0x100) && bones_in(*(uint8_t**)(v + 0x100), b);
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
+// Bodies that the story has switched off for now (entity+0x10C & 0x20) are drawn as they last stood, nothing works their pose out again. A save does not hold it:
+// after loading one the plain game shows such people with their arms stretched out, the skeleton's default pose, until they are needed. The partner's world always
+// comes out of a save. So the host tells how they stand, and keeps it in the .kit of its saves. MSG_STILL: for each {u16 id, u16 how many, Joint[]}.
+struct Joint { int16_t turn[4], at[3]; };  // of a bone, in the body's axes; at: mm
+static bool switched_off(uint8_t* e, Bones* b) { return (*(uint32_t*)(e + 0x10C) & 0x20) && bones_of(e, b) && b->animator; }
+static bool default_pose(const Bones& b) {  // nearly all bones leave the skin (+0x30, a matrix too) where it was modeled; in any other pose none does
+    int same = 0;
+    for (int i = 0; i < b.count; ++i) {
+        const float* skin = (const float*)(*(uint8_t**)(b.skel + 0x50) + 0x90 * i + 0x30);
+        int k = 0;
+        while (k < 12 && fabsf(skin[k] - (k % 5 ? 0.f : 1.f)) < 0.001f) ++k;
+        same += k == 12;
+    }
+    return same * 2 > b.count;
+}
+static std::vector<uint8_t> stills() {
+    using namespace DirectX;
+    using namespace DirectX::PackedVector;
+    std::vector<uint8_t> v;
+    const auto put = [&](const auto& x) { v.insert(v.end(), (const uint8_t*)&x, (const uint8_t*)(&x + 1)); };
+    uint8_t* server = *(uint8_t**)((uint8_t*)GetModuleHandleA(nullptr) + 0xFBD850);  // shortcut: fixed RVA
+    for (int i = 0; server && i < *(uint16_t*)(server + 0x1A); ++i) {
+        uint8_t* e = *(uint8_t**)(*(uint8_t**)(server + 0x10) + i * 16 + 8);
+        Bones b;
+        if (!e || !switched_off(e, &b) || default_pose(b)) continue;
+        put(*(uint16_t*)(e + 0x108)), put((uint16_t)b.count);
+        for (int k = 0; k < b.count; ++k) {
+            const XMMATRIX m = XMLoadFloat3x4((const XMFLOAT3X4*)(*(uint8_t**)(b.skel + 0x50) + 0x90 * k));
+            Joint j;
+            XMSHORTN4 turn;
+            XMStoreShortN4(&turn, XMQuaternionRotationMatrix(m)), memcpy(j.turn, &turn, sizeof(j.turn));
+            for (int a = 0; a < 3; ++a) j.at[a] = (int16_t)(std::clamp)(XMVectorGetByIndex(m.r[3], a) * 1000, -32767.f, 32767.f);
+            put(j);
+        }
+    }
+    return v;
+}
+static void stills_begin(std::vector<uint8_t> with) {
+    std::lock_guard<std::mutex> lk(g_msg_mtx);
+    g_stills_in = std::move(with), g_stills_anew = true;
+}
+static void stills_update() {  // every frame, game thread
+    using namespace DirectX;
+    using namespace DirectX::PackedVector;
+    static std::vector<uint8_t> list;  // may be here before its world is
+    static uint64_t next = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_msg_mtx);
+        if (std::exchange(g_stills_anew, false)) list.swap(g_stills_in);
+    }
+    if (list.empty() || GetTickCount64() < next) return;
+    next = GetTickCount64() + 200;
+    for (size_t at = 0; at + 4 <= list.size();) {
+        const auto* head = (const uint16_t*)&list[at];
+        const auto* to = (const Joint*)(head + 2);
+        at += 4 + head[1] * sizeof(Joint);
+        uint8_t* e = at <= list.size() ? entity_by_id(head[0]) : nullptr;
+        Bones b;
+        if (!e || !switched_off(e, &b) || b.count != head[1] || !default_pose(b)) continue;
+        for (int i = 0; i < b.count; ++i) {
+            auto* m = (XMFLOAT3X4*)(*(uint8_t**)(b.skel + 0x50) + 0x90 * i);  // the bone, its skin, the skin one frame before
+            const XMSHORTN4 turn(to[i].turn);
+            XMMATRIX now = XMMatrixRotationQuaternion(XMQuaternionNormalize(XMLoadShortN4(&turn)));
+            now.r[3] = XMVectorSet(to[i].at[0] / 1000.f, to[i].at[1] / 1000.f, to[i].at[2] / 1000.f, 1);
+            const XMMATRIX skin = XMLoadFloat3x4(m + 1) * XMMatrixInverse(nullptr, XMLoadFloat3x4(m)) * now;
+            XMStoreFloat3x4(m, now), XMStoreFloat3x4(m + 1, skin), XMStoreFloat3x4(m + 2, skin);
+        }
+        // RVA 0x7CC840 (skeleton, 1) moves what hangs on the bones; +0xC0: a bit for each place where something can hang
+        memset(b.skel + 0xC0, 0xFF, 16);
+        ((void(__fastcall*)(uint8_t*, uint32_t))((uint8_t*)GetModuleHandleA(nullptr) + 0x7CC840))(b.skel, 1);
+    }
+}
 static bool bone_numbers(const Bones& b, bool whole, limbs::Body* out) {  // false: another kind of body. Not whole: a pair of hands
     bool all = true;
     const auto find = [&](std::string name) -> uint8_t {
@@ -7903,6 +7989,7 @@ static uint64_t __fastcall cam_update_hook(uint8_t* mgr) {
     dies_update();
     falls_update();
     loot_update();
+    stills_update();
     ghost_update();
     attack_update();
     use_sides_back(false);
