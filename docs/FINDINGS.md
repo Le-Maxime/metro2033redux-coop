@@ -328,7 +328,7 @@ argument: gone in the same frame, also in a pause (RVA 0x6A9030 puts it on the l
   (RVA 0x732310, asks 0x4A3BEC with return address 0x407935) finds either. Scripts of zones and spawners still mean the host: the story follows them.
 - Verified: `triggers/player/is fire` (vtable RVA 0xBC1DA0, 82 blocks in 13 levels: bats take wing, guards and monsters hear a shot) waits in the list +0x7A8 (count u16
   +0x7B2) of the host's body. A shot or throw calls vtbl+0xE58 of whoever fires (players: RVA 0x2704D0), which walks that list (RVA 0x22A0D0). The partner's shots
-  now walk the host's list too.
+  walk the host's list too, once each (until 2026-12-28 two hooks did that, and every shot of the partner counted twice).
 - Verified: `entities/player` keeps the entity it once found (list at block+0x30, looked up again by RVA 0x7351A0). In a hostile creature's own script it now
   means the player who came close less than 3 s ago, else the one that the creature is after, else the nearer one: scripted blows, pushes and chases. Blows on the
   screen (camera effects, blood) show only there. Checked in `l24_alley` with demons that strike in passing: the one they passed lost health, also while they
@@ -1050,6 +1050,9 @@ back to both.
   listens to (+0x7A8, count u16 +0x7B2), "the player" if nothing is linked. Every creature that has fired or thrown something runs RVA 0x22A0D0 (creature, gun, thrown thing),
   which goes through its list. Only the host's shots woke anybody. When the partner's body has fired, the host now also asks the list of its own player, without the
   blocks of that player's own scripts. Checked with a bat of `l19_defence`: it flies off once, whoever shoots.
+- `triggers/entity/velocity` (vtable RVA 0xBC3210) puts block+0x88 into the list +0x3D0 (count u16 +0x3DA) of the creature it watches, by RVA 0x412268 (out again 0x412300). RVA 0x223390 (creature) tells each
+  one how fast that creature is (vtbl+0xE08 = 0x222DF0, m/s), and RVA 0x4A3C6C (block+0x88, speed) compares that with the limit at +0x58: "greater" is block+0xC0, "less" block+0xA0, the last answer +0x5C (1 or 2).
+  The other player's copy has no speed there, for the network moves it: the mod takes the one that RVA 0x2406A0 works out from its last eight places (2.4).
 - The same kind of trigger for the torch (`triggers/player/torch`, vtable RVA 0xBC2DF8) waits in the list +0x13F8 (count u16 +0x1402) of the player's body and is told by RVA 0x411D68 (trigger+0x68, on);
   its input `check` (0x411ED8) makes the player tell all of them again (vtbl+0x1248). In level scripts, a rat, a cocoon and spiders of `l32_cave`, either player's light counts now: on with the first, off with the
   last. Lit = bit 6 at +0x20 of the lamp (`player_torch` vtbl+0x750, +0x480). Checked with the spiders and the rat, eight changes in a row (`l32_cave` 750E, 1A24).
@@ -1088,7 +1091,7 @@ always the host.
   apart), dies by the story at the controls or leaves and comes back, and the crane is free again and the same in both games; the partner wins and loses at the
   door.
 - Zones inside the script of a used thing: the ones that decide about the use are in 7.6. Those that change something for everybody (a barman's or trader's
-  greeting) react to either player. Known gap: the steam at the wheel of `l05` (7011) burns only the one who turns the wheel, else the host.
+  greeting) react to either player. The steam at the wheel of `l05_lost_tunnel` (7011, zone 811) burns whoever stands in it, also while nobody turns the wheel.
 - The use trigger (`triggers/entity/use`, vtable RVA 0xBBFE18) asks "is it the player" (0x40EDF0) also for the hand on the
   screen. Only the question from its key press (0x40EA68) counts as a start.
 - Scenes that take the camera move both players. Whoever starts one with the use key is told to wait (message 13) until the other one is within 10 m. The
@@ -1153,7 +1156,7 @@ always the host.
   a monster's attack but are physics props. Asking them for attacks was an access violation (caught) whenever a player came near.
 - Falls and pits (`l00` DB00, `l14` 244, `l16` BF2C, `l19` 17 `res_lur_hole_death_*`, `l21` 64E) kill the one who falls in and nobody else. They end in the signals
   `player_fall`, `lur_hole` or `player_dead_by_*`; from a script that belongs to one player only that player's own scripts hear them.
-- On purpose the host's alone: the anomalies of `l03`, `l05`, `l08` and `l12`, which kill whoever comes. The zones of the story, with music, hints and parts of the level that vanish: 7.15.
+- The zones of the story, with its dangers, music, hints and parts of the level that vanish: 7.15.
 - The attacker in the water of `l24_alley` (920E) still means the host.
 - A provoked librarian (`l26` 193) kills with blows within 4 s, host, partner and single player alike. Its grab was not seen.
 
@@ -1240,17 +1243,39 @@ player saw a body in front of the wheel that let its arms hang.
   many times it may still fire: -1 always, 0 never, and it counts down inside the question below, so a trigger that fires once already reads 0 there. A zone to which nobody has listened yet finds a
   body only once it moves.
 - Read from the 27 running levels: 3349 of these triggers. With a "Leave" pin 604 fire always, 11 once, 2 twice; without one 881 always, 1848 once, 3 never.
+- "Left" asks the same question as "entered", even where no pin waits for it, so it counts too. While a way out waits for the second player, nobody may ask: whoever stepped into the exit of `l24_alley` and out
+  again had used it up, and the level had no end any more (seen and fixed 2026-12-28). A body that jumps into a zone comes, goes and comes within two pictures.
 - Its functions: slots +0x30 begin to wait (RVA 0x732600), +0x38 stop (0x732580), +0x178 switch on (0x733040), +0x180 switch off (0x732F70), +0x190 "is it the player" (0x407874), +0x198 whom it
   waits for (0x407914); the input "check" is RVA 0x732310. A zone tells its listeners (+0x268, count +0x272) when a body comes (0x49C1EC) or goes (0x49C724); who is inside is at +0x278 (count +0x282).
-- The mod follows what a trigger sets off: through logic, signals and the ends of actions, nine steps, not through triggers that are only switched on. Where somebody dies or is hurt at once the zone stays
+- The mod follows what a trigger sets off: through logic, signals and the ends of actions, nine steps, not through triggers that are only switched on, nor through a gate that gets shut: "lock" of a locker
+  (RVA 0x49C750; "unlock" 0x49CDD8, "in" 0x49C65C), "1-" to "3-" of an "and" of two or three (vtable RVA 0xBD4A58, inputs from +0x40 on: 1+, 2+, 1-, 2-; 0xBD50D8: 1+ to 3+, 1- to 3-; what is set at
+  +0xC0, a shut one can only lead to "else"). The last scenes of `l03_chase`, `l09_dead_city_1` and `l36_ostankino` shut a deadly gate elsewhere when they begin. Where somebody may die or be hurt some time later the zone stays
   the host's, and so does a zone that switches such a one on at once: in `l36_ostankino` the radio room (2B00) makes the shaft below it (FB15) deadly, and its ladder leads through there. Everything
   else hears whichever player comes first. One visit of each player makes one event: first in, last out. Where nothing waits for "Leave" the other one may be a minute behind.
+- **Where whoever walks in is dead** (a straight way of at most five steps from "Enter" to one of the deadly signals of 7.9 or to `death_from_ghost`: the ghosts of `l12_ghosts` and
+  `l19_defence`, the railcar of `l16_frontline`, the shaft and the edges of `l36_ostankino`), each player counts. The death scene runs in both games and both go back to the checkpoint. Not the
+  partner who was inside already when it turned deadly.
+- **Blows of the story at the player** (`actions/entity/hit`: lightning, closing gates, burning places, falling rocks, claws, forbidden ground) are for whoever stands in the zone, or for whoever has
+  just walked in where nothing waits for "Leave". Whoever has left it within the last second is still meant when nobody is inside: in single player the blow finds the player anywhere. The shake, the picture and the push that come with a blow go to the same one. A push by `actions/entity/move` (the ghost 260 of `l14_cursed` throws
+  whoever walks into it 2.4 m back) runs in that player's own game, which decides where they stand. A blow has a `target` and an `initiator`: of 1942 in the level scripts 242 are at the player, and 287
+  are dealt by the player (to monsters that reach for them). The mod took those for blows at the player as well, and four zones of `l32_cave` (908, C115: the spiders go home) heard the host only.
+- **The two demons at the lift of `l36_ostankino`** (207, 16A) strike by script: a zone on each arm and on the body, a mark in the motion (`12_r_kill`, `12_b_push`), one gate for both. 207 never holds the
+  player, so it is a monster's script like others. 16A does once: its jump knocks whoever is in the way back into the lift (hit 207, camera on a dummy 216, `entity/move` 217, legs at 0.001 of their speed 218,
+  freed by 219 and 247). View, legs and move go to whoever the blow hit. Checked: each alone and both under the arm, and the partner in the way of the jump. It lands before the lift only if somebody stands on
+  the platform outside (zone C12F). A zone that a monster carries finds a body at once if that body moves, a standing one 1.7 s later, in either game.
+- The lightning of `l12_ghosts` (480C, 8206, 604) strikes whoever moves or shoots while it is over them: a zone, a `velocity` (limit 2 m/s) and an `is fire` trigger behind one gate, switched on by a
+  signal of the scene. With two in there it strikes the one who moved or shot. Who stands still, creeps or is outside is left alone.
+- **Each player's own places**: where "Enter" and "Leave" lead to nothing but light, colours, drops on the visor, a shake, slow steps, the gun put away or a sound at the player, each game does it for
+  its own player (19 zones in `l05`, `l09`, `l14`, `l17`, `l19`, `l22`, `l24`, `l33`). Before, the slow climbs of `l22_black` (F300, F501, F600) slowed both, and `l19_defence` 3801 put both guns away.
+- Checked with the partner alone, the host alone, and one inside while the other one is outside: `l12` 4811 (steps, shots, standing still), 3F12, F40B; `l14` 800, 3A00, 1F00; `l15` 810A, 8201; `l16` FC3C;
+  `l19` FEBB, 2CE; the rocks of `l24`; the steam of `l05` 811; own places in `l14`, `l19`, `l22`, `l24`. The last scenes of `l03` (6E00), `l09` (6D9) and `l36` (75D) and the way home of the
+  spiders in `l32` (908) begin for the partner alone, with the same camera in both games, and the levels go on. Derived only: `l00_intro` 215E and 398, the abysses of `l36` apart from the shaft, its blows apart from the demon 16A.
 - Who is ahead in the story decides who is brought to whom when more than 60 m lie between them, and where a checkpoint puts both. Only the host knows it: whoever last set off a trigger that can
   fire only once, at a place where the other one has not been since that trigger waits. For that the host keeps a point every 5 m of both ways. Without the second condition the one who
   comes after set off old weather and sound zones, and in `l24_alley` the players changed places (each game decided for itself then).
 - Checked with the partner alone in front, zone by zone: `l16_frontline` and `l24_alley`. People speak, enemies wake, checkpoints are written at the partner's place, the host is brought along, and after a
   death both stand where the partner was.
-- **The way out** (signal `nextlevel`, 13 triggers in the 27 levels) waits until both are within 10 m or in the zone, 20 s at most. Whoever walks on beyond it ends the wait at once: there may be no floor.
+- **The way out** (signal `nextlevel`, 14 triggers in the 27 levels) waits until both are within 10 m or in the zone, 20 s at most. Whoever walks on beyond it ends the wait at once: there may be no floor.
   **A lift or a train** (a zone that leads to `platform_attach` without a delay: 6 in `l32_cave`, 8 in `l33_d6`) waits the same way. Whoever steps out again takes it back. Checked with the lift B508 of `l33_d6`, the
   partner first: the host comes after 5 s, never comes, the partner steps out. Then the train of `l32_cave` (300C, 300E) and the last one of `l33_d6`. A platform that a script attaches later, after a
   `logic/delay`, waits for nobody: when the wagon of `l05_lost_tunnel` falls (2CD), whoever is not on it yet is put on it (checked with the partner on it and the host 12 m before it).

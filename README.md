@@ -145,6 +145,8 @@ Built and on `main`, not in a release yet. It does not play together with v0.2.1
   the host too. **F8** takes either player to the other one.
 - **The way out of a level, lifts and trains wait for both**, 20 seconds at most, and tell you so.
 - **A way that closes behind you** closes for each player when that one has come through.
+- **The dangers of the story are for both of you.** Lightning, ghosts, closing gates, falling rocks and burning places hit whoever is there, not the host alone.
+- **What only one of you should see or feel** stays with that one: the light and colours of a place, drops on the mask, slow steps on a climb, the gun put away.
 - **REVIVE**: a scene of the story gets up whoever lies on the ground.
 - Fixed: the partner's game crashed when it left and came back while the host sat in the pause menu.
 

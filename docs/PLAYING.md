@@ -48,6 +48,8 @@ While you play
 - A few doors move both of you. They wait until you stand together.
 - You cannot hurt each other. Your own grenades still hurt you.
 - A monster or a trap grabs the one it catches. Tap the use key (E) to get free, as in the story.
+- Lightning, ghosts, falling rocks and pits hit whichever of you is there. Lightning strikes whoever moves or shoots below it, so both of
+  you stand still. When a ghost or a pit kills one, both go back to the last checkpoint.
 - Both of you can take an enemy from behind: V kills, E knocks out.
 - A friend who joins for the first time gets a copy of what the host carries. From then on each of you has your own things. The
   friend keeps them in the next level, and gets back what they had when you go back to a checkpoint.
