@@ -21,6 +21,7 @@ struct SteamLobby {
                                        // Running: the host's level runs, a partner in the lobby joins it by itself
     bool host = false;                 // we own it
     std::string pick;                  // what the host is going to play, for display ("Riga", "Last checkpoint: Riga")
+    std::string rules;                 // and how hard ("HARDCORE, SURVIVAL"), "" = not known yet
     bool revive = false;               // the host's rule, see CoopStatus
     std::vector<SteamPlayer> players;  // the host first
 };
@@ -45,7 +46,7 @@ void steam_create_lobby();                    // for friends, two places
 void steam_join_lobby(uint64_t lobby);        // also runs by itself when the player accepts an invite or "Join Game"
 void steam_leave_lobby();                     // "@leave" does this too
 void steam_set_ready(bool ready);             // partner
-void steam_set_pick(const std::string& text); // host
+void steam_set_pick(const std::string& text, const std::string& rules);  // host
 void steam_invite(uint64_t friend_id);        // the friend gets a normal Steam invite
 void steam_invite_overlay();                  // Steam's own invite window
 

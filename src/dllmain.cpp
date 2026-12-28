@@ -140,7 +140,11 @@ public:
                 if (c == "@leave") macro = "@bye;@wait 0.3;" + macro;
                 // The host's last checkpoint, and host again. Loading it right in the session crashes (RVA 0x3175A, FINDINGS 6).
                 // With a partner in the session it stands still until they are back.
-                else macro += (coop_status().players > 1 ? ";@lobby 120;gameload " : ";gameload ") + ui_newest_save() + ";@wait_log mapstate_loaded_and_waiting 60;@wait 1;@finish_load;@wait 1;@unpause_all;@host_again";
+                else {
+                    const CoopStatus st = coop_status();
+                    const std::string rules = st.difficulty < 0 ? "" : "g_game_difficulty " + std::to_string(st.difficulty) + ";";  // the menu in between has the player's own
+                    macro += std::string(st.players > 1 ? ";@lobby 120" : "") + ";@own_saves;" + rules + "gameload " + ui_newest_save() + ";@wait_log mapstate_loaded_and_waiting 60;@wait 1;@finish_load;@wait 1;@unpause_all;@host_again";
+                }
             } else if (c == "@finish_load" && engine_reads_save()) macro = "@wait 0.1;" + c;  // a save follows right after its level
             if (!macro.empty()) {
                 if (pos_ > cmds_.size()) pos_ = cmds_.size();  // macro was the last command

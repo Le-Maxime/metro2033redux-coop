@@ -109,7 +109,8 @@ You both need Metro 2033 Redux on Steam (the Next-Gen update, on Windows) and **
 It is also in the zip.
 
 **Remove the mod**: delete `dinput8.dll` and the folder `metro_coop`, which holds the settings and logs. **Your saves**: the host's checkpoints
-go to a save of their own, and the partner's game writes none.
+go to a save of their own, and the partner's game writes none. In v0.2.1 each new level you reach together still replaces the host's
+single-player save. The next version leaves that one alone.
 
 <details>
 <summary><b>Which game version?</b></summary>
@@ -133,6 +134,7 @@ the game starts from Steam as always, and the mod begins once the game is runnin
 - No slow motion. The other player's night vision goggles, map and lighter are not drawn.
 - The test script has played every level for up to 9 minutes and six of them to their end. Expect scripts in the middle of a level that treat
   the partner badly.
+- In v0.2.1 the difficulty of a co-op game stays behind in your options. Look at it before you go on alone. The next version leaves it as it was.
 - v0.2.1 does not play together with older versions.
 - In a checkpoint that v0.2.0 or older has written, doors, switches or guns that the partner had used may no longer work. The next checkpoint
   does not repair them, the next level does.
@@ -141,6 +143,8 @@ the game starts from Steam as always, and the mod begins once the game is runnin
 
 Built and on `main`, not in a release yet. It does not play together with v0.2.1.
 
+- **NEW GAME for two**, in the lobby, with play style and difficulty as in the game's own menu. They hold for both of you.
+- **Co-op has saves of its own.** Your single-player game stays where it is, and keeps its difficulty.
 - **Either of you leads.** People speak, enemies wake up, scenes begin and checkpoints are written for whoever gets there first. Whoever is more than 60 m behind is brought along,
   the host too. **F8** takes either player to the other one.
 - **The way out of a level, lifts and trains wait for both**, 20 seconds at most, and tell you so.

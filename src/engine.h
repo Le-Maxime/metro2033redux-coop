@@ -46,8 +46,6 @@ bool engine_revive();
 bool engine_client_in_session();
 // Client: the host turned us away, it has a partner already. True once.
 bool engine_refused();
-// A checkpoint (auto_save) was written while networked; such saves are written loadable (MP flag cleared).
-bool engine_checkpoint_saved();
 // Client: the host changed the level and we wait for it (engine traffic paused, process kept).
 bool engine_level_following();
 // Client: the host's new level is ready (consumes the signal). dllmain then runs "disconnect;@follow_done;@join".

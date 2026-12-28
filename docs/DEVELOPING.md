@@ -48,11 +48,14 @@ controls, `p` its parent, `h` its health.
 | `menu_key` | F7 | F1 to F12, not F10 (the game uses it) |
 | `discord_status`, `steam_status` | true | whether Discord and Steam show friends what you play; the same as F7, SETTINGS |
 | `revive` | false | the host's rule: who is shot goes down and can be helped up; the same as IF ONE DIES in the menu |
+| `difficulty`, `survival` | 1, false | what NEW GAME was started with last (1 normal, 2 hardcore, 4 ranger, 5 ranger hardcore; the play style) |
 | `keep_active` | true | a co-op session goes on while the window is in the background |
 | `fps_limit` | 0 | frames per second at most, 0 = no limit |
 | `join_address` | empty | the address joined last |
 | `engine_bind_port` | 0 | UDP port of the game, 0 = 1000; a second copy on the same PC needs another one |
 | `exec_on_start`, `exec_delay_s`, `mode` | empty, 5, empty | tests: commands to run after the start, and what the launcher asks for |
+
+The section `[saves]` keeps difficulty and play style of each co-op save, for the menu and for LAST CHECKPOINT. The game's saves do not hold the difficulty.
 
 ## Commands
 
@@ -66,6 +69,8 @@ Whatever does not start with `@` goes to the game's console: `map 2033\l01_hunte
 | `@join <ip>[:port]` | join a host |
 | `@leave` / `@reload` | end the session / host: load the last checkpoint for both |
 | `@lobby [s]` | before a level load: stand still at the start of the level until the partner is in, at most `s` seconds |
+| `@own_saves` | before a level load: the level that comes next is a co-op game, with saves and a difficulty of its own |
+| `@survival 0\|1` | the play style, also in a running level; the difficulty is the game's `g_game_difficulty <n>` |
 | `@nowait` | stop waiting for the partner |
 | `@tohost` | go to the other player (F8) |
 | `@steam create`, `join`, `ready`, `invite` | the Steam lobby without the menu; `join` and `invite` take the first friend |

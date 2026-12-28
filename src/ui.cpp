@@ -47,6 +47,7 @@ constexpr uintptr_t kLevel = 0xFBD820;        // the loaded level, null = none
 constexpr uintptr_t kState = 0xFBDFC0;        // int, 1 = a level loads (loading screen), 2 = loaded, "press any key"
 constexpr uintptr_t kPauseMenu = 0xB236F0;    // "mainmenu default_mp": what opens the pause menu in a session
 constexpr uintptr_t kChangeMap = 0x54130, kGameload = 0x53DA0, kQuit = 0x51C10, kVideo = 0x8290E0;  // console commands: uint64 (command, arguments)
+constexpr uintptr_t kDifficulty = 0xFD51EB, kSurvival = 0xFD51EC;                                  // bytes, see kDifficulties
 constexpr uintptr_t kVideoPlays = 0xFBD7B9;                                                        // byte
 
 template <class T> static T& at(void* base, uintptr_t offset) { return *(T*)((uint8_t*)base + offset); }
@@ -383,7 +384,7 @@ static float prompt(float x, float middle, const char* key, const char* button, 
 
 // ---- pages --------------------------------------------------------------------------------------------------------
 
-enum Page { P_MAIN, P_LAN, P_HOST, P_JOIN, P_CONNECT, P_FAILED, P_LEAVE, P_INVITE, P_SETTINGS };  // P_MAIN: start, lobby or session
+enum Page { P_MAIN, P_LAN, P_HOST, P_RULES, P_JOIN, P_CONNECT, P_FAILED, P_LEAVE, P_INVITE, P_SETTINGS };  // P_MAIN: start, lobby or session
 static Page g_page = P_MAIN;
 static uint32_t g_ev = EV_NONE;                          // this frame's input event
 static int g_sel = 0, g_row = 0, g_rows = 1, g_first = 0;  // selected row, next row to draw, rows of the page, first visible row
@@ -510,9 +511,9 @@ static void fact(const std::string& name, const std::string& value) {
 }
 
 // The story as a metro line with one stop per level, on a map like the ones on the game's chapter cards.
-static void metro_line(int level) {
+static void metro_line(int level, float h = 170) {
     constexpr int n = (int)std::size(kLevels);
-    const float x = g_x + kCardW + 60, w = kCardW - 76, y = g_detail_y, h = 170;
+    const float x = g_x + kCardW + 60, w = kCardW - 76, y = g_detail_y;
     const ImU32 grid = color(kWhite, .09f);
     for (int i = 1; i < 4; ++i) g_dl->AddLineV(px(x + w * i / 4, 0).x, px(0, y).y, px(0, y + h).y, grid, g_scale);
     for (int i = 1; i < 3; ++i) g_dl->AddLineH(px(x, 0).x, px(x + w, 0).x, px(0, y + h * i / 3).y, grid, g_scale);
@@ -540,14 +541,32 @@ static void* steam_storage() {
     return nullptr;
 }
 
-struct Save { std::string name; int64_t time = 0; std::string level; };
-// The newest checkpoint: the game's own, one written while hosting, or the state saved when hosting began.
+// How hard the story is: the choices of the game's own NEW GAME menu, with its numbers.
+struct Rules { int difficulty = 1; bool survival = false; };
+static const struct { int value; const char *name, *about; } kDifficulties[] = {
+    {1, "NORMAL", "A fight that forgives a mistake or two."},
+    {2, "HARDCORE", "Every shot at you is meant, and supplies run short."},
+    {4, "RANGER", "No crosshair and hardly any display. A few hits kill you, and your enemies too."},
+    {5, "RANGER HARDCORE", "As RANGER, with even less to find and no help on the screen at all."}};
+static std::string difficulty_name(int value) {
+    for (auto& d : kDifficulties) if (d.value == value) return d.name;
+    return !value ? "EASY" : value == 3 ? "RANGER EASY" : "";  // the game has these two, but offers them nowhere
+}
+static const char* style_name(bool survival) { return survival ? "SURVIVAL" : "SPARTAN"; }
+static std::string rules_name(int difficulty, bool survival) {  // "HARDCORE, SURVIVAL"; "" for a save from before we wrote it down
+    const std::string name = difficulty_name(difficulty);
+    return name.empty() ? "" : name + ", " + style_name(survival);
+}
+static Rules g_rules;  // picked last; the ini keeps it
+
+struct Save { std::string name; int64_t time = 0; std::string level; int difficulty = -1; bool survival = false; };
+// The co-op game goes on from here: the last checkpoint, or the state saved when hosting began. The single-player saves are left alone.
 static Save newest_save() {
-    Save best{"auto_save"};
+    Save best{"coop_session"};
     void* storage = steam_storage();
     auto time_of = steam_function<int64_t (*)(void*, const char*)>("SteamAPI_ISteamRemoteStorage_GetFileTimestamp");
     if (!storage || !time_of) return best;
-    for (const char* name : {"auto_save", "coop_auto_save", "coop_session"})
+    for (const char* name : {"coop_auto_save", "coop_session"})
         if (int64_t t = time_of(storage, (std::string("2033_") + name).c_str()); t > best.time) best = {name, t};
     // a save begins with its level's path, "2033\l04_riga", readable also in a packed one
     char head[160] = {};
@@ -557,7 +576,20 @@ static Save newest_save() {
         const std::string path = std::string("2033\\") + l.id;
         if (std::search(head, std::end(head), path.c_str(), path.c_str() + path.size() + 1) != std::end(head)) best.level = l.id;
     }
+    char rules[16] = {};
+    GetPrivateProfileStringA("saves", best.name.c_str(), "", rules, sizeof(rules), g_ini.c_str());
+    if (int difficulty, survival; sscanf_s(rules, "%d %d", &difficulty, &survival) == 2) best.difficulty = difficulty, best.survival = survival != 0;
     return best;
+}
+// The game's saves hold the play style only: to the game the difficulty is a setting like the volume. A co-op game goes on with its own.
+void ui_rules_of_save(const char* name) {
+    const std::string rules = std::to_string(at<uint8_t>(g_exe, kDifficulty)) + " " + std::to_string(at<uint8_t>(g_exe, kSurvival));
+    WritePrivateProfileStringA("saves", name, rules.c_str(), g_ini.c_str());
+}
+bool ui_save_there(const std::string& name) {
+    auto exists = steam_function<bool (*)(void*, const char*)>("SteamAPI_ISteamRemoteStorage_FileExists");
+    void* storage = steam_storage();
+    return storage && exists && exists(storage, ("2033_" + name).c_str());
 }
 // The same, looked up every two seconds.
 static const Save& checkpoint() {
@@ -571,18 +603,17 @@ std::string ui_newest_save() { return newest_save().name; }
 std::string ui_level_name(const std::string& id) { return level_name(id); }
 
 // The levels a host can start: those the story has reached, looked up every two seconds. When a level ends, the game writes the
-// player's belongings to "2033_<next level>.player", and its own CHAPTERS menu goes by these files. Without them the player
-// starts with nothing and suffocates on the surface. The first two levels need none; without Steam nobody knows, so all.
+// player's belongings to "2033_<next level>.player" (a co-op game: "2033_coop_<next level>.player"), and its own CHAPTERS menu goes by
+// these files. Without them the player starts with nothing and suffocates on the surface. The first two levels need none, and the very first is NEW GAME.
 static const std::vector<int>& reached_levels() {
     static std::vector<int> levels;
     static uint64_t next = 0;
     if (GetTickCount64() < next) return levels;
     next = GetTickCount64() + 2000;
     levels.clear();
-    void* storage = steam_storage();
-    auto exists = steam_function<bool (*)(void*, const char*)>("SteamAPI_ISteamRemoteStorage_FileExists");
-    for (int i = 0; i < (int)std::size(kLevels); ++i)
-        if (i < 2 || !storage || !exists || exists(storage, (std::string("2033_") + kLevels[i].id + ".player").c_str())) levels.push_back(i);
+    const bool unknown = !steam_storage();
+    for (int i = 1; i < (int)std::size(kLevels); ++i)
+        if (const std::string file = kLevels[i].id + std::string(".player"); i < 2 || unknown || ui_save_there(file) || ui_save_there("coop_" + file)) levels.push_back(i);
     return levels;
 }
 
@@ -598,23 +629,27 @@ static void host(const std::string& commands) {
 struct Pick {
     enum { Here, Checkpoint, GameMenu, Level } kind = Here;
     int level = 0;
+    Rules rules{};  // Level
 };
-static Pick g_pick;
+static Pick g_pick, g_begin;  // g_begin: the level whose rules the player is choosing
 static bool g_alone = false;  // started without a partner
 
 // The lobby's pick, or the next best thing when it is not there (any more).
 static Pick lobby_pick(const CoopStatus& st) {
     Pick p = g_pick;
     if (p.kind == Pick::Here && st.phase != CoopPhase::Level) p.kind = Pick::Checkpoint;
-    if (p.kind == Pick::Checkpoint && !checkpoint().time) p = {Pick::Level, 0};
+    if (p.kind == Pick::Checkpoint && !checkpoint().time) p = {Pick::Level, 0, g_rules};
     return p;
+}
+static std::string pick_rules(const Pick& p, const CoopStatus& st) {
+    return p.kind == Pick::Here ? rules_name(st.difficulty, st.survival) : p.kind == Pick::Checkpoint ? rules_name(checkpoint().difficulty, checkpoint().survival) : p.kind == Pick::Level ? rules_name(p.rules.difficulty, p.rules.survival) : "";
 }
 static std::string pick_name(const Pick& p, const CoopStatus& st) {
     switch (p.kind) {
         case Pick::Here: return level_name(st.level);
         case Pick::Checkpoint: return "LAST CHECKPOINT" + (checkpoint().level.empty() ? "" : ": " + level_name(checkpoint().level));
         case Pick::GameMenu: return "FROM THE GAME'S MENU";
-        default: return kLevels[p.level].name;
+        default: return (p.level ? "" : "NEW GAME: ") + std::string(kLevels[p.level].name);
     }
 }
 // wait: the level stands still at its start until the partner is in.
@@ -623,10 +658,13 @@ static void host(const Pick& p, bool wait) {
     const std::string begin = wait ? "@lobby;" : "";
     switch (p.kind) {
         case Pick::Here: return host("@host");
-        case Pick::Checkpoint: return host(begin + "gameload " + checkpoint().name + ";@wait_log mapstate_loaded_and_waiting 60;@wait 1;@finish_load;@wait 1;@unpause_all;@host_next");
+        case Pick::Checkpoint: return host(begin + "@own_saves;" + (checkpoint().difficulty < 0 ? "" : "g_game_difficulty " + std::to_string(checkpoint().difficulty) + ";") + "gameload " + checkpoint().name + ";@wait_log mapstate_loaded_and_waiting 60;@wait 1;@finish_load;@wait 1;@unpause_all;@host_next");
         case Pick::GameMenu: return host("@host_next");
-        default: return host(begin + "disconnect;server;map 2033\\" + kLevels[p.level].id +
-                             ";@wait_log mapstate_loaded_and_waiting 90;@wait 1;@finish_load;@wait 1;@unpause_all;@host_next");
+        default: {  // the rules twice: for the load, and after it, as the player has brought along what they had
+            const std::string rules = "g_game_difficulty " + std::to_string(p.rules.difficulty) + ";@survival " + std::to_string(p.rules.survival) + ";";
+            return host(begin + "disconnect;@own_saves;" + rules + "server;map 2033\\" + kLevels[p.level].id + ";@wait_log mapstate_loaded_and_waiting 90;@wait 1;" + rules +
+                        "@finish_load;@wait 1;@unpause_all;@host_next");
+        }
     }
 }
 
@@ -721,6 +759,7 @@ static void page_session(const CoopStatus& st) {
     if (!st.level.empty()) fact("LEVEL", level_name(st.level));
     fact("PLAYERS", std::to_string(st.players) + " OF 2");
     if (st.players > 1 && st.ping_ms >= 0) fact("PING", std::to_string(st.ping_ms) + " MS");
+    if (st.difficulty >= 0) fact("DIFFICULTY", difficulty_name(st.difficulty)), fact("PLAY STYLE", style_name(st.survival));
     if (st.host || st.players > 1) fact("IF ONE DIES", rule_name(st.revive));
     static std::string own;
     static uint64_t next = 0;
@@ -820,21 +859,24 @@ static void page_lan(const CoopStatus& st) {
     else para("Join your partner's story. Their game appears in a list if you are on the same network, or you type in their address.");
 }
 
+static void choose(const Pick& p) {
+    if (!has_lobby()) return host(p, true);
+    g_pick = p;
+    go(P_MAIN);
+}
+
 static void page_host(const CoopStatus& st) {
     const bool lobby = has_lobby(), here = lobby && st.phase == CoopPhase::Level;
     const Save save = checkpoint();
-    auto choose = [&](const Pick& p) {
-        if (!lobby) return host(p, true);
-        g_pick = p;
-        go(P_MAIN);
-    };
+    auto begin = [&](int level) { g_begin = {Pick::Level, level, g_rules}; go(P_RULES); };
     begin_page(lobby ? "WHAT TO PLAY" : "HOST A GAME");
     if (here && row("THIS LEVEL")) choose({Pick::Here});
     if (row("LAST CHECKPOINT", "", save.time != 0)) choose({Pick::Checkpoint});
+    if (row("NEW GAME")) begin(0);
     if (row("USE THE GAME'S MENU")) choose({Pick::GameMenu});
     const std::vector<int>& levels = reached_levels();
-    for (int i : levels) if (row(kLevels[i].name, chapter_name(kLevels[i].chapter))) choose({Pick::Level, i});
-    if (levels.size() < std::size(kLevels)) note("More levels appear once you reach them");
+    for (int i : levels) if (row(kLevels[i].name, chapter_name(kLevels[i].chapter))) begin(i);
+    if (levels.size() < std::size(kLevels) - 1) note("More levels appear once you reach them");
     if (end_page(lobby ? "SELECT" : "START", "BACK")) go(lobby ? P_MAIN : P_LAN);
 
     const int sel = g_sel - here;
@@ -852,20 +894,54 @@ static void page_host(const CoopStatus& st) {
         if (!localtime_s(&t, &time)) strftime(when, sizeof(when), "%d.%m.%Y %H:%M", &t);
         if (!save.level.empty()) fact("LEVEL", level_name(save.level));
         fact("SAVED", when);
+        if (save.difficulty >= 0) fact("DIFFICULTY", difficulty_name(save.difficulty)), fact("PLAY STYLE", style_name(save.survival));
         g_detail_y += 8;
-        para("Go on with your story where you stopped, as soon as your partner is in.");
+        para("Go on with your co-op story where you stopped, as soon as your partner is in.");
     } else if (sel == 1) {
-        detail("NEW GAME, CHAPTERS, CONTINUE");
-        para("Start the story in the game's own menu, with the difficulty you like. The level begins when your partner is in.");
+        detail("NEW GAME");
+        para("The story from its beginning, for the two of you. You choose the difficulty next.");
+        para("Co-op has its own checkpoints. Your single-player game stays as it is.");
+    } else if (sel == 2) {
+        detail("YOUR SINGLE-PLAYER GAME");
+        para("Load it in the game's own menu, with CONTINUE or CHAPTERS. Your partner joins you there.");
+        para("From then on the two of you have your own checkpoints, and your single-player game stays where it was.");
     } else {
-        const int level = levels[(std::min)(sel - 2, (int)levels.size() - 1)];
+        const int level = levels[(std::min)(sel - 3, (int)levels.size() - 1)];
         const std::string chapter = chapter_name(kLevels[level].chapter);
         detail((chapter.empty() ? "" : chapter + ": ") + kLevels[level].name);
         metro_line(level);
         fact("LEVEL", std::to_string(level + 1) + " OF " + std::to_string(std::size(kLevels)));
         g_detail_y += 8;
-        para("This level from its beginning, as soon as your partner is in.");
+        para("This level from its beginning. You choose the difficulty next.");
     }
+}
+
+// A new game or a level from its beginning: how hard, as in the game's own menu.
+static void page_rules() {
+    Rules& r = g_begin.rules;
+    if (std::exchange(g_fresh, false)) {  // the cursor starts on the last choice
+        g_rows = (int)std::size(kDifficulties) + 2, g_notes = 2;
+        for (int i = 0; i < (int)std::size(kDifficulties); ++i) if (kDifficulties[i].value == r.difficulty) g_sel = i + 2;
+    }
+    begin_page(g_begin.level ? kLevels[g_begin.level].name : "NEW GAME");
+    if (row("PLAY STYLE", style_name(r.survival))) r.survival = !r.survival;
+    note("DIFFICULTY", true);
+    bool chosen = false;
+    for (auto& d : kDifficulties) if (row(d.name)) r.difficulty = d.value, chosen = true;
+    if (end_page(!g_sel ? "CHANGE" : has_lobby() ? "SELECT" : "START", "BACK")) return go(P_HOST);
+    if (chosen) {
+        g_rules = r;
+        WritePrivateProfileStringA("coop", "difficulty", std::to_string(r.difficulty).c_str(), g_ini.c_str());
+        WritePrivateProfileStringA("coop", "survival", r.survival ? "true" : "false", g_ini.c_str());
+        return choose(g_begin);
+    }
+    const auto& d = kDifficulties[(std::max)(g_sel - 2, 0)];
+    detail(g_sel ? d.name : style_name(r.survival));
+    if (g_sel) para(d.about);
+    else para(r.survival ? "As in the first Metro 2033: two guns instead of three, little ammunition and slow reloads. Stay in the dark."
+                         : "As in Metro Last Light: three guns, quick reloads and enough ammunition to take on a room full of enemies.");
+    para("It counts for both of you, and your co-op game keeps it.");
+    if (const Save save = checkpoint(); save.time) para("The new game takes the place of your last checkpoint" + (save.level.empty() ? "." : " (" + level_name(save.level) + ")."));
 }
 
 // One of the two places in the lobby, null = free.
@@ -925,13 +1001,15 @@ static void page_lobby(const CoopStatus& st) {
     text(x, g_detail_y + 21, 19, color(kWhite), fit(g_lobby.pick, 19, kCardW - 76));
     g_detail_y += 54;
     for (int i = 0; i < (int)std::size(kLevels); ++i)
-        if (g_lobby.pick == kLevels[i].name || g_lobby.pick.ends_with(std::string(": ") + kLevels[i].name)) { metro_line(i); break; }
+        if (g_lobby.pick == kLevels[i].name || g_lobby.pick.ends_with(std::string(": ") + kLevels[i].name)) { metro_line(i, 140); break; }
+    if (const size_t comma = g_lobby.rules.find(", "); comma != std::string::npos)
+        fact("DIFFICULTY", g_lobby.rules.substr(0, comma)), fact("PLAY STYLE", g_lobby.rules.substr(comma + 2));
     if (!g_lobby.host) {
         fact("IF ONE DIES", rule_name(g_lobby.revive));
         para(state == SteamLobby::Starting ? "The host is starting the game" + dots() :
              state == SteamLobby::Running ? "The host's level runs. Your game joins it by itself" + dots() :
              ready ? "The host can start the game now." : "The host can start the game when you are ready.");
-    } else if (sel == 0) para("Choose your last checkpoint or a level you have reached.");
+    } else if (sel == 0) para("Go on from your last checkpoint, or begin a new game or a level you have reached.");
     else if (sel == 1) para(about_rule());
     else if (sel == 2) para(other ? "Your partner is here. The lobby is full." : "Friends also see your lobby in their co-op menu and can join there.");
     else if (sel == 3) para(!other ? "The level starts now. A friend can still join later." : other->ready ? "Starts the level for both of you." : "Your partner is not ready yet.");
@@ -1180,7 +1258,12 @@ static void track_lobby(const CoopStatus& st) {
     // tell the lobby what we play: the pick, then the level that runs
     static std::string told;
     if (!g_lobby.host || g_lobby.state < SteamLobby::Open) told.clear();
-    else if (const std::string pick = session() && !st.level.empty() ? level_name(st.level) : pick_name(lobby_pick(st), st); pick != told) steam_set_pick(told = pick);
+    else {
+        const Pick p = lobby_pick(st);
+        const bool runs = session() && !st.level.empty();
+        const std::string pick = runs ? level_name(st.level) : pick_name(p, st), rules = runs ? rules_name(st.difficulty, st.survival) : pick_rules(p, st);
+        if (pick + rules != told) steam_set_pick(pick, rules), told = pick + rules;
+    }
     last = g_lobby;
 }
 
@@ -1274,6 +1357,7 @@ static void draw(const CoopStatus& st, float width, float height) {
         case P_MAIN: session() ? page_session(st) : has_lobby() ? page_lobby(st) : page_start(st); break;
         case P_LAN: page_lan(st); break;
         case P_HOST: page_host(st); break;
+        case P_RULES: page_rules(); break;
         case P_JOIN: page_join(); break;
         case P_CONNECT: page_connect(); break;
         case P_FAILED: page_failed(); break;
@@ -1419,6 +1503,10 @@ void ui_init(const std::string& ini) {
     char rule[8] = {};
     GetPrivateProfileStringA("coop", "revive", "false", rule, sizeof(rule), ini.c_str());
     engine_set_revive(_stricmp(rule, "true") == 0);
+    g_rules.difficulty = GetPrivateProfileIntA("coop", "difficulty", 1, ini.c_str());
+    if (difficulty_name(g_rules.difficulty).empty()) g_rules.difficulty = 1;
+    GetPrivateProfileStringA("coop", "survival", "false", rule, sizeof(rule), ini.c_str());
+    g_rules.survival = _stricmp(rule, "true") == 0;
     struct { uintptr_t rva; void* hook; void** orig; } hooks[] = {
         {kPresent, (void*)&present_hook, (void**)&g_present_orig},
         {kInputUpdate, (void*)&update_hook, (void**)&g_update_orig},

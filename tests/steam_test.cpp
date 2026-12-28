@@ -91,7 +91,7 @@ static void play(bool host) {
     wait("Steam", [] { return steam_problem().empty(); });
     if (host) {
         steam_create_lobby();
-        steam_set_pick("Riga");
+        steam_set_pick("Riga", "HARDCORE, SURVIVAL");
         wait("the lobby", [] { return steam_lobby().state == SteamLobby::Open; });
         assert(steam_lobby().host && steam_lobby().players.size() == 1 && steam_lobby().players[0].me);
         wait("the friend", [] { auto f = steam_friends(); return !f.empty() && f[0].in_game; });
@@ -120,7 +120,7 @@ static void play(bool host) {
     } else {
         wait("an invite", [] { return steam_lobby().state >= SteamLobby::Open; });
         assert(!steam_lobby().host && steam_lobby().players.size() == 2 && steam_lobby().players[0].host && !steam_lobby().players[1].ready);
-        assert(steam_lobby().pick == "Riga");
+        assert(steam_lobby().pick == "Riga" && steam_lobby().rules == "HARDCORE, SURVIVAL");
         steam_set_ready(true);
         wait("the host's level", [] { return steam_host_runs(); });
         talk(s, 0xF0000001);

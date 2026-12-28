@@ -13,7 +13,9 @@ foreach ($pair in $KV) {
     $k, $v = $pair -split '=', 2
     # drop every copy (the launcher appends its keys under [coop]; the DLL uses the last one), then add one
     $lines = [System.Collections.ArrayList]@($lines | Where-Object { $_ -notmatch "^\s*$k\s*=" })
-    [void]$lines.Add("$k = $v")
+    # before the DLL's own section [saves]
+    $at = [array]::IndexOf([string[]]$lines, '[saves]')
+    $lines.Insert($(if ($at -lt 0) { $lines.Count } else { $at }), "$k = $v")
 }
 Set-Content $ini $lines
 "$Who ($ini):"; $lines

@@ -6,7 +6,7 @@
 
 namespace metro_coop {
 
-constexpr unsigned short kCoopProtocol = 8;  // raise it when two builds of the mod can't play together any more
+constexpr unsigned short kCoopProtocol = 9;  // raise it when two builds of the mod can't play together any more
 
 constexpr int kDownSeconds = 30;  // so long a player lies on the ground until it is over
 
@@ -27,6 +27,8 @@ struct CoopStatus {
     std::string level;   // e.g. "l04_riga"; empty in the menu
     int ping_ms = -1;    // round trip to the other player, -1 = unknown
     bool partner_paused = false;  // Waiting because the other player paused, not because of loading
+    int difficulty = -1;   // of the level that runs: 0 easy, 1 normal, 2 hardcore, 4 ranger, 5 ranger hardcore; -1 no level
+    bool survival = false; // the play style: "Survival", else "Spartan"
     bool revive = false;  // the host's rule: whom a hit would kill goes down and can be helped up. Else both go back to the checkpoint
     int down = -1;        // who lies on the ground: 0 this player, 1 the partner, -1 nobody
     float down_left = 0;  // seconds until it is over

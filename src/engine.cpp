@@ -83,7 +83,8 @@ using save_t = uintptr_t(__fastcall*)(void*, const char*);
 static save_t g_save_orig = nullptr;
 static bool g_saving = false;                        // game thread: a game save is being serialized right now
 static std::atomic<bool> g_join_save{false};         // the same for the quick save that a joining client loads
-static std::atomic<bool> g_checkpoint_saved{false};  // a loadable auto_save was written while networked
+static std::atomic<int> g_own_difficulty{-1};         // that of the co-op game that runs, -1 = none runs, see difficulty_hook
+static bool own_game() { return g_own_difficulty >= 0; }
 static std::atomic<int> g_lead{0};                   // host: who is ahead in the story, 0 the host, 1 the partner, see story_goes_on
 static std::atomic<uint64_t> g_lead_at{0};           // when that was
 struct Step { float at[3]; uint64_t when; };
@@ -185,6 +186,7 @@ static const char* entity_name(uint8_t* e);
 extern std::string g_dump_dir;  // folder of this DLL's logs
 struct Packed { int parent, count; std::vector<uint8_t> data; };  // see "the partner's own things"; parent: its place in the list, -1 = the partner
 static std::vector<Packed> g_kit, g_kit_next;              // game thread; next: until the level is there that it is for
+static void kit_arrives() { if (!g_kit_next.empty()) g_kit = std::move(g_kit_next), g_kit_next.clear(); }
 static uint64_t g_kit_loose_until = 0;
 static std::vector<std::pair<uint16_t, uint16_t>> g_kit_counts;  // {thing of the partner's new body, how many}
 static std::vector<Packed> kit_of(uint8_t* body);
@@ -199,9 +201,11 @@ static void count_set(uint8_t* e, int n);
 static int count_slot(uint8_t* e);
 static int slot_split(uint8_t* e, int& n);
 static uint8_t* item_of(uint8_t* e);
-// See "Down instead of dead". MSG_DOWN from the host is this struct. who: 0 the host's player, 1 the partner's, -1 nobody
-struct Down { int8_t who = -1; uint8_t rule = 0; uint16_t left = 0, help = 0, pad = 0; };  // ms until it is over, ms helped so far
+// See "Down instead of dead". MSG_DOWN from the host is this struct, with the rules of the game beside it. who: 0 the host's player, 1 the partner's, -1 nobody
+struct Down { int8_t who = -1; uint8_t rule = 0; uint16_t left = 0, help = 0; uint8_t difficulty = 1, survival = 0; };  // ms until it is over, ms helped so far
 static std::atomic<Down> g_down;
+static std::atomic<bool> g_rules_told{false};  // client: g_down has just come from the host
+static void play_style(bool survival);
 static void down_up(const char* why);
 static bool goes_down(uint8_t* e);
 static bool unhurt(uint8_t* e);
@@ -265,8 +269,8 @@ static uintptr_t __fastcall player_data_hook(void* a, void* data, int flag) {
     if (patch) {
         put(false);
         LOG_INFO("engine: level player data applied with new ids (hosting)");
-        g_kit = std::move(g_kit_next), g_kit_next.clear();  // the host keeps its equipment on this level, so does the partner
     }
+    kit_arrives();  // the host keeps its equipment on this level, so does the partner
     return r;
 }
 // Serializes the world: bool f(mgr, buffer, mode), mode 0 = game save, 1 = the qsave for a joining client. Returns 0
@@ -427,10 +431,9 @@ static bool kit_unpack() {  // true: made just now
 }
 static std::string kit_file(const char* save) { return g_dump_dir + std::string(save).substr(0, 64) + ".kit"; }
 static std::vector<Packed> g_kit_save;  // game thread: as it was when the save was serialized
-static void kit_write(const char* save) {
+static void kit_write(const char* save, const std::vector<Packed>& kit, const std::vector<Mine>& loot, const std::vector<uint8_t>& still) {
     FILE* f = nullptr;
-    const auto& kit = g_kit_save;
-    if (kit.empty() && g_loot_save.empty() && g_stills_save.empty()) { DeleteFileA(kit_file(save).c_str()); return; }
+    if (kit.empty() && loot.empty() && still.empty()) { DeleteFileA(kit_file(save).c_str()); return; }
     if (fopen_s(&f, kit_file(save).c_str(), "wb") != 0) return;
     const uint32_t head[] = {0x3154494B, (uint32_t)kit.size()};  // "KIT1"
     fwrite(head, 4, 2, f);
@@ -438,9 +441,9 @@ static void kit_write(const char* save) {
         const int32_t h[] = {p.parent, p.count, (int32_t)p.data.size()};
         fwrite(h, 4, 3, f), fwrite(p.data.data(), 1, p.data.size(), f);
     }
-    fwrite(g_loot_save.data(), sizeof(Mine), g_loot_save.size(), f);
+    fwrite(loot.data(), sizeof(Mine), loot.size(), f);
     const Mine end = {0xFFFF};
-    fwrite(&end, sizeof(end), 1, f), fwrite(g_stills_save.data(), 1, g_stills_save.size(), f);
+    fwrite(&end, sizeof(end), 1, f), fwrite(still.data(), 1, still.size(), f);
     fclose(f);
 }
 void engine_save_chosen(const char* save) {  // a save is about to be loaded: g_kit once its level is there
@@ -494,8 +497,55 @@ static save_file_t g_save_file_orig = nullptr;
 static uint64_t __fastcall save_file_hook(void* mgr, uint8_t** name) {
     const std::string save = name && *name ? (const char*)*name + 0x14 : "";  // "2033_coop_session"
     uint64_t r = g_save_file_orig(mgr, name);
-    if (save.find("_coop_") == 4) kit_write(save.c_str() + 5);
+    if (save.find("_coop_") == 4) kit_write(save.c_str() + 5, g_kit_save, g_loot_save, g_stills_save), ui_rules_of_save(save.c_str() + 5);
     return r;
+}
+// A co-op game has a difficulty and saves of its own, and what belongs to the single-player game stays as it is: from "@own_saves", "@net_host" or
+// "connect" until the main menu is back.
+// The difficulty: the game keeps the player's in one setting for everything (the value of the command "g_game_difficulty", goes into user.cfg). Each new
+// body of a player sends that command with number 300 of the player's statistics, or with 1 where the engine does not find the player, as in the next
+// level of a co-op game. So a partner brought theirs into the host's game and went home with 1.
+static void own_game_begins() { if (!own_game()) g_own_difficulty = ((uint8_t*)GetModuleHandleA(nullptr))[0xFD51EB]; }  // a "g_game_difficulty" may follow
+using difficulty_t = void(__fastcall*)(void*, const char*);
+static difficulty_t g_difficulty_orig = nullptr;
+static std::atomic<int> g_new_bodies{0};  // whose command is still on its way
+static void __fastcall difficulty_hook(void* command, const char* value) {  // RVA 0x1D7C20
+    const auto* exe = (uint8_t*)GetModuleHandleA(nullptr);
+    const std::string right = std::to_string(own_game() ? g_own_difficulty.load() : *(int*)(exe + 0xF2E128));  // the setting
+    if (g_new_bodies > 0) --g_new_bodies, value = right.c_str();
+    const uint8_t mp = *g_mp_flag;
+    if (own_game()) *g_mp_flag = 1;  // then the engine changes only what counts, not the setting
+    g_difficulty_orig(command, value);
+    *g_mp_flag = mp;
+    if (own_game()) g_own_difficulty = exe[0xFD51EB];
+}
+using player_spawn_t = uint64_t(__fastcall*)(void*, void*, uint16_t);
+static player_spawn_t g_player_spawn_orig = nullptr;
+static uint64_t __fastcall player_spawn_hook(void* e, void* data, uint16_t size) { ++g_new_bodies; return g_player_spawn_orig(e, data, size); }  // RVA 0x1DB140
+// The saves: checkpoints and what a level's end writes are "2033_coop_auto_save", the belongings that a level starts with "2033_coop_<level>.player".
+// RVA 0x679CF0 (manager, &level, &name) writes a save. A level's end gives no name, that means "auto_save", and has the belongings written as well.
+using write_save_t = uint64_t(__fastcall*)(void*, void**, uint8_t**);
+static write_save_t g_write_save_orig = nullptr;
+static bool g_writes_save = false;  // game thread
+static uint64_t __fastcall write_save_hook(void* mgr, void** level, uint8_t** name) {
+    if (own_game() && (!*name || !*(uint16_t*)(*name + 0xC))) {
+        LOG_INFO("engine: the save of the level's end is 'coop_auto_save'");
+        ((void*(__fastcall*)(void*, uint8_t**, const char*))((uint8_t*)GetModuleHandleA(nullptr) + 0x6792D0))(mgr, name, "coop_auto_save");  // the name with "2033_"
+        kit_write("coop_auto_save", kit_of(engine_hosting() ? partner_entity() : nullptr), {}, {}), ui_rules_of_save("coop_auto_save");
+    }
+    g_writes_save = true;
+    const uint64_t r = g_write_save_orig(mgr, level, name);
+    g_writes_save = false;
+    return r;
+}
+// RVA 0x672260 (manager, &name, level) names the file with the belongings, for all who write, read or list them. A level that only the
+// single-player story has reached starts with what the player had there.
+using player_file_t = uint64_t(__fastcall*)(void*, uint8_t**, const char*);
+static player_file_t g_player_file_orig = nullptr;
+static uint64_t __fastcall player_file_hook(void* mgr, uint8_t** name, const char* level) {
+    if (!own_game() || !level || strncmp(level, "2033\\", 5) != 0) return g_player_file_orig(mgr, name, level);
+    const std::string own = std::string("coop_") + (level + 5);
+    return g_player_file_orig(mgr, name, g_writes_save || ui_save_there(own + ".player") ? ("2033\\" + own).c_str() : level);
 }
 // Scenery (+0x10C & 0x400) comes out of a save as it was when its level began: in single player, too, a lamp that a script or a hand
 // has switched and smoke that a script has started are in their first state after loading. The partner has to see ours, so its save
@@ -582,17 +632,11 @@ static uintptr_t __fastcall save_hook(void* mgr, const char* name) {
         LOG_INFO(std::string("engine: save '") + (name ? name : "?") + "' skipped (client)");
         return 0;
     }
-    // Checkpoints while hosting go to their own slot so the player's real "auto_save" keeps their own progress
-    if (mp && name && !strcmp(name, "auto_save")) name = "coop_auto_save";
+    if (own_game() && name && !strcmp(name, "auto_save")) name = "coop_auto_save";
     down_up("a checkpoint");  // the save would hold a player without health whom nobody attacks
-    // RVA 0x672130 drops a request while +0x1D90 is busy, so only a request that gets queued clears the flag
-    int busy = *(int*)((uint8_t*)mgr + 0x1D90);
+    int busy = *(int*)((uint8_t*)mgr + 0x1D90);  // RVA 0x672130 drops a request while it is
     LOG_INFO(std::string("engine: save '") + (name ? name : "?") + "' mp=" + std::to_string(mp) + " state=" + std::to_string(busy));
-    if (name && !strcmp(name, "coop_session")) g_checkpoint_saved = false;  // @host: new restart point
-    uintptr_t r = g_save_orig(mgr, name);
-    if (mp && *(int*)((uint8_t*)mgr + 0x1D90) == 1 && busy != 1 && name && !strcmp(name, "coop_auto_save"))
-        g_checkpoint_saved = true;
-    return r;
+    return g_save_orig(mgr, name);
 }
 // With the MP flag on (byte at RVA 0xFBDF2A) the players live by deathmatch rules (FINDINGS 9). The checks for that
 // (byte ptr [rip+disp]) read a byte that is always 0 instead, the lowest one of the constant 1.0f:
@@ -718,6 +762,16 @@ static void install_save_hook() {
         MH_CreateHook(exe + 0x6753F0, (LPVOID)&save_file_hook, (LPVOID*)&g_save_file_orig) != MH_OK ||
         MH_EnableHook(exe + 0x6753F0) != MH_OK)
         LOG_ERROR("engine: save file hook failed: the partner's own things are not saved");
+    if (memcmp(exe + 0x672260, "\x40\x53\x48\x81\xEC\x40\x02\x00\x00", 9) != 0 || memcmp(exe + 0x6792D0, "\x48\x89\x5C\x24\x08\x48\x89\x74\x24\x10", 10) != 0 ||
+        memcmp(exe + 0x679CF0, "\x48\x89\x5C\x24\x18\x48\x89\x6C\x24\x20", 10) != 0 ||
+        MH_CreateHook(exe + 0x672260, (LPVOID)&player_file_hook, (LPVOID*)&g_player_file_orig) != MH_OK || MH_EnableHook(exe + 0x672260) != MH_OK ||
+        MH_CreateHook(exe + 0x679CF0, (LPVOID)&write_save_hook, (LPVOID*)&g_write_save_orig) != MH_OK || MH_EnableHook(exe + 0x679CF0) != MH_OK)
+        LOG_ERROR("engine: own saves failed: a level's end writes into the single-player saves");
+    if (memcmp(exe + 0x1DB140, "\x48\x89\x5C\x24\x18\x48\x89\x54\x24\x10\x48\x89\x4C\x24\x08\x55", 16) != 0 ||
+        memcmp(exe + 0x1D7C20, "\x48\x85\xD2\x0F\x84\xCD\x00\x00\x00\x57", 10) != 0 || *(uint64_t*)(exe + 0xF2E110) != (uint64_t)exe + 0xB1F4C0 ||
+        MH_CreateHook(exe + 0x1DB140, (LPVOID)&player_spawn_hook, (LPVOID*)&g_player_spawn_orig) != MH_OK || MH_EnableHook(exe + 0x1DB140) != MH_OK ||
+        MH_CreateHook(exe + 0x1D7C20, (LPVOID)&difficulty_hook, (LPVOID*)&g_difficulty_orig) != MH_OK || MH_EnableHook(exe + 0x1D7C20) != MH_OK)
+        LOG_ERROR("engine: difficulty hooks failed: the players bring their own into the game, and take its difficulty home");
     if (memcmp(exe + 0x4E1FE0, "\x48\x89\x5C\x24\x08\x48\x89\x74\x24\x10\x57\x48\x83\xEC\x20\x48\x8B\xF9", 18) != 0 ||
         MH_CreateHook(exe + 0x4E1FE0, (LPVOID)&inv_save_hook, (LPVOID*)&g_inv_save_orig) != MH_OK ||
         MH_EnableHook(exe + 0x4E1FE0) != MH_OK)
@@ -907,11 +961,12 @@ static std::atomic<bool> g_level_running{false};  // the last level load has fin
 static std::atomic<int> g_ping_ms{-1};            // last ping -> pong time
 static std::atomic<uint64_t> g_ping_at{0};
 static void level_loading(const char* path) {     // path = "2033\l04_riga\level"
+    g_new_bodies = 0;
     std::string p(path);
     size_t a = p.find('\\'), b = a == std::string::npos ? a : p.find('\\', a + 1);
     std::lock_guard<std::mutex> lk(g_status_mtx);
     g_level_name = b == std::string::npos ? "" : p.substr(a + 1, b - a - 1);
-    if (g_level_name == "000") g_level_name.clear();  // the main menu
+    if (g_level_name == "000") g_level_name.clear(), g_own_difficulty = -1;  // the main menu
     g_level_running = false;
 }
 
@@ -1611,6 +1666,7 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                         LOG_INFO("engine: net_host (net_core.host was " + std::to_string((uintptr_t)*host) + ")");
                         if ((uintptr_t)*host == 1) *host = nullptr;
                         *g_mp_flag = 1;
+                        own_game_begins();
                         uint8_t* lvl = *(uint8_t**)((uint8_t*)GetModuleHandleA(nullptr) + 0xFBD820);  // shortcut: fixed RVA
                         void* ctl_before = lvl ? *(void**)(lvl + 0x38) : nullptr;
                         share_creatures();
@@ -2146,6 +2202,8 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                     LOG_INFO("engine: level loaded reported late, slot state " + std::to_string(slot_state(local_slot())));
                     continue;
                 }
+                if (c.rfind("@survival ", 0) == 0) { play_style(c[10] == '1'); continue; }
+                if (c == "@own_saves") { own_game_begins(), engine_save_chosen(nullptr); continue; }
                 if (c == "@nowait") { g_hold_off = true; g_lobby_until = 0; hold(want_hold()); continue; }
                 if (c.rfind("@lobby", 0) == 0) {
                     // "@lobby [s]", before a level is loaded to host it: the level stands still at its start until the partner
@@ -2168,7 +2226,7 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                     if (colon != std::string::npos) set_connect_port((uint16_t)atoi(c.c_str() + colon + 1));
                     c = "connect " + c.substr(9, colon == std::string::npos ? colon : colon - 9);
                 }
-                if (c.rfind("connect ", 0) == 0) g_connected = true;
+                if (c.rfind("connect ", 0) == 0) g_connected = true, own_game_begins();
                 void* console = g_get_console();
                 LOG_INFO("engine: exec '" + c + "' (main thread)");
                 (*(exec_t**)console)[0x40 / 8](console, c.c_str());
@@ -3426,7 +3484,7 @@ static void msg_handle(void* peer, const uint8_t* p, size_t len) {
         coop_run("@leave");
     } else if (type == MSG_DOWN) {
         if (engine_hosting()) g_helped_at = GetTickCount64();
-        else if (n == sizeof(Down)) g_down = *(const Down*)body;
+        else if (n == sizeof(Down)) g_down = *(const Down*)body, g_rules_told = true;
     } else if (type == MSG_WAIT) {
         if (n && body[0] == NOTICE_BROUGHT) engine_exec("@come");
         else coop_notice(kNotices[n && body[0] < std::size(kNotices) ? body[0] : 0]);
@@ -6338,7 +6396,7 @@ static int trade_side(uint8_t* block) {  // 0 the host, 1 the partner, -1 nobody
     return it == g_user.end() ? -1 : it->second;
 }
 static uint8_t* other_body() { return engine_hosting() ? partner_entity() : engine_client_in_session() ? host_body() : nullptr; }
-// Room for a copy of the thing on that player? With the network on, the engine tries no second slot for a gun. Ranger mode has two slots for them.
+// Room for a copy of the thing on that player? With the network on, the engine tries no second slot for a gun. The play style "Survival" has two slots for them.
 static bool gift_fits(uint8_t* e, uint8_t* to, uint32_t anyway = 1) {  // anyway: also what the script hasn't made "useful for player" yet
     uint8_t* item = item_of(e);
     if (!*(void**)(e + 0xA0) || !*(void**)(to + 0xA0)) return false;
@@ -8849,18 +8907,48 @@ static void down_shows(uint8_t* e, bool down) {  // the other player's body, eve
         who = 0xFFFF;
     }
 }
+// The play style: "Survival" or "Spartan". The game's own "g_survival_mode" refuses once a level is loaded.
+static void play_style(bool survival) {  // game thread
+    auto* exe = (uint8_t*)GetModuleHandleA(nullptr);
+    exe[0xFD51EC] = survival;
+    if (uint8_t* me = controlled()) ((void(__fastcall*)(void*, uint8_t))(exe + 0x1E1480))(me, survival);
+}
+// The host's difficulty and play style hold for both. The engine tells them to a joiner and later only a changed difficulty, and the partner could
+// set another one in their own options.
+static void same_rules(const Down& d, bool new_level) {  // client, game thread
+    auto* exe = (uint8_t*)GetModuleHandleA(nullptr);
+    uint8_t &difficulty = exe[0xFD51EB], survival = exe[0xFD51EC], *level = *(uint8_t**)(exe + 0xFBD820);
+    static uint8_t shown = 0;
+    if (new_level) shown = difficulty;
+    if (!level || !controlled() || !g_rules_told.exchange(false)) return;
+    if (difficulty != d.difficulty || survival != d.survival)
+        LOG_INFO("engine: the host's difficulty " + std::to_string(d.difficulty) + ", survival " + std::to_string(d.survival) + "; ours was " + std::to_string(difficulty) + ", " +
+                 std::to_string(survival));
+    g_own_difficulty = difficulty = d.difficulty;
+    if (survival != d.survival) play_style(d.survival);
+    if (std::exchange(shown, difficulty) == difficulty) return;
+    // as the engine does it in the host's game (end of RVA 0x6B7590): who cares about the difficulty hears of it, and the display is made anew
+    for (int i = 0; i < *(uint16_t*)(level + 0x1FA); ++i)
+        if (void* e = (*(void***)(level + 0x1F0))[i]) (*(void(__fastcall***)(void*))e)[0x170 / 8](e);
+    ((void(__fastcall*)(void*))(exe + 0x68C080))(*(void**)(exe + 0xFBD818));
+}
 static void down_update() {  // every frame, game thread
     static uint32_t clock = 0;
     static uint64_t tell = 0;
     static int8_t was = -1;
-    static int level = 0;
+    static int level = 0, difficulty = -1;  // of the last frame; -1: not hosting
+    const uint8_t* exe = (uint8_t*)GetModuleHandleA(nullptr);
     const uint32_t then = std::exchange(clock, game_clock());
     const int dt = (int)(std::min)(clock - then, 100u);  // stands still in a pause; the next level begins anew
     const uint64_t now = GetTickCount64();
     const bool host = engine_hosting();
     uint8_t *me = controlled(), *other = host ? partner_entity() : host_body();
     Down d = g_down;
-    if (std::exchange(level, g_level_starts.load()) != level || (!host && !engine_client_in_session())) d.who = was = -1, g_down = d;
+    const bool new_level = std::exchange(level, g_level_starts.load()) != level, partner = !host && engine_client_in_session();
+    if (new_level || (!host && !partner)) d.who = was = -1, g_down = d;
+    if (partner) same_rules(d, new_level);
+    const int before = std::exchange(difficulty, host && !new_level ? exe[0xFD51EB] : -1);
+    if (before >= 0 && difficulty >= 0 && before != difficulty) ui_rules_of_save(ui_newest_save().c_str());  // changed in the options: the checkpoint goes on with it
     const bool ours = d.who == my_side();
     float to[3] = {}, off = INFINITY;
     if (me && other) {
@@ -8883,7 +8971,7 @@ static void down_update() {  // every frame, game thread
             else if (!(d.who ? me : other)) d.left = 0, g_down = d;  // nobody left to help
             d = g_down;
         }
-        d.rule = g_revive;
+        d.rule = g_revive, d.difficulty = exe[0xFD51EB], d.survival = exe[0xFD51EC];
         if (now >= tell) tell = now + (d.who >= 0 || now - g_up_at < 1000 ? 100 : 1000), engine_msg_send(MSG_DOWN, &d, sizeof(d));
     } else if (helps && now >= tell) tell = now + 100, engine_msg_send(MSG_DOWN, "", 0);
     if (d.who >= 0) {
@@ -9063,7 +9151,7 @@ static uint64_t __fastcall load_save_hook(void* engine, void* name, void* stream
     auto* exe = (uint8_t*)GetModuleHandleA(nullptr);
     if (*(void**)(exe + 0xFBD820)) {
         const uint64_t r = g_load_save_orig(engine, name, stream, flags);
-        g_kit = std::move(g_kit_next), g_kit_next.clear();  // after the load: it starts the world anew ("creating main scene")
+        kit_arrives();  // after the load: it starts the world anew ("creating main scene")
         loot_begin(std::move(g_loot_next)), g_loot_next.clear();
         g_guns_anew = !g_client_world;
         return r;
@@ -9477,7 +9565,6 @@ bool engine_hosts_here() { return engine_hosting() && g_hosted_start == g_level_
 bool engine_client_in_session() {
     return !g_host_gone && g_mp_flag && *g_mp_flag && local_slot() >= 1 && g_players->size >= 2 && controlled();
 }
-bool engine_checkpoint_saved() { return g_checkpoint_saved; }
 bool engine_level_following() { return g_level_follow; }
 bool engine_level_ready() { return g_level_ready.exchange(false); }
 // net_core.host is a real ENet host (1 = local-only marker) and we are slot 0. A joining game has slot 0 too until the host
@@ -9501,6 +9588,7 @@ CoopStatus coop_status() {
     else if (g_mp_flag && *g_mp_flag) st.phase = CoopPhase::Connecting;
     else st.phase = st.level.empty() ? CoopPhase::Menu : CoopPhase::Level;
     st.revive = engine_revive();
+    if (const uint8_t* exe = (uint8_t*)GetModuleHandleA(nullptr); !st.level.empty() && st.phase != CoopPhase::Loading) st.difficulty = exe[0xFD51EB], st.survival = exe[0xFD51EC];
     if (const Down d = g_down; st.phase == CoopPhase::Playing && d.who >= 0 && d.left) {
         st.down = d.who == my_side() ? 0 : 1;
         st.down_left = d.left / 1000.f, st.helped = (float)d.help / kHelpMs;

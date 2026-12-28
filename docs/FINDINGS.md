@@ -81,7 +81,7 @@ document replaces is in the git history (`git show f528773:docs/FINDINGS.md`).
 
 ### 1.3 net_core and its players (verified)
 net_core: +0 ENet host (1 = local only), +8 this game's player number (0 = server), +0x18 players `{array, u16 cap, u16
-size}`, +0x168 networked entities, +0x1CB difficulty (0 to 5, 3 and up = ranger), +0x1CC ranger mode, +0x1D8 round trip in ms, +0x1DC and
+size}`, +0x168 networked entities, +0x1CB difficulty, +0x1CC play style (9.9), +0x1D8 round trip in ms, +0x1DC and
 +0x1E0 bytes per second in and out (filled by RVA 0x6AA930, which empties ENet's own totals). A player is 0x70 bytes:
 
 | offset | content |
@@ -99,8 +99,8 @@ size}`, +0x168 networked entities, +0x1CB difficulty (0 to 5, 3 and up = ranger)
   again (verified: back after 34 s).
 - The client's end of a level load (RVA 0x69E4C0, 0x6BA5E0) reports "level loaded" only if its own slot is in state 3 by
   then. If the state comes later, the host waits forever; the mod then sends the report itself (`@loaded`).
-- The host's difficulty reaches the client with its slot (RVA 0x4C6F0, 0x6B32F0): a client set to 4 and ranger mode played with the host's 1
-  and no ranger mode as soon as it had joined.
+- The host's difficulty reaches the client with its slot (RVA 0x4C6F0, 0x6B32F0): a client set to 4 and Survival played with the host's 1
+  and Spartan as soon as it had joined. More in 9.9.
 - Looking up the player of an entity (RVA 0x6B78F0) can return a slot without a body, which the aim code then uses
   (crash RVA 0x39A2FD). The hook returns null instead, but only while networked.
 
@@ -140,7 +140,7 @@ after the events they may refer to.
 | 27 | which things of the level are for which player only (9.8) |
 | 28 | the ladder this player is on, 10 times a second (8.4) |
 | 29 | how the people stand whom the story has switched off, once for each joining partner (7.3) |
-| 30 | from the host: who lies on the ground, how much time and help is left, and the rule the host chose; from the client: it helps the host's player up (3.7) |
+| 30 | from the host: who lies on the ground, how much time and help is left, the rule the host chose, difficulty and play style; from the client: it helps the host's player up (3.7) |
 
 ### 1.5 Steam (verified with a stand-in for Steam; the last two points with real accounts)
 - The game loads `steam_api64.dll` itself and takes its functions by name. Its object at RVA 0xFBD768 holds them: +8 type
@@ -743,7 +743,13 @@ level's long effects, but no short sounds and effects. The host sends the action
   at +0x1D98 with `2033_` in front), 5 to 7 load. The engine also refuses while the player chokes ("'player' rejects the save"): the player's vtbl+0x280 (RVA 0x1E74D0) says no
   when it stands in gas and its filter lasts less than the limit at RVA 0xF2E178. That asks the host's player only.
 - When a level's end leads into the next level, the game writes `auto_save` as a copy of that level's `.player` file (it begins
-  with "artm", a full save with "DEZP"). `gameload` starts the level anew from it, without the log line `load save bin`.
+  with "artm", a full save with "DEZP"). `gameload` starts the level anew from it, without the log line `load save bin`. The start script of a level can do the same
+  (`l00_intro`, 0.1 s after the start).
+- Co-op has saves of its own. Up to v0.2.1 only the checkpoints did (`coop_auto_save`): each level's end and each new co-op game still wrote `auto_save` and
+  `<level>.player` of the single-player game. Two places decide the names: RVA 0x679CF0 writes a save, and one without a name is a level's end (0x6792D0 makes the full
+  name); RVA 0x672260 names the `.player` file for all who write, read or list it. From the start of a co-op game (`@own_saves`, `@net_host`) until the main menu is back they are
+  `2033_coop_auto_save` and `2033_coop_<level>.player`. A level that only the single-player game has reached is read from that game's file. Verified with new games, level changes,
+  deaths and LAST CHECKPOINT: the single-player files keep their contents.
 - A save written with the MP flag set cannot be loaded (crash RVA 0x3174B or 0x3175A), nor one with a joiner's body in
   it. The hook clears the flag while the save is written, and a jump at RVA 0x3CD59C leaves the joiner's bodies out, with what
   hangs on them (3.1). An entity that a save does not list is gone after loading.
@@ -771,7 +777,7 @@ level's long effects, but no short sounds and effects. The host sends the action
   v0.2.0 that happened to everything the partner had used before a checkpoint, and to monsters that were after the partner. The mod now puts the engine's pins back while a save is written.
 - What the partner uses at that moment (a gun, a shop) has its triggers, counters and and/or blocks from before the use in the save. Else its `use` trigger stays off after
   loading, as nobody is there to let go. The hands on a gun (7.5) are taken off after loading if no player sits there. If the host sits there, it does so again, as in single player.
-- Checkpoints go to `coop_auto_save` while hosting, so the player's own `auto_save` stays as it is. A client writes none.
+- A client writes no saves.
 - A script that starts a loop at `triggers/game/loaded` starts one more with every load of a save in which it is running already. In
   `l36_ostankino` script 1D57 (blocks 473, 472, 475) then sends one signal more, 9 times a second. In single player that takes a save after each load. The mod
   wrote its own save after every checkpoint reload, and seven deaths of the host made seven loops. It now saves only when a level starts.
@@ -1441,13 +1447,12 @@ ones read a byte that is always 0 (`story_rules` has the list), so that these fo
 - What a hit does to a player (RVA 0x1E3110, bullets that miss 0x1E3860). The difficulty (byte at RVA 0xFD51EB) picks a
   record of 0x34 bytes from `*(*(type+0xC68))`; its numbers are u16 / 128:
 
-  | offset | meaning | difficulty 0 | difficulty 1 |
-  |---|---|---|---|
-  | +0x10 | damage by people | 0.40 | 0.50 |
-  | +0x14 | damage by creatures | 0.30 | 0.50 |
-  | +0x16 | chance that a bullet misses; 0 from difficulty 2 on (derived, misses were not counted in a game) | 0.59 | 0.20 |
-  | +0x2A | how fast the full damage is back after a hit, x 1000 per ms; at least 0.8 of it, for some body parts 0.1 | 100 |
-  150 |
+  | offset | meaning | 0 | 1 | 2 | 3 | 4 | 5 |
+  |---|---|---|---|---|---|---|---|
+  | +0x10 | damage by people | 0.40 | 0.50 | 1.00 | 0.40 | 1.00 | 1.30 |
+  | +0x14 | damage by creatures | 0.30 | 0.50 | 0.80 | 0.40 | 0.80 | 1.00 |
+  | +0x16 | chance that a bullet misses (derived, misses were not counted in a game) | 0.59 | 0.20 | 0 | 0 | 0 | 0 |
+  | +0x2A | how fast the full damage is back after a hit, x 1000 per ms; at least 0.8 of it, for some body parts 0.1 | 100 | 150 | 255 | 30 | 50 | 50 |
 
   The first two count in both modes, the others did not count in co-op. The last one is about the pellets of one shot. It
   still has no effect: the host only queues a hit and applies it with the next network frame, so the time of the last hit
@@ -1522,7 +1527,7 @@ the old mask stayed on the body in the other one. Message 23 tells it. Checked w
 - Rounds, coins, filters, medkits and grenades melt into what a player has of that sort: item vtbl+0x2E0 (0x29D060 rounds, 0x32E980 filters, 0x345220 grenades; the
   others have 0x2D630, "no"). Every start kit has one of each sort, if only with 0 in it. Each game counts for its own player (message 19), so a copy that melted
   in the host's game never reached the partner. Of these each game hangs the thing itself on its own player.
-- With the network on, the engine finds a second place for a gun only in the slot of its type. The mod counts the three slots itself (two in ranger mode). Who has
+- With the network on, the engine finds a second place for a gun only in the slot of its type. The mod counts the three slots itself (two with the play style Survival). Who has
   three guns in `l30_darkstar` hangs one on the railcar first; the script looks at the host's slots only, so the host tells the partner's game to do the same.
 - An own player with empty hands draws what it takes: the inventory (vtbl+0xA0 = RVA 0x4E95F0) sets a timer (0x262190) and the byte +0x8B0, but not for a thing that
   comes from the network. The mod does it for a gift.
@@ -1554,6 +1559,25 @@ one can take it too. What a player leaves behind exists once and can be handed o
 - Pages of the diary count for both, whoever finds them (`actions/ui/add_diary` runs in both games).
 - Checked with either player first: `l19_defence` 23 loose things of 14 sorts, all that a dead stalker (C127) and a box (430E) had; a gun in `l16` (E37), a mask in `l21`. The
   marks held over a checkpoint, the partner's death, leaving and joining again and the next level. One player full and the other not: a stick of dynamite in `l19` (34F).
+
+### 9.9 Difficulty and play style (verified unless marked)
+- The difficulty (byte at RVA 0xFD51EB): 0 EASY, 1 NORMAL, 2 HARDCORE, 3 RANGER EASY, 4 RANGER, 5 RANGER HARDCORE. The play style (0xFD51EC): 0 SPARTAN,
+  1 SURVIVAL, with two slots for guns instead of three, and other numbers for reloading (derived, 0x2A28C0 and 0x2A3720).
+- NEW GAME asks for the style and then offers 1, 2, 4 and 5; no menu offers 0 or 3. In a level, OPTIONS, GAME OPTIONS switches between 1 and 2, and on 4 the row is missing.
+- From 3 on there is no crosshair and no ammunition display (seen on 4).
+- Each exists twice: the byte is what counts now, and the player's setting is the value of the console command (object at 0xF2E110 and 0xF2E130, value at +0x18). The setting goes into
+  `user.cfg`.
+- `g_game_difficulty <n>` (0x1D7C20) changes both, and number 300 of the player's statistics ("cplayer::save_game_difficulty", an array of u32 at +0x10 of the player in net_core). With
+  the MP flag set it changes only the byte (0x6B7590). There a server tells the clients (engine message 2), and the display is made anew (0x68C080, derived). `g_survival_mode`
+  works in the main menu only; 0x1E1480 (player, style) switches a body.
+- Each new body of a player ends with `g_game_difficulty <number 300>` (0x1DB140), or with 1 if the engine does not find the player's slot by the body (0x6B78F0), as in the next level after
+  a co-op level. The statistics of a joiner begin with 1. So a joining partner brought another difficulty into the host's game, the next level fell back to 1, and the partner's own
+  setting became 1 for good, as the MP flag is not set yet at that moment.
+- Saves and `.player` files hold the play style (`_survival_mode`), not the difficulty: a save made on 2 went on with the 0 that had been set in the main menu.
+- The mod: from `@own_saves`, `@net_host` or `connect` until the main menu is back, the command changes the byte only, and the one that a new body sends gets the co-op game's
+  own difficulty. In the main menu that one gets the setting. The host tells byte and style once a second (message 30), the partner's game takes them over, and the ini keeps them
+  with each co-op save. Checked with another setting than the co-op game's: a new game, the next level, a death, a change by the host and a death after it, leaving,
+  LAST CHECKPOINT, both games closed in the middle.
 
 ## 10. The in-game menu
 

@@ -20,8 +20,9 @@ Start
   The menu works with the mouse, with the arrow keys and ENTER, and with a gamepad.
 
 Play over Steam
-1. One player, the host: F7, CREATE LOBBY. LEVEL chooses what to play: your last checkpoint, a level you have reached in the
-   story, or the game's own menu for a new game. IF ONE DIES chooses between CHECKPOINT and REVIVE, see "While you play".
+1. One player, the host: F7, CREATE LOBBY. LEVEL chooses what to play: your last checkpoint, a new game, or a level you have
+   reached. For the last two you pick the play style and the difficulty, as in the game's own menu. IF ONE DIES chooses between
+   CHECKPOINT and REVIVE, see "While you play". Your friend sees all of it in the lobby.
 2. Host: INVITE FRIENDS and pick your friend.
 3. Friend: accept the invite in Steam. If the game is not running, Steam starts it and you land in the lobby. You can also
    open F7 and pick the host under FRIENDS PLAYING CO-OP, or use Join Game in Steam's friend list.
@@ -77,10 +78,12 @@ What your friends see
   Discord's own settings.
 
 Saves
-- The host's checkpoints during co-op go to a save of their own (coop_auto_save). LAST CHECKPOINT goes on from
-  your newest checkpoint, whether you played it alone or together.
-- When the host reaches the next level, the game notes the host's equipment for that level, as it does in a story played
-  alone. It is one more reason to back up your saves first.
+- Co-op has saves of its own on the host's PC, and your single-player game stays where it was. LAST CHECKPOINT goes on with the
+  co-op game. There is one at a time: a new game, or a level you pick from the list, takes the place of the last checkpoint.
+- A level you pick from the list starts with what the host had there in co-op, or else in the single-player game.
+- To go on together from your single-player game: LEVEL, USE THE GAME'S MENU, and then CONTINUE or CHAPTERS in the game's menu.
+- Play style and difficulty belong to the co-op game and hold for both of you. As in single player, the host can switch between
+  NORMAL and HARDCORE later (Esc, OPTIONS, GAME OPTIONS), and RANGER stays. Your single-player games keep their own.
 - The friend's game saves nothing during co-op. What the friend carries is kept with the host's checkpoints, in the files ending
   in .kit in the host's metro_coop folder.
 

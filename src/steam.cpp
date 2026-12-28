@@ -264,6 +264,7 @@ static void refresh_lobby() {
         const int state = atoi(SteamAPI_ISteamMatchmaking_GetLobbyData(g_match, g_id, "state"));
         g_lobby.state = state >= SteamLobby::Open && state <= SteamLobby::Running ? (SteamLobby::State)state : SteamLobby::Open;
         g_lobby.pick = SteamAPI_ISteamMatchmaking_GetLobbyData(g_match, g_id, "pick");
+        g_lobby.rules = SteamAPI_ISteamMatchmaking_GetLobbyData(g_match, g_id, "rules");
         g_lobby.revive = *SteamAPI_ISteamMatchmaking_GetLobbyData(g_match, g_id, "revive") == '1';
         return;
     }
@@ -276,6 +277,7 @@ static void refresh_lobby() {
     g_lobby.state = s.host ? SteamLobby::Running : starting ? SteamLobby::Starting : SteamLobby::Open;
     publish("state", std::to_string(g_lobby.state));
     publish("pick", g_lobby.pick);
+    publish("rules", g_lobby.rules);
     publish("revive", (g_lobby.revive = s.revive) ? "1" : "0");
 }
 
@@ -494,9 +496,9 @@ void steam_leave_lobby() {
 void steam_set_ready(bool ready) {
     later([=] { if (g_id) SteamAPI_ISteamMatchmaking_SetLobbyMemberData(g_match, g_id, "ready", ready ? "1" : "0"); });
 }
-void steam_set_pick(const std::string& text) {
+void steam_set_pick(const std::string& text, const std::string& rules) {
     later([=] {
-        if (g_lobby.host) g_lobby.pick = text;
+        if (g_lobby.host) g_lobby.pick = text, g_lobby.rules = rules;
     });
 }
 void steam_invite(uint64_t friend_id) {

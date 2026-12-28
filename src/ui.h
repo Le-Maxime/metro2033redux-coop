@@ -14,9 +14,12 @@ void ui_press_key(uint32_t key, uint32_t ms, uint32_t delay_ms = 0);
 // Tests ("@mouse <x> <y>"): moves the menu's cursor to this pixel.
 void ui_move_mouse(float x, float y);
 
-// The save written last: the game's own checkpoint ("auto_save"), one from hosting ("coop_auto_save") or the state when
-// hosting began ("coop_session").
+// The co-op save written last: a checkpoint or a level's end ("coop_auto_save"), or the state when hosting began ("coop_session").
 std::string ui_newest_save();
+// Whether the game has this save, without the "2033_" in front ("coop_l04_riga.player").
+bool ui_save_there(const std::string& name);
+// A save is being written: the ini keeps the difficulty with it, for the menu.
+void ui_rules_of_save(const char* name);
 
 // The title the game shows for a level: "BOURBON" for "l04_riga".
 std::string ui_level_name(const std::string& id);
