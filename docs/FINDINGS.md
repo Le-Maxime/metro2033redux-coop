@@ -1062,6 +1062,11 @@ back to both.
 - The same kind of trigger for the torch (`triggers/player/torch`, vtable RVA 0xBC2DF8) waits in the list +0x13F8 (count u16 +0x1402) of the player's body and is told by RVA 0x411D68 (trigger+0x68, on);
   its input `check` (0x411ED8) makes the player tell all of them again (vtbl+0x1248). In level scripts, a rat, a cocoon and spiders of `l32_cave`, either player's light counts now: on with the first, off with the
   last. Lit = bit 6 at +0x20 of the lamp (`player_torch` vtbl+0x750, +0x480). Checked with the spiders and the rat, eight changes in a row (`l32_cave` 750E, 1A24).
+- `triggers/entity/health threshold` (vtable RVA 0xBBC148) puts block+0x90 into the list +0x390 (count u16 +0x39A) of the body it watches, by RVA 0x40A298 (out again 0x40A324), and keeps
+  that body's health (+0x308) at block+0xE4. Every hit on a body goes through its list (0x21EBC0), and 0x40A080 compares: block+0xD8 is the limit (0.3 unless set; 0.2 in `l00`), +0xE0 = 0 "below", 1 "above";
+  "Begin" is block+0x20. Two last stands wait for it so that they end before the player dies, `l00_intro` (FE80/77) and `l36_ostankino` (1D53/81), or else after their time. The host's copy now
+  hears the hits on both bodies there, not in the scripts of the player's own body. Verified in `l00`: a fall that left the partner 0.11 started the end scene in the same moment, and the
+  health was 1 again; one that left 0.23 did not. Without the hook the partner stood there with 0.07 for 24 more seconds, until the time was up.
 - An `input` block without links that has byte +0xD4 = 0 swallows its key (action id at +0xD0): scripts take jump, crouch,
   sprint and others away with it. The level offers a key to the list in g_level vtbl+0x148 (RVA 0x3D2F30), before the player
   gets it. The client runs the triggers of a level's scripts but not their actions, so a zone in `l19_defence` (E0A) took five
@@ -1573,9 +1578,11 @@ one can take it too. What a player leaves behind exists once and can be handed o
 - Each new body of a player ends with `g_game_difficulty <number 300>` (0x1DB140), or with 1 if the engine does not find the player's slot by the body (0x6B78F0), as in the next level after
   a co-op level. The statistics of a joiner begin with 1. So a joining partner brought another difficulty into the host's game, the next level fell back to 1, and the partner's own
   setting became 1 for good, as the MP flag is not set yet at that moment.
-- Saves and `.player` files hold the play style (`_survival_mode`), not the difficulty: a save made on 2 went on with the 0 that had been set in the main menu.
+- Saves and `.player` files hold the play style (`_survival_mode`), not the difficulty: a save made on 4 went on with the 1 that had been set in the main menu (verified in single player, with and
+  without the mod's hook). Number 300 starts at 1 for every new player slot, so without the hook a save loaded right after the start of the game went on with 1 although `user.cfg` said 2, and the setting
+  became 1 as well. Seen with a stand-in for Steam; whether Steam's own statistics change that is unknown.
 - The mod: from `@own_saves`, `@net_host` or `connect` until the main menu is back, the command changes the byte only, and the one that a new body sends gets the co-op game's
-  own difficulty. In the main menu that one gets the setting. The host tells byte and style once a second (message 30), the partner's game takes them over, and the ini keeps them
+  own difficulty. Without a co-op game that one gets the setting, so nothing but the player changes it. The host tells byte and style once a second (message 30), the partner's game takes them over, and the ini keeps them
   with each co-op save. Checked with another setting than the co-op game's: a new game, the next level, a death, a change by the host and a death after it, leaving,
   LAST CHECKPOINT, both games closed in the middle.
 

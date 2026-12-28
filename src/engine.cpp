@@ -504,7 +504,8 @@ static uint64_t __fastcall save_file_hook(void* mgr, uint8_t** name) {
 // "connect" until the main menu is back.
 // The difficulty: the game keeps the player's in one setting for everything (the value of the command "g_game_difficulty", goes into user.cfg). Each new
 // body of a player sends that command with number 300 of the player's statistics, or with 1 where the engine does not find the player, as in the next
-// level of a co-op game. So a partner brought theirs into the host's game and went home with 1.
+// level of a co-op game. So a partner brought theirs into the host's game and went home with 1. Outside of co-op the command gets the setting: the number
+// is 1 after a start of the game, and a save that was loaded then went on with 1.
 static void own_game_begins() { if (!own_game()) g_own_difficulty = ((uint8_t*)GetModuleHandleA(nullptr))[0xFD51EB]; }  // a "g_game_difficulty" may follow
 using difficulty_t = void(__fastcall*)(void*, const char*);
 static difficulty_t g_difficulty_orig = nullptr;
@@ -6158,6 +6159,19 @@ static uint64_t __fastcall close_start_hook(uint8_t* trigger, void** object) {
         for (uint8_t* b : {me, p}) close_list(b, trigger, object, true);
     return r;
 }
+// RVA 0x40A298 and 0x40A324 ("health threshold", handle** whom): it begins and stops to hear the hits on a body. In a script of the level "the player" is
+// either of the two: the last stands of l00 and l36 end when somebody is badly hurt, who would die there otherwise.
+static close_t g_health_start_orig = nullptr, g_health_stop_orig = nullptr;
+static uint64_t __fastcall health_start_hook(uint8_t* trigger, void** whom) {
+    uint8_t *g = *(uint8_t**)(trigger + 0x10), *of = *(uint8_t**)(g + 0x58), *p = engine_hosting() ? partner_entity() : nullptr;
+    const int kind = p && of && !is_player(of) && class_of(trigger) == 0xBBC148 && *whom && *(uint8_t**)*whom == controlled() + 0xA0 ? script_kind(g) : SCRIPT_BODY;
+    if (kind == SCRIPT_PLAIN || kind == SCRIPT_SCENE) g_health_start_orig(trigger, (void**)(p + 0xA0));  // the host's comes last: the trigger remembers one value
+    return g_health_start_orig(trigger, whom);
+}
+static uint64_t __fastcall health_stop_hook(uint8_t* trigger, void** whom) {
+    if (uint8_t* p = engine_hosting() ? partner_entity() : nullptr) g_health_stop_orig(trigger, (void**)(p + 0xA0));
+    return g_health_stop_orig(trigger, whom);
+}
 // RVA 0x473E4C (trigger + 0x88, squares of its distance to a player before (-1 = none yet) and now): somebody came close or went away.
 // Where both wait, only the first who comes and the last who goes count.
 using close_fires_t = void(__fastcall*)(uint8_t*, float, float);
@@ -9435,7 +9449,10 @@ static void install_netframe_counter() {
         memcmp(exe + 0x40DCC4, "\x48\x89\x5C\x24\x08\x48\x89\x74\x24\x20\x57", 11) != 0 || memcmp(exe + 0x222290, "\x48\x89\x5C\x24\x10\x48\x89\x74\x24\x18", 10) != 0 ||
         MH_CreateHook(exe + 0x40DCC4, (LPVOID)&close_start_hook, (LPVOID*)&g_close_start_orig) != MH_OK || MH_EnableHook(exe + 0x40DCC4) != MH_OK ||
         memcmp(exe + 0x473E4C, "\x48\x83\xEC\x28\x0F\x57\xDB\x0F\x2F\xCB", 10) != 0 ||
-        MH_CreateHook(exe + 0x473E4C, (LPVOID)&close_fires_hook, (LPVOID*)&g_close_fires_orig) != MH_OK || MH_EnableHook(exe + 0x473E4C) != MH_OK)
+        MH_CreateHook(exe + 0x473E4C, (LPVOID)&close_fires_hook, (LPVOID*)&g_close_fires_orig) != MH_OK || MH_EnableHook(exe + 0x473E4C) != MH_OK ||
+        memcmp(exe + 0x40A298, "\x40\x53\x48\x83\xEC\x20\x48\x8B\xD9\x48\x8B\xCA", 12) != 0 || memcmp(exe + 0x40A324, "\x40\x53\x48\x83\xEC\x20\x48\x8B\xD9\x48\x8B\xCA", 12) != 0 ||
+        MH_CreateHook(exe + 0x40A298, (LPVOID)&health_start_hook, (LPVOID*)&g_health_start_orig) != MH_OK || MH_EnableHook(exe + 0x40A298) != MH_OK ||
+        MH_CreateHook(exe + 0x40A324, (LPVOID)&health_stop_hook, (LPVOID*)&g_health_stop_orig) != MH_OK || MH_EnableHook(exe + 0x40A324) != MH_OK)
         LOG_ERROR("engine: player trigger hooks failed: demons don't grab the partner");
     if (memcmp(exe + 0x4A3C6C, "\x48\x83\xEC\x28\x0F\x2F\x49\x58\x8A\x41\x5C", 11) != 0 ||
         MH_CreateHook(exe + 0x4A3C6C, (LPVOID)&stir_hook, (LPVOID*)&g_stir_orig) != MH_OK || MH_EnableHook(exe + 0x4A3C6C) != MH_OK)
