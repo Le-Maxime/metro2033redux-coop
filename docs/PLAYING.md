@@ -66,6 +66,7 @@ While you play
   whoever is shot goes down instead. An arrow and the distance show the way. Hold the use key (E, X on a gamepad) beside your
   partner for 4 seconds and they are up again. On the ground you can still look around, shoot and reload. After 30 seconds without
   help, or when you are both down, it is back to the checkpoint. Bad air, deep water, pits and scenes of the story kill as before.
+  Nobody goes down while a creature carries them off or a scene has hold of them.
 - F8, or GO TO MY PARTNER in the co-op menu, takes you to the other one. Use it when you are stuck, or behind a door that has
   closed.
 - To stop: F7, LEAVE THE SESSION, or quit in the game's pause menu. When the host leaves, the session ends for both.

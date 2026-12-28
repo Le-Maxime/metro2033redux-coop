@@ -186,7 +186,7 @@ too often. Offsets from the entity:
 
 | offset | content |
 |---|---|
-| +0x34 | middle of its box (3 floats); the box of a zone can be metres away from the zone's own place |
+| +0x34, +0x40 | middle of the ball around it (3 floats) and that ball's radius; the ball of a zone can be metres away from the zone's own place |
 | +0xA0 | its handle object |
 | +0xC0 | 4×4 matrix, translation at +0xF0; set with vtbl+0x190(entity, matrix, 0) |
 | +0x100, +0x110 | visual, name |
@@ -656,8 +656,12 @@ The host can choose in the menu that a deadly hit does not kill (`revive` in the
 use key beside them for 4 s. After 30 s without help, or when the second one is shot too, both go back to the checkpoint as in 3.3.
 - RVA 0x224360 decides a death: health at or below 0 becomes 0.01, then 0x6D4F10 (entity, hit, died = 1) queues it, on the host only. The mod answers 0 there instead. Only
   the host's game has that moment, for either player, so the host keeps the state and tells it in message 30, ten times a second while somebody is down. A client asks for help the same way.
-- Deaths without a hit stay deaths: bad air, water, pits and scenes go through `player_dead_by_*` and `show death menu`. The same while a script or a monster holds the
-  player's camera, because its script would go on for one who lies elsewhere.
+- Deaths without a hit stay deaths: bad air, water, pits and scenes go through `player_dead_by_*` and `show death menu`.
+- While a script or a creature holds the player's camera (a demon carries them, a lurker pulls them into its hole, a scene drags them), nobody goes down: the script would go on for one who lies elsewhere. A blow weaker than 1, all
+  of a healthy player's health, then takes all but 0.01, and the player stands there again when the script lets go. A stronger one kills as in single player. Blows of scripts have their strength at block+0xCC. In the 27 levels 98 scripts
+  take the view and strike: 0.1 to 0.7 is damage, 1 to 1000 is meant to kill (but for the falling floors, which protect the player from their own blow), and no fight that the player loses ends with a weak blow (derived from the scripts).
+  Checked in `l21_nazi_outpost` with either player at 0.1 when the demon lets go for 0.2: alive, on their feet, nobody down. At 0.1 before the grab the demon has a deadly scene of its own, and that one kills as in single player.
+  The same with the nosalises of `l12_ghosts`: whoever fights them off stands again, whoever does not dies.
 - Each game keeps its own player's health at 0.01, the copy follows. Who gets up has 0.35 and cannot be hurt for 3 s.
 - Enemies let go of a player whose team (entity+0x321) is 0, that is nobody's enemy. The host sets that byte, as the minds run there only; the two of its players are team 2.
 - Keys go through 0x273CA0 (8.3). Who is down can look around, use the gun, reload, change guns, filter, mask and lamp, and open the menus. Walking is asked for by 0x276C10
@@ -671,7 +675,8 @@ use key beside them for 4 s. After 30 s without help, or when the second one is 
 - Checked in `l16_frontline` and `l19_defence`: either player down and helped; the partner down, nobody comes, both back 16 s later; both shot within 5 s by soldiers; the partner down at gun 213
   gets off it, lies behind it, is helped up, takes the gun again and leaves it with the use key; either player hanging on ladder 303 drops to the floor and is helped up; a checkpoint while the partner lies there. The partner lies there and: a camera scene
   begins (`l14_cursed` 5601, `l30_darkstar` 7200), the level changes, it leaves and joins again. The host lies there and the partner leaves: back to the checkpoint, where the partner joins again. On the trolley of
-  `l17_trolley_combat` nobody helps: both back after 30 s.
+  `l17_trolley_combat` nobody helps: both back after 30 s. On the moving railcar of `l03_chase` and in the jeep of `l28_driving` the partner goes down in the seat, the host helps from the
+  own seat, the ride goes on; the second time nobody helps, and both sit in it again.
 
 ## 4. Loading in step (verified)
 
@@ -741,7 +746,9 @@ level's long effects, but no short sounds and effects. The host sends the action
   5 s of game time after the log line `total : gamesave` (timed call 0x675660), and never if the player is dead by then. While
   a save waits for that, the next one is refused. State at save manager+0x1D90: 1 make, 2 pack, 3 wait, 4 write (RVA 0x6753F0, name
   at +0x1D98 with `2033_` in front), 5 to 7 load. The engine also refuses while the player chokes ("'player' rejects the save"): the player's vtbl+0x280 (RVA 0x1E74D0) says no
-  when it stands in gas and its filter lasts less than the limit at RVA 0xF2E178. That asks the host's player only.
+  when it stands in gas and its filter lasts less than the limit at RVA 0xF2E178. That asks the host's player
+  only. A checkpoint written while the partner chokes would bring them back to where they die (derived). So the partner's game tells the host whether its player chokes, and the host's game refuses the save for
+  either (checked in `l09_dead_city_1`: saved, refused while the partner has no air, saved again).
 - When a level's end leads into the next level, the game writes `auto_save` as a copy of that level's `.player` file (it begins
   with "artm", a full save with "DEZP"). `gameload` starts the level anew from it, without the log line `load save bin`. The start script of a level can do the same
   (`l00_intro`, 0.1 s after the start).
@@ -971,6 +978,11 @@ joiner.
   in the platform's axes. A save keeps it (`_platform`, `_connected2platform`).
 - Each game puts only its own body on the platform; the copy of the other one must not hang there, or it ignores the network (2.2). A new
   body, or one that joins during the ride, was put on by no script, so the mod does it when the host is on a platform within 5 m.
+- A train of two wagons has a platform in each (`l32_cave` 616: 5CD and 5CE; `l33_d6` 521: 202 and 120, 4027: 5CD and 5CE), and the script puts its one player on that of the zone they
+  come into. With a player in each wagon both zones fired, both players ended up on the platform that came last, and the one in the other wagon fell through its floor. So each game now
+  goes by the zones its own player is in. Verified in `l32_cave` with the partner in the first wagon and the host in the second (5CD and 5CE, 0.09 m apart between the games during the ride), and
+  in `l33_d6` with one player who goes to the other wagon and back while the other one stays: the partner, then the host. Whoever is in the other wagon is not fetched, and a wall that closes behind
+  one of the wagons closes for both.
 - Both games run the same train up to 100 ms apart, and the other player's copy is 150 ms late in the world's axes: on the trolley of `l18`
   (5.3 m/s) the host's copy hung 1.06 m behind (median), the partner's 0.51 m, and both ran on the spot. Message 20 tells the
   place in the axes of what the player rides, 30 times a second while it changes. Now the median is 0.01 m, also on the handcar of
@@ -1138,8 +1150,18 @@ always the host.
   last squared distance, squared distance to fire at), which every living body checks in each frame (0x21E250). It works on the
   partner's body too, so the mod only gives the script the player it belongs to. Scripts that never hold a player: 2.5.
 - Demons (`l09`, `l21`, `l24`; scripts of about 110 blocks) wait like that, at 30 m and at 3 m. They lift the player, carry them 7 to
-  14 s and drop them, for 0.4 of the player's health in all. The mother of `l09_dead_city_1` (D29) wakes only while the host is in her zone
+  14 s and drop them, for 0.4 of the player's health in all. While they carry, the script makes the player immortal; only the first blow and the landing (block 40, 0.2) hurt. The mother of `l09_dead_city_1` (D29) wakes only while the host is in her zone
   C034 and comes within 2 m, or hits her; then she goes for both players.
+- **Where a demon lets go** (verified on `l21_nazi_outpost`): `actions/entity/move2cover` (class vtable RVA 0xBB3878; its slot 0x1A8 = RVA 0x4006F0 (block, handle** what, matrix*) finds the place and answers 1 or 0) puts a dummy at the
+  nearest point of the level's cover table: first a point of the way (type 0) within 10 m, on "failed" one where enemies appear (type 13) within 30 m. The prey goes where the dummy is. In block: least and greatest distance +0xD8 and
+  +0xDC, type +0xE0. In single player the demon flies to one of two perches of that square, where no type 0 is near, so it always takes the second kind (16 drops, all on the ground). With two players it also flies elsewhere, beside points
+  of type 0 that hang in the air: 87 of 87 around that square do. The partner was let go 20 m up and died, three times of three after a load. Those points are for others: the roof demon of the same level (FD2A) begins its
+  scripted deadly fall there (motion `fall_20m`), and in `l24_alley`, where all 16 hang in the air too, they are edges: its script waits for the mark `tag_move_player` in the landing motion and sets the prey down 4 m further, on the
+  ground. In `l09_dead_city_1` they lie on the ground, and the demons of the square have the script of that level. So the mod asks the physics (8.2) for a floor where such a script has a second kind to try and no such mark; without a
+  floor it goes on as if nothing was found. When a search with no other way finds nothing at all, the prey comes down where it was taken. Checked with both players as prey: 10 of 10 on the ground in `l21`, the climb in `l24` as in the story.
+- **Whose grab it is.** A demon's script puts `death protection` and `disable save` on its prey and strikes a quarter of a second later; only that blow leads to the hold on the camera. Between the two the demon once turned to the other
+  player: the host was protected, the partner was struck and carried, and a weak blow killed them. While one of the two is switched on, the script now stays with the player it began with (they end 3 s and 5 to 14 s later).
+- The cover table: manager at RVA 0xF46B30, covers +0 (0x40 bytes each: place +0x10, number of the kind +0x3C), count +0xA; kinds +0x28D0 (0x70 bytes each: name +0xC, type +0x60), count +0x28DA. Search 0x73A0D0.
 - Seen: nosalis (`l12_ghosts`, more than 40 grabs of the partner, some fought off, some deadly), lurker hole (`l19` 9F03),
   anomaly (`l33` DF5B), falling floor (`l09` 7601 and 7603), the demons of `l21_nazi_outpost`, the mother of `l09`, watchmen (`l36`),
   a librarian (`l27` 5200: a blow while the victim has less than 0.3 of its health left, and only where there is room for the scene; the partner fought free).
@@ -1285,15 +1307,17 @@ player saw a body in front of the wheel that let its arms hang.
   fire only once, at a place where the other one has not been since that trigger waits. For that the host keeps a point every 5 m of both ways. Without the second condition the one who
   comes after set off old weather and sound zones, and in `l24_alley` the players changed places (each game decided for itself then).
 - Checked with the partner alone in front, zone by zone: `l16_frontline` and `l24_alley`. People speak, enemies wake, checkpoints are written at the partner's place, the host is brought along, and after a
-  death both stand where the partner was.
-- **The way out** (signal `nextlevel`, 14 triggers in the 27 levels) waits until both are within 10 m or in the zone, 20 s at most. Whoever walks on beyond it ends the wait at once: there may be no floor.
-  **A lift or a train** (a zone that leads to `platform_attach` without a delay: 6 in `l32_cave`, 8 in `l33_d6`) waits the same way. Whoever steps out again takes it back. Checked with the lift B508 of `l33_d6`, the
-  partner first: the host comes after 5 s, never comes, the partner steps out. Then the train of `l32_cave` (300C, 300E) and the last one of `l33_d6`. A platform that a script attaches later, after a
+  death both stand where the partner was. While that one hangs on a ladder, falls or sits somewhere, a checkpoint is written at the host's place (ladder 303 of `l19_defence`).
+- **The way out** (signal `nextlevel`, 14 triggers in the 27 levels) waits until both are within 10 m or in the zone, 20 s at most by the game's clock, which stands still while somebody has the menu open. Whoever walks on beyond it ends the
+  wait at once: there may be no floor. **A lift or a train** (a zone that leads to `platform_attach` without a delay: 6 in `l32_cave`, 8 in `l33_d6`) waits until both are in such a zone of its script (the last train of `l32` has one in each
+  wagon) or ride it already; 10 m away the doors shut in front of them. After the 20 s the mod puts whoever is still outside right beside the first one. Whoever steps out again takes it back. Checked with the lift B508 of `l33_d6`, the
+  partner first: the host comes after 5 s, never comes, waits 7 m away, the partner steps out; and the host first. Then the train of `l32_cave` (300C, 300E) and the last one of `l33_d6`. A platform that a script attaches later, after a
   `logic/delay`, waits for nobody: when the wagon of `l05_lost_tunnel` falls (2CD), whoever is not on it yet is put on it (checked with the partner on it and the host 12 m before it).
 - **A wall** (`actions/player/restrictor obstacle`, vtable RVA 0xBA7F70, on 0x3F39CC, off 0x3F3A80) is a restrictor with bit 16 set at +0x200. RVA 0x7605F0 then empties its list of bodies (vtbl+0xD70 =
   0x740EB0) and makes its PhysX trigger a solid shape (part +0x110, vtbl+0x110 = 0x7655A0): group 10 instead of 5. The bit is part of a save. In the table at RVA 0xF577E0 (18 by 18 bytes) group 10
   meets group 6 only. It stops the player of that game: the other player's copy walks through it (`l24_alley` AE6, closed for the host, open for the partner; the host sees them pass).
-- So a wall that closes behind a zone stays open in the game of whoever has not come into that zone yet, and a checkpoint written meanwhile holds it open. Checked: `l08_market` 491, `l19_defence` 5A02, `l24_alley` AE6.
+- So a wall that closes behind a zone stays open in the game of whoever has not come into that zone yet, and a checkpoint written meanwhile holds it open. If the partner leaves the game, it still
+  waits for the host. Checked: `l08_market` 491 (also with the partner gone), `l19_defence` 5A02, `l24_alley` AE6.
 - Not every closed wall stops a player, in single player as well: AE6 does from both sides, 550F, 574, 4E6 and B24 of the same level do not. Why is unknown.
 - **Scenes**: `actions/player/attach camera` (vtable RVA 0xBA6708, on 0x3F1D60, off 0x3F1F94; the player +0x68, what the camera hangs on +0xC0) moves the view and not the body. Whoever is much farther from it than
   the other one is taken there first; else their body would stand in the old place when the scene ends.
@@ -1302,8 +1326,8 @@ player saw a body in front of the wheel that let its arms hang.
   player+0xF78. A save keeps all that but not the block, so after a death back into a scene the host was in it again and the partner stood beside it. The mod finds the blocks by those two links and gives
   them to whoever joins (checked in `l16_frontline` and `l36_ostankino`).
 - **Guides**: a person who leads the player (`actions/ai/lead`, 7 in the story scripts: Bourbon, Khan, Miller) has a task (vtable RVA 0xB92638, each frame 0x4D3120) with a link to who follows at +0x58, the goal at +0x68,
-  the distance from which that one counts as left behind at +0xA4 (9.1 m for Bourbon in `l05_lost_tunnel`) and the script block at +0xF8. The link now goes to whoever is nearer. Checked with the partner alone behind
-  them: Bourbon (`l05`), Khan (`l12`). What the distance changes is unknown (bits of +0x9FC of the body): Bourbon walked on for 100 m with nobody behind him. `actions/ai/follow` (Khan in `l14`, a train in `l15`) stays
+  the distance from which that one counts as left behind at +0xA4 (9.1 m for Bourbon in `l05_lost_tunnel`) and the script block at +0xF8. The link now goes to whoever is nearer, and back to the host once the partner has left the game. Checked with the partner alone behind
+  them: Bourbon (`l05`), Khan (`l12`); he went on with the host when the partner left halfway. What the distance changes is unknown (bits of +0x9FC of the body): Bourbon walked on for 100 m with nobody behind him. `actions/ai/follow` (Khan in `l14`, a train in `l15`) stays
   the host's.
 
 ## 8. Movement, collision and input
@@ -1321,6 +1345,10 @@ written every frame by 0x1E2250 (verified). player+0x1238, which looked like the
   step is blocked, and two players who leave a shared seat stand on the same spot. The mod makes it an empty function.
 - Derived: the normal filter (RVA 0x7A2B40, then the player's vtbl+0x600 and +0x318) lets bodies of the same team pass and
   treats NPCs as in single player. Both players are team 2.
+- Is there a floor at a place (verified)? The physics world is at RVA 0xFBD8A0, its PhysX 3.3.1 scene at +0xF8. Virtual functions of the scene: +0x2B0 `raycast`, +0x2B8 `sweep`, +0x2C0 `overlap`, +0x308 and +0x310 lock and
+  unlock for reading, +0x318 and +0x320 for writing. The engine leaves the filter of a query to the shapes: what a shape answers to `getQueryFilterData` (its vtbl+0x98) has the collision group in the low bits of the first word (0x80 is
+  set for zones, 0x85, and closed walls, 0x8A). Which groups meet is the table at RVA 0xF577E0 (18 by 18 bytes): a player (6) meets 0, 1, 2, 7, 10, 11, 15 and 16, and passes the volumes of zones (5). A ray that begins inside a wall's volume
+  hits it at distance 0, so the mod leaves out walls as well. From 1 m above to 2 m below a place such a ray says whether a player who is put there stands or falls: 134 places in `l21_nazi_outpost`, 28 in `l09_dead_city_1`.
 
 ### 8.3 Input (verified)
 - The object at RVA 0xFBD7B0 has one byte per key at +0x4AC and a stack of receivers at +0x5D0 (count +0x5DA). The top

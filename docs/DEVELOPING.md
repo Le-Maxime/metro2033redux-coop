@@ -73,6 +73,7 @@ Whatever does not start with `@` goes to the game's console: `map 2033\l01_hunte
 | `@survival 0\|1` | the play style, also in a running level; the difficulty is the game's `g_game_difficulty <n>` |
 | `@nowait` | stop waiting for the partner |
 | `@tohost` | go to the other player (F8) |
+| `@come [spot]` | the same, unless a seat or a scene holds ours, with the word that we were far behind; `spot`: right where they stand, not a step behind |
 | `@steam create`, `join`, `ready`, `invite` | the Steam lobby without the menu; `join` and `invite` take the first friend |
 | `@pass_title` | past the intro video and the title screen |
 | `@finish_load`, `@unpause_all` | after a level load: "press any key", and end every pause |
@@ -85,6 +86,7 @@ Whatever does not start with `@` goes to the game's console: `map 2033\l01_hunte
 | `@revive 0\|1`, `@down 0\|1 [s]` | host: the rule for deadly hits; the host's (0) or the partner's player (1) goes down |
 | `@enemy <creature id> <id>` | host: the creature hunts that player |
 | `@story` | host: log for every zone of the level whether the story hears both players there ([FINDINGS.md](FINDINGS.md) 7.15) |
+| `@floor <x> <y> <z>` | log whether a player who is put there stands or falls |
 | `@run <owner id> <index>/<blocks> on\|off` | run one action, or switch one trigger, as the log names it: `@run 6C01 16/44 on` |
 | `@signal <name>` | send a signal to the level's scripts, for example `gas_off` |
 | `@dump [name]`, `@ids <from> <to>`, `@blocks <text>`, `@tracks`, `@inv <id>`, `@links <id>`, `@slotdump` | log entities, script actions, camera tracks, inventories, player slots |
