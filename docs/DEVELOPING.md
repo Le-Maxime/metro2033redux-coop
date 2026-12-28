@@ -67,7 +67,7 @@ Whatever does not start with `@` goes to the game's console: `map 2033\l01_hunte
 | `@leave` / `@reload` | end the session / host: load the last checkpoint for both |
 | `@lobby [s]` | before a level load: stand still at the start of the level until the partner is in, at most `s` seconds |
 | `@nowait` | stop waiting for the partner |
-| `@tohost` | partner: go to the host (F8) |
+| `@tohost` | go to the other player (F8) |
 | `@steam create`, `join`, `ready`, `invite` | the Steam lobby without the menu; `join` and `invite` take the first friend |
 | `@pass_title` | past the intro video and the title screen |
 | `@finish_load`, `@unpause_all` | after a level load: "press any key", and end every pause |
@@ -79,6 +79,9 @@ Whatever does not start with `@` goes to the game's console: `map 2033\l01_hunte
 | `@teleport <dx> <dy> <dz>`, `@goto <id>`, `@aim <id> [ms]`, `@use <id>`, `@health <v>` | move, turn, use, hurt our own player |
 | `@revive 0\|1`, `@down 0\|1 [s]` | host: the rule for deadly hits; the host's (0) or the partner's player (1) goes down |
 | `@enemy <creature id> <id>` | host: the creature hunts that player |
+| `@story` | host: log for every zone of the level whether the story hears both players there ([FINDINGS.md](FINDINGS.md) 7.15) |
+| `@run <owner id> <index>/<blocks> on\|off` | run one action, or switch one trigger, as the log names it: `@run 6C01 16/44 on` |
+| `@signal <name>` | send a signal to the level's scripts, for example `gas_off` |
 | `@dump [name]`, `@ids <from> <to>`, `@blocks <text>`, `@tracks`, `@inv <id>`, `@links <id>`, `@slotdump` | log entities, script actions, camera tracks, inventories, player slots |
 | `@hexdump`, `@poke`, `@setflag`, `@watch`, `@track` | look at and change memory; described at the code in `src/engine.cpp` |
 

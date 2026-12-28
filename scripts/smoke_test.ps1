@@ -39,6 +39,10 @@ function Slots($line) {  # heartbeat "sN=<id>/<state>/(x,y,z)" -> @{N = @{id; st
 }
 function Beats($dir) { @(Select-String "$dir\metro_coop.log" -Pattern 'heartbeat: .*s1=' | ForEach-Object Line) }
 function Near($a, $b) { $a -and $b -and [math]::Abs($a.x - $b.x) -lt 0.3 -and [math]::Abs($a.z - $b.z) -lt 0.3 }
+function Same($slot) {  # each game writes its lines when it likes, and somebody who walks is elsewhere seconds later: two of the last three have to agree
+    foreach ($h in $hb | Select-Object -Last 3) { foreach ($c in $cb | Select-Object -Last 3) { if (Near (Slots $h)[$slot] (Slots $c)[$slot]) { return $true } } }
+    $false
+}
 
 $hd = LogDir $env:METRO_HOST_DIR; $cd = LogDir $env:METRO_CLIENT_DIR
 $hb = Beats $hd; $cb = Beats $cd
@@ -56,8 +60,8 @@ $checks = [ordered]@{
     'slot 1 linked on both sides'           = $hl[1].st -eq 5 -and $cl[1].st -eq 5 -and $hl[1].id -eq $cl[1].id
     'client controls its body'              = $cb.Count -and $cb[-1] -match "ctl=$($cl[1].id)@"
     'host moved and the client saw it'      = $c0[0] -and @($cb | ForEach-Object { (Slots $_)[0] } | Where-Object { $_ -and [math]::Abs($_.z - $c0[0].z) + [math]::Abs($_.x - $c0[0].x) -gt 0.5 }).Count
-    'slot 0 position equal on both sides'   = Near $hl[0] $cl[0]
-    'slot 1 position equal on both sides'   = Near $hl[1] $cl[1]
+    'slot 0 position equal on both sides'   = Same 0
+    'slot 1 position equal on both sides'   = Same 1
     'no errors in the logs'                 = -not (Select-String "$hd\metro_coop.log", "$cd\metro_coop.log" -Pattern '\[ERROR\]' -Quiet)
     'the client never hosts a game itself'  = -not (Select-String "$cd\metro_coop.log" -Pattern 'hosting again|net_host' -Quiet)
     'the client has the tasks on its map'   = [bool](Select-String "$cd\metro_coop.log" -Pattern 'engine: tasks on our map' -Quiet)

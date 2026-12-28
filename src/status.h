@@ -6,7 +6,7 @@
 
 namespace metro_coop {
 
-constexpr unsigned short kCoopProtocol = 7;  // raise it when two builds of the mod can't play together any more
+constexpr unsigned short kCoopProtocol = 8;  // raise it when two builds of the mod can't play together any more
 
 constexpr int kDownSeconds = 30;  // so long a player lies on the ground until it is over
 

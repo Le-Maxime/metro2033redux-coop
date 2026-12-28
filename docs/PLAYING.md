@@ -40,7 +40,11 @@ Play without Steam's lobby (same network, or by address)
 While you play
 - The host's game runs the story. Both players see the scenes, and both can open doors, cases and lockers, turn wheels, use
   levers and switches, buy and sell in shops, read diaries and pick things up.
-- The story goes on where the host is. When nothing happens, let the host walk ahead.
+- Whoever of you walks ahead sets off the story: people speak, enemies come, a checkpoint is saved. Nobody has to wait for the host.
+- If you are more than 60 m behind when the story goes on, you are brought to the one ahead. As long as nothing new begins, each of
+  you can look around wherever you like.
+- A level ends, and a lift or a train leaves, when you are both there, or 20 seconds after the first of you got there. Whoever is
+  not there yet is taken along.
 - A few doors move both of you. They wait until you stand together.
 - You cannot hurt each other. Your own grenades still hurt you.
 - A monster or a trap grabs the one it catches. Tap the use key (E) to get free, as in the story.
@@ -59,8 +63,8 @@ While you play
   whoever is shot goes down instead. An arrow and the distance show the way. Hold the use key (E, X on a gamepad) beside your
   partner for 4 seconds and they are up again. On the ground you can still look around, shoot and reload. After 30 seconds without
   help, or when you are both down, it is back to the checkpoint. Bad air, deep water, pits and scenes of the story kill as before.
-- Friend: F8, or GO TO MY PARTNER in the co-op menu, takes you to the host. Use it when you are stuck, or behind a door that
-  has closed. It happens by itself when you are more than 60 m away for 6 seconds.
+- F8, or GO TO MY PARTNER in the co-op menu, takes you to the other one. Use it when you are stuck, or behind a door that has
+  closed.
 - To stop: F7, LEAVE THE SESSION, or quit in the game's pause menu. When the host leaves, the session ends for both.
 
 What your friends see

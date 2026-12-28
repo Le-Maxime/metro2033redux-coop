@@ -129,7 +129,7 @@ the game starts from Steam as always, and the mod begins once the game is runnin
 ## Known limits
 
 - Two players. More has not been tried.
-- The story follows the host: a scene that begins when somebody walks into a place waits for the host.
+- In v0.2.1 the story follows the host: a scene that begins when somebody walks into a place waits for the host. The next version changes that, see below.
 - No slow motion. The other player's night vision goggles, map and lighter are not drawn.
 - The test script has played every level for up to 9 minutes and six of them to their end. Expect scripts in the middle of a level that treat
   the partner badly.
@@ -137,14 +137,24 @@ the game starts from Steam as always, and the mod begins once the game is runnin
 - In a checkpoint that v0.2.0 or older has written, doors, switches or guns that the partner had used may no longer work. The next checkpoint
   does not repair them, the next level does.
 
+## Next version
+
+Built and on `main`, not in a release yet. It does not play together with v0.2.1.
+
+- **Either of you leads.** People speak, enemies wake up, scenes begin and checkpoints are written for whoever gets there first. Whoever is more than 60 m behind is brought along,
+  the host too. **F8** takes either player to the other one.
+- **The way out of a level, lifts and trains wait for both**, 20 seconds at most, and tell you so.
+- **A way that closes behind you** closes for each player when that one has come through.
+- **REVIVE**: a scene of the story gets up whoever lies on the ground.
+- Fixed: the partner's game crashed when it left and came back while the host sat in the pause menu.
+
 ## How it is tested
 
 With two copies of the game on one PC and a stand-in for Steam that follows Steam's documentation. Scripts start both copies, steer both
 players and compare the two games: who stands where, what everybody does, carries and hears. Two people on two PCs have played it once,
 for a few minutes: invite, join and loading over Steam worked, and what they saw wrong is fixed since.
 
-v0.2.1 went through the whole round, all 27 levels included, before REVIVE went in. REVIVE then had tests of its own. The whole round on the
-final build is still to be done.
+v0.2.1 went through the whole round, all 27 levels included.
 
 **Something went wrong?** Open an [issue](https://github.com/realblastex/metro2033redux-coop/issues/new/choose): the level, who hosted, what
 happened, and the logs of both players from the folder `metro_coop`. Look through the logs first: they hold folder names of your PC and your

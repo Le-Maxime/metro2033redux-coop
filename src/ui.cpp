@@ -198,8 +198,8 @@ static void __fastcall key_down_hook(uint8_t* input, uint32_t key, uint32_t extr
         g_open = !g_open;
         return;  // the game never sees it
     }
-    if (key == K_F1 + 7 && !g_open && engine_client_in_session()) {  // F8
-        LOG_INFO("hotkey F8: to the host");
+    if (key == K_F1 + 7 && !g_open && coop_status().phase == CoopPhase::Playing) {  // F8
+        LOG_INFO("hotkey F8: to the partner");
         engine_exec("@tohost");
         return;
     }
@@ -706,7 +706,7 @@ static void page_session(const CoopStatus& st) {
     if (lobby) item(5, "WAITING" + dots(), false);
     else if (item(0, "RESUME")) g_open = false;
     if (st.phase == CoopPhase::Waiting && item(1, lobby ? "START WITHOUT PARTNER" : "GO ON WITHOUT WAITING")) { coop_run("@nowait"); g_open = false; }
-    if (!st.host && st.phase == CoopPhase::Playing && item(2, "GO TO MY PARTNER")) { coop_run("@tohost"); g_open = false; }
+    if (st.phase == CoopPhase::Playing && item(2, "GO TO MY PARTNER")) { coop_run("@tohost"); g_open = false; }
     if (invite && item(3, "INVITE FRIENDS")) {
         if (!has_lobby()) steam_create_lobby();  // hosted over LAN / DIRECT IP so far
         go(P_INVITE);
