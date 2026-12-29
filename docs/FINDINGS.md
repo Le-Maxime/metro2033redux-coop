@@ -1003,6 +1003,9 @@ joiner.
   RVA 0xB9F6D8) gives the body's movement controller (player+0x4F8, its physics part at +8) the platform (RVA 0x3910C0; handle at
   physics part+0x90) and hangs the body on it with its place kept; `platform_detach` (0xB9F8E0) is RVA 0x3914F0. The player then walks
   in the platform's axes. A save keeps it (`_platform`, `_connected2platform`).
+- A body on a platform can't be placed freely: vtbl+0x190 (2.1) takes over x and z, but the height stays, and a fall begins anew from there. It also meets nothing but the platform, so whoever comes off a moving one falls for ever. Verified on
+  the trolley C26 of `l18_depot` with jumps 3 m aside and 60 m down, and with F8 after them. So F8 does not bring back a player who has fallen off a platform (v0.5.0). Derived: the body has to be taken off it first (RVA 0x3914F0); the rule
+  below then puts the partner on it again, the host needs the same. No player gets off that trolley by walking or jumping (tried to all four sides).
 - Each game puts only its own body on the platform; the copy of the other one must not hang there, or it ignores the network (2.2). A new
   body, or one that joins during the ride, was put on by no script, so the mod does it when the host is on a platform within 5 m.
 - A train of two wagons has a platform in each (`l32_cave` 616: 5CD and 5CE; `l33_d6` 521: 202 and 120, 4027: 5CD and 5CE), and the script puts its one player on that of the zone they
@@ -1369,7 +1372,10 @@ player saw a body in front of the wheel that let its arms hang.
   their arrival: 1.6 km deep before, 0.02 m from the host now.
 - Only `l18_depot` puts its player on the vehicle itself: `actions/entity/move[M]` (46D, 51), whose "finish" opens `platform_attach` 50 ms later. The move goes to both games, so nobody has to be brought: in the second after such a move the
   host brings nobody. Its copy of the partner still stands at the old place at that moment, 24 m away, and so does the copy of the host in the partner's game. The first version of this rule brought the partner back to that place, and they
-  fell out of the world at every start of `l18`, 770 m deep after 10 s. Verified with the change of level from `l17_trolley_combat`: the partner stands beside the host on the trolley C26 from 0.1 s on.
+  fell out of the world, 770 m deep after 10 s. That took a partner who already waits in the new level when the script runs. The script moves the players 0.1 s after the level's start, the host's wait for the partner begins about then as well,
+  and a few milliseconds decide which comes first. In the other order the script is through before the partner is there, and nothing goes wrong. Verified with the change of level from `l17_trolley_combat`, only in the order that counts: the
+  build before fell in 3 of 4 runs (not with the host held at 20 frames a second: its copy had arrived by then), with this one the partner stood on the trolley C26 beside the host in 4 of 4. `l33_d6` (521, wagon 202) and `l21_nazi_outpost` (312) begin as closely; both go well in that order (one run each, the host held
+  at 20 frames a second).
 - Checked with the lift B508 of `l33_d6`: the other one comes after 5 s, never comes, waits 7 m away; whoever is in it alone steps out; one of two steps out and comes back; one is in it long before Miller, and the other one is left alone
   until it goes. The lift 12C of `l33_d6` over both of its rides, with one player who gets out first on floor 2. The train of `l32_cave` (300C, 300E), at the place where `move_train` puts it, with one player who walks through the wagon, gets
   out and in again; and the last one of `l33_d6`. A platform that a script attaches later, after a `logic/delay`, waits for nobody: when the wagon of `l05_lost_tunnel` falls (2CD), whoever is not on it yet is put on it (checked with the
