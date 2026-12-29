@@ -7,7 +7,7 @@ body:
     attributes:
       label: Version of the mod
       description: It is in the first line of metro_coop.log. Both players need the same one.
-      placeholder: 0.3.0
+      placeholder: 0.5.0
     validations: {required: true}
   - type: input
     id: level

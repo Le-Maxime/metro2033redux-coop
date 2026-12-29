@@ -47,11 +47,13 @@ While you play
 - A level ends, and a lift or a train leaves, when you are both there, or 20 seconds after the first of you got there. Whoever is
   not there yet is taken along.
 - A few doors move both of you. They wait until you stand together.
+- Your partner's name stands above their head. You see it through walls too.
 - You cannot hurt each other. Your own grenades still hurt you.
 - A monster or a trap grabs the one it catches. Tap the use key (E) to get free, as in the story.
 - Lightning, ghosts, falling rocks and pits hit whichever of you is there. Lightning strikes whoever moves or shoots below it, so both of
   you stand still. When a ghost or a pit kills one, both go back to the last checkpoint.
 - Both of you can take an enemy from behind: V kills, E knocks out.
+- On the trolley of Trolley Combat the story puts both of you at the gun. Each of you turns and fires your own.
 - A friend who joins for the first time gets a copy of what the host carries. From then on each of you has your own things. The
   friend keeps them in the next level, and gets back what they had when you go back to a checkpoint.
 - Where the air is bad each of you needs a gas mask and puts it on (G). When the host already wears one, the friend's new body
@@ -100,7 +102,8 @@ If something breaks
 
 Settings (metro_coop.ini in the metro_coop folder)
 - menu_key: F1 to F12 (not F10), if F7 does not suit you.
-- player_name: the name others see in the list of games on the local network. Empty = your Steam name.
+- player_name: the name above your head in your partner's game, and in the list of games on the local network. Empty = your Steam
+  name.
 - discord_status, steam_status: true or false, the same as F7, SETTINGS.
 - revive: true or false, the same as IF ONE DIES in the menu. Only the host's counts.
 - fps_limit: frames per second at most, for example 60. 0 = no limit. Try it when the graphics card gets too hot or the driver

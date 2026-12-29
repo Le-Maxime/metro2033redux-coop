@@ -35,6 +35,8 @@ struct CoopStatus {
     float helped = 0;     // 0 to 1: up again
     float down_off = 0, down_turn = 0;  // the way to the partner on the ground: metres, and how far to the right of where we look (radians)
     bool down_near = false;             // near enough to help
+    std::string partner;                // the other player's name; empty = not known
+    float name_x = -1, name_y = -1;     // where it goes in our picture, above their head: 0 to 1 from the left and from the top; -1 = nowhere
 };
 CoopStatus coop_status();
 

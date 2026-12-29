@@ -1146,8 +1146,9 @@ static void page_leave(const CoopStatus& st) {
 struct Toast { std::string text; uint64_t until; };
 static std::vector<Toast> g_toasts;
 
+static std::string partner_name(const CoopStatus& st) { return partner() && !partner()->name.empty() ? partner()->name : st.partner; }  // empty = not known
 static std::string waiting_line(const CoopStatus& st) {
-    const std::string name = partner() ? partner()->name : "";
+    const std::string name = partner_name(st);
     const std::string other = !name.empty() ? fit(name, 24, 260) : st.host || st.players < 2 ? "PLAYER 2" : "THE HOST";
     if (!g_lobby.host && (st.phase == CoopPhase::Menu || st.phase == CoopPhase::Level)) {
         if (g_lobby.state == SteamLobby::Starting) return "THE HOST IS STARTING THE GAME";
@@ -1184,7 +1185,7 @@ static void draw_down(const CoopStatus& st) {  // somebody lies on the ground
         text(x, y, size, color(kWhite), t, font);
     };
     const std::string left = std::to_string((int)ceilf(st.down_left)) + " SECONDS LEFT";
-    line(548, 30, st.down == 0 ? "YOU ARE DOWN" : (partner() ? fit(partner()->name, 30, 300) : st.host ? "PLAYER 2" : "THE HOST") + " IS DOWN", g_bold);
+    line(548, 30, st.down == 0 ? "YOU ARE DOWN" : (!partner_name(st).empty() ? fit(partner_name(st), 30, 300) : st.host ? "PLAYER 2" : "THE HOST") + " IS DOWN", g_bold);
     line(582, 21, st.helped > 0 ? st.down == 0 ? "YOUR PARTNER IS HELPING YOU" : "KEEP HOLDING" :
                   st.down == 0 ? left : st.down_near ? "HOLD " + use_key(pad) + " TO HELP" : std::to_string((int)st.down_off) + " M AWAY,  " + left, g_medium);
     box(mid - 130, 614, 260, 7, color(kBlack, .75f));
@@ -1194,8 +1195,16 @@ static void draw_down(const CoopStatus& st) {  // somebody lies on the ground
     g_dl->AddTriangleFilled(from_middle(152, 0), from_middle(126, .13f), from_middle(126, -.13f), color(kRed));
 }
 
+static void draw_name(const CoopStatus& st) {  // the partner's, above their head
+    const std::string name = partner_name(st), t = !name.empty() ? fit(name, 20, 260) : st.host ? "PLAYER 2" : "THE HOST";
+    const float x = st.name_x * g_wide - text_width(20, t) / 2, y = st.name_y * g_view_h / g_scale - 22;
+    text(x + 1.5f, y + 1.5f, 20, color(0, .7f), t);
+    text(x, y, 20, color(kWhite, .9f), t);
+}
+
 static void draw_messages(const CoopStatus& st) {
     const uint64_t now = GetTickCount64();
+    if (st.name_x >= 0 && !g_open) draw_name(st);
     if (st.down >= 0 && !g_open) draw_down(st);
     if (st.phase == CoopPhase::Menu && !g_open && !at<uint8_t>(g_exe, kVideoPlays)) {  // same height and look as the game's own "Esc QUIT GAME" on the right
         float x = 77;
@@ -1419,7 +1428,7 @@ static uint64_t __fastcall present_hook(uint8_t* renderer) {
     track(st);
     ID3D11Texture2D* back = nullptr;
     static bool was_open = false;  // one frame more after closing: draw() sets the menu back to its first page then
-    const bool visible = g_open || was_open || !g_toasts.empty() || st.phase == CoopPhase::Menu || !waiting_line(st).empty() || no_level() || st.down >= 0;
+    const bool visible = g_open || was_open || !g_toasts.empty() || st.phase == CoopPhase::Menu || !waiting_line(st).empty() || no_level() || st.down >= 0 || st.name_x >= 0;
     was_open = g_open;
     // the back buffer is asked for every frame, so nothing of ours is in the way when the game resizes its window
     if (visible && SUCCEEDED(chain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&back))) {

@@ -44,7 +44,7 @@ controls, `p` its parent, `h` its health.
 
 | key | default | meaning |
 |---|---|---|
-| `player_name` | empty | your name in the list of games on the local network; empty = your Steam name |
+| `player_name` | empty | your name above your head in the other game and in the list of games on the local network; empty = your Steam name |
 | `menu_key` | F7 | F1 to F12, not F10 (the game uses it) |
 | `discord_status`, `steam_status` | true | whether Discord and Steam show friends what you play; the same as F7, SETTINGS |
 | `revive` | false | the host's rule: who is shot goes down and can be helped up; the same as IF ONE DIES in the menu |

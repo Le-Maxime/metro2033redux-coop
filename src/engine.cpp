@@ -3,6 +3,7 @@
 //   GetConsole RVA 0x667E40  console* GetConsole()                  - global at RVA 0xFBD770
 //   console->vtbl[0x40/8](console, const char* cmd)                 - execute command string (used for "-map"/"-server")
 #include "engine.h"
+#include "lan.h"
 #include "limbs.h"
 #include "logger.h"
 #include "status.h"
@@ -90,6 +91,7 @@ static std::atomic<uint64_t> g_lead_at{0};           // when that was
 struct Step { float at[3]; uint64_t when; };
 static std::vector<Step> g_trail[2];                 // host: where the host and the partner have been, a point every 5 m (g_act_mtx)
 static uint8_t* parent_of(uint8_t* e);
+static uint8_t* seat_of_both(uint8_t* e);
 static uint8_t* platform_of(uint8_t* player);
 static void walls_in_save(bool open);
 static bool is_kit(uint8_t* e);
@@ -169,7 +171,7 @@ static void tracks_dump(bool raw);
 static void key_run_remote(const std::string& args);  // "@key_press <owner id hex> <count> <index> <class rva hex> <action hex> <1|2>"
 static void own_command(const std::string& args);  // "@own <owner id hex> <count> <class rva hex> <0 host|1 client|-1 nobody|-2 and as before>"
 static void link_command(const std::string& args);  // "@link <owner id hex> <count> <index> <class rva hex> <offset hex>"
-static void shot_command(const std::string& args);  // "@shot <mounted gun's id hex> <rounds left> <position, direction, spread: 7 floats as hex>"
+static void shot_command(const std::string& args);  // "@shot <mounted gun's id hex> <rounds left> <position, direction, spread: 7 floats as hex>", as in Shot
 static void give_command(const std::string& args);  // "@give <entity id hex> <times> <flag> <item+0xAA..0xB1 hex>"
 static void take_command(const std::string& args);  // "@take <entity id hex> <by: 0 the host | 1 the partner | 2 nobody> <flag> <both>", see struct Take
 static void act_run_local(const std::string& args);  // "@act <slot code> <owner id hex> <count> <index> <class rva hex> <age ms> [1 = don't wait for the animation]"
@@ -554,6 +556,7 @@ static uint64_t __fastcall player_file_hook(void* mgr, uint8_t** name, const cha
 using no_save_t = bool(__fastcall*)(uint8_t*);
 static no_save_t g_no_save_orig = nullptr;
 static std::atomic<bool> g_chokes{false}, g_partner_chokes{false};
+static std::atomic<uint8_t> g_camera{0}, g_partner_camera{0};  // who holds it, see camera_held; told the same way
 static bool __fastcall no_save_hook(uint8_t* player) { return g_no_save_orig(player) || (g_partner_chokes && engine_hosting() && partner_entity()); }
 // Scenery (+0x10C & 0x400) comes out of a save as it was when its level began: in single player, too, a lamp that a script or a hand
 // has switched and smoke that a script has started are in their first state after loading. The partner has to see ours, so its save
@@ -632,6 +635,15 @@ static void* __fastcall script_block_hook(uint16_t entity, void* name, uint16_t 
     if (!block && !silent) LOG_INFO("engine: loading without the script call of missing entity " + std::to_string(entity));
     return block;
 }
+// RVA 0x6E5860 (stream, call) writes a timed call of an entity into a save, or an empty one if the engine never saves that entity (vtbl+0xB80). The same for
+// what a checkpoint leaves out: a sound that still waited on the partner's body was a call of a missing entity, and the host crashed at every load (AV 0x6E577E).
+using entity_call_t = uint64_t(__fastcall*)(void*, const uint64_t*);
+static entity_call_t g_entity_call_orig = nullptr;
+static uint64_t __fastcall entity_call_hook(void* stream, const uint64_t* call) {
+    static const uint64_t none[2] = {};
+    uint8_t* e = (uint8_t*)(call[0] & 0x7FFFFFFFFFFFFFFC);  // the lowest two bits and the highest say what kind of call it is
+    return g_entity_call_orig(stream, g_saving && e && save_decide(e) == 1 ? none : call);
+}
 static uintptr_t __fastcall save_hook(void* mgr, const char* name) {
     uint8_t mp = g_mp_flag ? *g_mp_flag : 0;
     // A joiner's game is a copy of the host's world: its saves would replace the player's own progress with an
@@ -641,8 +653,8 @@ static uintptr_t __fastcall save_hook(void* mgr, const char* name) {
         return 0;
     }
     if (own_game() && name && !strcmp(name, "auto_save")) name = "coop_auto_save";
-    down_up("a checkpoint");  // the save would hold a player without health whom nobody attacks
     int busy = *(int*)((uint8_t*)mgr + 0x1D90);  // RVA 0x672130 drops a request while it is
+    if (uint8_t* me = controlled(); !busy && me && !(g_no_save_orig && no_save_hook(me))) down_up("a checkpoint");  // the save would hold a player without health whom nobody attacks
     LOG_INFO(std::string("engine: save '") + (name ? name : "?") + "' mp=" + std::to_string(mp) + " state=" + std::to_string(busy));
     return g_save_orig(mgr, name);
 }
@@ -742,6 +754,12 @@ static void reader_lock_rule(uint8_t* exe) {
     if (!code_patch(exe + 0x1387B6, orig, code, sizeof(code))) LOG_ERROR("engine: reader lock: bytes differ");
 }
 
+// The queue every hit goes through in MP mode (hit_send_hook) takes hits on creatures and on what physics moves by itself, and asks each thing for that (RVA
+// 0x221AD0, only there). Hits on all else were lost, also for the scripts: no number of shots stopped the pursuers' vehicles in l17, which an animation moves.
+static void hit_things_rule(uint8_t* exe) {
+    if (!code_patch(exe + 0x221AD0, "\x40\x53\x48\x83\xEC\x20", "\xB8\x01\x00\x00\x00\xC3", 6)) LOG_ERROR("engine: hits on things: bytes differ");  // return 1
+}
+
 static void install_save_hook() {
     static bool done = false;
     uint8_t* exe = (uint8_t*)GetModuleHandleA(nullptr);
@@ -791,12 +809,16 @@ static void install_save_hook() {
     reader_lock_rule(exe);
     send_rate_rule(exe);
     lamp_save_rule(exe);
+    hit_things_rule(exe);
     // A player who died threw out the two best guns, as soldiers do (RVA 0x1E2CB0, players only). The partner comes back and keeps its things.
     if (!code_patch(exe + 0x1E2CB0, "\x40\x55\x56", "\xC3\x55\x56", 3)) LOG_ERROR("engine: guns of the dead partner: bytes differ");
     if (memcmp(exe + 0x7531B0, "\x40\x56\x57\x41\x57\xB8\x10\x11\x00\x00", 10) != 0 ||
         MH_CreateHook(exe + 0x7531B0, (LPVOID)&script_block_hook, (LPVOID*)&g_script_block_orig) != MH_OK ||
         MH_EnableHook(exe + 0x7531B0) != MH_OK)
         LOG_ERROR("engine: script block hook failed");
+    if (memcmp(exe + 0x6E5860, "\x48\x89\x5C\x24\x10\x48\x89\x74\x24\x18\x48\x89\x7C\x24\x20\x41\x56\x48\x83\xEC\x50", 21) != 0 ||
+        MH_CreateHook(exe + 0x6E5860, (LPVOID)&entity_call_hook, (LPVOID*)&g_entity_call_orig) != MH_OK || MH_EnableHook(exe + 0x6E5860) != MH_OK)
+        LOG_ERROR("engine: entity call hook failed: a checkpoint may not load again");
     bool ok = MH_CreateHook(fn, (LPVOID)&save_hook, (LPVOID*)&g_save_orig) == MH_OK && MH_EnableHook(fn) == MH_OK;
     char b[96];
     snprintf(b, sizeof(b), "engine: save hook at RVA 0x%llX %s", (unsigned long long)((uint8_t*)fn - exe), ok ? "ok" : "FAILED");
@@ -1372,6 +1394,7 @@ static void from_axes(const uint8_t* vehicle, const float* in, float* out) {
 
 static uint8_t* g_carried = nullptr;  // client: the vehicle ride_follow carries our body on
 static void ride_tell();
+static bool turret_seat(uint8_t* me, uint8_t* host, uint8_t* gun);
 static void own_wagon(uint8_t* me, bool now);
 static void ride_follow() {
     uint8_t*& ride = g_carried;  // parent we follow
@@ -1425,7 +1448,7 @@ static void ride_follow() {
         }
         if (!hp || parent_of(me)) hp = nullptr;
         // only near the host: a scripted teleport (l03's vision) puts our body far away, and following then drags it back
-        if (hp && !near_host()) hp = nullptr;
+        if (hp && (!near_host() || turret_seat(me, host, hp))) hp = nullptr;
         if (hp != ride) {
             ride = hp;
             moving = false;
@@ -2519,7 +2542,7 @@ void engine_tick() {  // the mod's own thread
     // loads or is paused.
     if (g_partner_here && g_partner == RUNNING) g_lobby_until = 0;
     if (engine_hosting() || in_lobby() || (g_mp_flag && *g_mp_flag && g_players)) {
-        const std::array<uint8_t, 2> st{!g_level_running || g_level_follow || lacks_body() ? LOADING : paused_by_player() ? PAUSED : RUNNING, g_chokes};
+        const std::array<uint8_t, 2> st{!g_level_running || g_level_follow || lacks_body() ? LOADING : paused_by_player() ? PAUSED : RUNNING, (uint8_t)(g_chokes | g_camera << 1)};
         static std::array<uint8_t, 2> sent{0xFF};
         static uint64_t sent_at = 0, held_since = 0;
         if (st != sent || GetTickCount64() - sent_at > 1000) {
@@ -2596,10 +2619,10 @@ static float apart2(const uint8_t* e, const float* at) {  // the square of the d
     for (int i = 0; i < 3; ++i) d2 += powf(((const float*)(e + 0xF0))[i] - at[i], 2);
     return d2;
 }
-static void come_along(bool spot) {  // to the other player, if we are free to go
+static void come_along(bool spot) {  // to the other player, if we are free to go. spot: into the lift that leaves with them, also while they jump in it, and lying
     bool excl;
     uint8_t* me = controlled();
-    if (!me || g_other_falls || parent_of(me) || we_lie() || player_cam(&excl) == 5) return;
+    if (!me || (!spot && (g_other_falls || we_lie())) || parent_of(me) || player_cam(&excl) == 5) return;
     LOG_INFO(std::string("engine: far behind the ") + (engine_hosting() ? "partner" : "host") + ", going there");
     go_to_other(spot);
     coop_notice(kNotices[NOTICE_BROUGHT]);
@@ -2693,7 +2716,7 @@ static void game_tick() {  // every frame on the game thread: what walks or chan
         if (!e || *(float*)(e + 0x308) > 0) { dead_since[s] = 0; continue; }
         if (!dead_since[s]) dead_since[s] = GetTickCount64();
         if (const uint32_t from = std::exchange(body_from[s], 0)) quick[s] = game_clock() - from < 15000 ? quick[s] + 1 : 0;
-        if (quick[s] < 2) failed = true;
+        if (quick[s] < 2 || seat_of_both(controlled())) failed = true;  // a new body gets a seat at l17's gun only when the checkpoint loads
         else if (GetTickCount64() - dead_since[s] > 5000) {
             dead_since[s] = 0;
             LOG_INFO("engine: slot " + std::to_string(s) + " body " + std::to_string(id) + " is dead, respawning");
@@ -2817,7 +2840,15 @@ static bool who_ask(who_t f, void* trigger, void** who, void* caller) {
     return owner && by && is_player(by - 0xA0) && f(trigger, &owner);
 }
 static bool __fastcall use_who_hook(void* trigger, void** who) { return who_ask(g_use_who_orig, trigger, who, _ReturnAddress()); }
-static bool __fastcall who_hook(void* trigger, void** who) { return who_ask(g_who_orig, trigger, who, _ReturnAddress()); }
+static int g_hit_by = -1;  // game thread, host: which player last hit or killed what a script listens to: 0 us, 1 the partner. The mark on the screen for it ("show hitmark": l08, l17, l24) is only for that one
+static bool __fastcall who_hook(void* trigger, void** who) {
+    const bool r = who_ask(g_who_orig, trigger, who, _ReturnAddress());
+    if (const uintptr_t c = class_of((uint8_t*)trigger); r && (c == 0xBBCE10 || c == 0xBBD030)) {  // triggers "hit" and "die"
+        uint8_t* e = who && *who && *(uint8_t**)*who ? *(uint8_t**)*who - 0xA0 : nullptr;
+        if (is_player(e)) g_hit_by = e != controlled();
+    }
+    return r;
+}
 
 // RVA 0x1E3110 (player, hit {+0 handle of who did it, +0x14 damage}, _): what a hit does to a player, in both games. The
 // partner's bullets, knife and explosions do nothing; one's own grenade still hurts.
@@ -2899,8 +2930,16 @@ static uint64_t __fastcall inventory_new_hook(uint8_t* holder) {
 // and then. What the protection spares (RVA 0x21EB60) is taken off before the hit starts its way.
 using hit_send_t = uint32_t(__fastcall*)(uint8_t*, uint8_t*, uint32_t);
 static hit_send_t g_hit_send_orig = nullptr;
+constexpr uint16_t kHandedOn = 0x1000;  // ours, the engine has no such flag: what is left of a hit out of the queue
 static uint32_t __fastcall hit_send_hook(uint8_t* e, uint8_t* hit, uint32_t died) {
     if (died && goes_down(e, hit)) return 0;
+    if (!died && (*(uint16_t*)(hit + 0x36) & kHandedOn)) return 0;  // counts here at once, both games have it
+    // A knock on a thing (type 2) carries no damage, and the queue drops what carries none. Each game tells its own scripts, without the push: the fire under
+    // the pot in l16 and l22 goes out when a player bumps into it. Who plays alone has no queue, and there a knock pushes things.
+    if (!died && g_mp_flag && *g_mp_flag && e && hit[0x32] == 2 && *(float*)(hit + 0x14) < 0.05f && !is_creature(e)) {
+        *(float*)(hit + 0x18) = 0;
+        return 0;
+    }
     // Soldiers fire in both games, and the client sent the host what its copies had hit as well: a tenth more damage for both
     // players. Creatures that are not networked, like rats, only bite in their own game.
     uint8_t** by = *(uint8_t***)hit;
@@ -2930,6 +2969,19 @@ static uint32_t __fastcall hit_send_hook(uint8_t* e, uint8_t* hit, uint32_t died
     flags &= ~pass;
     damage = was;
     return r;
+}
+
+// RVA 0x220DB0 (thing, hit on it): what is left of a bullet goes on to what the thing hangs on, after armour 0.01. In single player nothing under 0.05
+// hurts or is told to the scripts (RVA 0x224360, 0x2413B0). A hit out of the queue (8) always counts, and handed that on: one bullet on the armour of l17's
+// trolley counted for the plate, the stand and the trolley, so with two players the trolley was shot to pieces three times as fast.
+using hand_on_t = void(__fastcall*)(uint8_t*, uint8_t*);
+static hand_on_t g_hand_on_orig = nullptr;
+static void __fastcall hand_on_hook(uint8_t* e, uint8_t* hit) {
+    uint16_t& flags = *(uint16_t*)(hit + 0x36);
+    const uint16_t was = flags;
+    if (was & 8) flags = (uint16_t)((was & ~8) | kHandedOn);
+    g_hand_on_orig(e, hit);
+    flags = was;
 }
 
 // RVA 0x2966B0 (gun, how many shots the host's is ahead): the trigger of a soldier's or the other player's copy, pulled every
@@ -3369,10 +3421,10 @@ static const uint8_t kMsgMagic[4] = {0xFE, 'M', 'C', '1'};
 struct ActKey { uint16_t owner, count, index, pad; uint32_t cls; };  // a script block; cls = vtable RVA
 enum : uint8_t { MSG_PING = 1, MSG_PONG = 2, MSG_ACT = 3, MSG_LEVEL = 4, MSG_STATE = 5, MSG_DIED = 6, MSG_REPLAY = 7, MSG_BYE = 8, MSG_KEY = 9, MSG_GUNS = 10,
                  MSG_OWN = 11, MSG_LINK = 12, MSG_WAIT = 13, MSG_GIVE = 14, MSG_SHOT = 15, MSG_MOTION = 16, MSG_POSE = 17, MSG_FALL = 18, MSG_ROUNDS = 19,
-                 MSG_RIDE = 20, MSG_DIE = 21, MSG_BURN = 22, MSG_PUT = 23, MSG_TAKE = 24, MSG_RAIL = 25, MSG_HANDS = 26, MSG_LOOT = 27, MSG_CLIMB = 28, MSG_STILL = 29, MSG_DOWN = 30 };
+                 MSG_RIDE = 20, MSG_DIE = 21, MSG_BURN = 22, MSG_PUT = 23, MSG_TAKE = 24, MSG_RAIL = 25, MSG_HANDS = 26, MSG_LOOT = 27, MSG_CLIMB = 28, MSG_STILL = 29, MSG_DOWN = 30, MSG_NAME = 31 };
 #pragma pack(push, 1)
 struct Give { uint16_t what, times; uint8_t flag; uint64_t item; };  // MSG_GIVE, see give_hook; 0 times: a gun is sold
-struct Shot { uint16_t gun, left; float at[3], dir[3], spread; };  // MSG_SHOT, see bullet_hook; left = rounds
+struct Shot { uint16_t gun, left; float at[3], dir[3], spread; };  // MSG_SHOT, see bullet_hook; at, dir: in the axes of what the gun stands on (gun_base); left = rounds
 struct Motion { uint16_t who; uint32_t name; float at; };  // MSG_MOTION, see motions_update
 struct Ride { uint16_t on, sits; float at[5]; };  // MSG_RIDE, see ride_tell; on = 0xFFFF: nothing; sits: hangs on it; at[3], at[4]: a mounted gun's height and side
 struct Put { uint16_t what, on; float at[16]; };  // MSG_PUT, and the name of a bone, see put_tell; on = 0xFFFF: nothing
@@ -3406,6 +3458,7 @@ static std::vector<std::pair<Put, std::string>> g_puts_in;  // MSG_PUT, the same
 static Ride g_ride_in = {0xFFFF};                    // the last MSG_RIDE and when it came (g_msg_mtx)
 static uint64_t g_ride_ms = 0;
 static std::vector<Hands> g_hands_in;                // MSG_HANDS, not looked at yet (g_msg_mtx)
+static std::string g_partner_name;                   // MSG_NAME, with every ping (g_msg_mtx)
 static std::atomic<uint16_t> g_climb_on{0xFFFF};     // MSG_CLIMB: the ladder the other player is on, 10 times a second
 static std::atomic<uint64_t> g_climb_at{0};
 static bool in_the_air() { return g_other_falls || GetTickCount64() - g_climb_at < 400; }  // the other player falls, or hangs on a ladder
@@ -3494,6 +3547,10 @@ static void msg_handle(void* peer, const uint8_t* p, size_t len) {
     } else if (type == MSG_PONG && n >= 4) {
         g_ping_ms = (int)(GetTickCount64() - g_ping_at);
         if (logged++ < 20) LOG_INFO("coopmsg pong seq=" + std::to_string(*(const uint32_t*)body) + " after " + std::to_string(g_ping_ms) + " ms");
+    } else if (type == MSG_NAME) {
+        const std::string name((const char*)body, n);
+        std::lock_guard<std::mutex> lk(g_msg_mtx);
+        if (lan_name_ok(name)) g_partner_name = name;
     } else if (type == MSG_BYE) {
         if (ui_end_video().empty()) coop_notice("The host ended the session.");  // else the story is over for both
         coop_run("@leave");
@@ -3510,7 +3567,8 @@ static void msg_handle(void* peer, const uint8_t* p, size_t len) {
         g_partner_died = n >= 2 ? 0x10000 | *(const uint16_t*)body : 1;
     } else if (type == MSG_STATE && n >= 1) {
         if (g_partner.exchange(body[0]) != body[0]) LOG_INFO("coopmsg partner state " + std::to_string(body[0]));
-        if (const bool c = n >= 2 && body[1]; g_partner_chokes.exchange(c) != c) LOG_INFO(c ? "engine: no checkpoint for now, the partner runs out of air" : "engine: the partner has air again");
+        g_partner_camera = n >= 2 ? body[1] >> 1 : 0;
+        if (const bool c = n >= 2 && body[1] & 1; g_partner_chokes.exchange(c) != c) LOG_INFO(c ? "engine: no checkpoint for now, the partner runs out of air" : "engine: the partner has air again");
     } else if (type == MSG_LEVEL) {  // host: its new level is up and hosted
         LOG_INFO(std::string("coopmsg level ready") + (g_level_follow ? "" : " (not following, ignored)"));
         if (g_level_follow) g_level_ready = true;
@@ -3649,6 +3707,8 @@ static void msg_flush() {
         g_ping_at = now;
         const uint32_t ping[] = {++seq, game_clock(), kCoopProtocol};
         msg_send_all(msg_make(MSG_PING, ping, sizeof(ping)));
+        const std::string name = lan_player_name();
+        msg_send_all(msg_make(MSG_NAME, name.data(), name.size()));
     }
 }
 
@@ -4580,6 +4640,28 @@ static int script_kind(uint8_t* g) {
     const bool scene = starts_with(name, {"end_scene", "final_scene", "vs_final", "vs_door_scene", "vs_hunter", "vs_han_role", "vs_initialize", "vs_trolley_hiding"});
     return g_kind[g] = !holds ? SCRIPT_PLAIN : use && !scene ? SCRIPT_OWNED : attack && !use ? SCRIPT_ATTACK : SCRIPT_SCENE;
 }
+// The block "kulemet mode" of the gun this player sits at, if that gun seats both: the turret of l17
+static uint8_t* seat_of_both(uint8_t* e) {
+    uint8_t* gun = e ? parent_of(e) : nullptr;
+    uint8_t** h = gun && class_of(gun) == kMountedGun && gun[0x840] && *(uint32_t*)(gun + 0x4A0) == 0x51 ? *(uint8_t***)(gun + 0x4B8) : nullptr;
+    uint8_t* mode = h && *h ? *h - 0x88 : nullptr;
+    return mode && script_kind(*(uint8_t**)(mode + 0x10)) == SCRIPT_SCENE ? mode : nullptr;
+}
+// Client: the turret of l17 seats both, and the game saves as soon as they sit there. Who comes back to that checkpoint has a new body, which no script put on the gun. It is hung there as
+// the host's is, and takes the gun as with the script's "kulemet mode" (vtbl+0xE88: the first player found on it). The stages of that, weapon away 0x81 and hands on the gun 0x82, are over in the save.
+static bool turret_seat(uint8_t* me, uint8_t* host, uint8_t* gun) {
+    uint8_t* mode = seat_of_both(host);
+    if (!mode) return false;
+    memcpy(me + 0x120, host + 0x120, 2);
+    memcpy(me + 0x160, host + 0x160, 48);
+    move_to(me, gun);
+    detach(host);
+    gun[0x4B3] = 0;
+    ((void(__fastcall*)(uint8_t*, uint8_t*, uint8_t))(*(void***)gun)[0xE88 / 8])(gun, mode, 1);
+    *(uint32_t*)(gun + 0x4A0) = 0x51;
+    LOG_INFO("engine: ride: at our own turret");
+    return true;
+}
 // A personal block gets called. g_act_mtx held; +0x20 = activate, +0x30 = deactivate, in triggers +0x40 and +0x50
 static void own_note(Owned& o, uint8_t* b, size_t pin) {
     const std::string& n = block_name(b);
@@ -4644,7 +4726,7 @@ static void links_out(Owned& o) {  // g_act_mtx held
 static std::vector<std::pair<uint8_t*, uint16_t>> g_guarded;  // g_act_mtx
 static std::unordered_set<uint8_t*> g_partner_sees;  // host: triggers whose thing the partner looks at, see look_told (g_act_mtx)
 static std::unordered_map<uint8_t*, bool> g_looked;  // host, by graph: who looked last, true = the partner, see turns_to (g_act_mtx)
-struct Visit { uint8_t came; uint64_t at, waits; bool untold; };  // see zone_visit. came: who was there since it was set off, bit 0 the host, bit 1 the partner; at: when that was; waits: since when; untold: end_waits
+struct Visit { uint8_t came; uint64_t at, waits; bool untold, left; };  // see zone_visit. came: who was there since it was set off, bit 0 the host, bit 1 the partner; at: when that was; waits: since when; left: its lift has gone; untold: end_waits
 struct EndWait { uint8_t* trigger; int by; uint64_t since; uint32_t clock; float at[3]; bool told; };  // see end_waits. by: who is there, 1 = the partner
 struct Fired { uint8_t* trigger; int by; uint64_t at; };                                     // see wall_waits
 struct Wall { uint8_t *block, *trigger; int side; ActKey k; uint64_t tell; };                // see wall_waits. side: in whose game it is still open; tell: when to say so, 0 = done
@@ -4653,8 +4735,8 @@ static std::unordered_map<uint8_t*, bool> g_hurts;     // see hurts
 static std::unordered_map<uint8_t*, std::array<uint64_t, 4>> g_struck;  // when each player last walked into a zone with a blow, and out of it as the last one, see struck
 static std::unordered_map<uint8_t*, std::set<uint8_t*>> g_own_place;  // both games, by graph: such triggers and all that they lead to, see own_place
 static std::unordered_map<uint8_t*, Visit> g_visits;
-static EndWait g_end = {};
-static Fired g_fired = {};
+static std::vector<EndWait> g_ends;
+static Fired g_fired = {}, g_rode = {};  // g_rode: the last zone of a ride that was set off
 static std::vector<Wall> g_walls;
 struct Wagon { uint8_t* zone; int in, out; bool here; };  // see wagons_note. The platforms that "Enter" and "Leave" lead to, -1 = none; here: our player is in there
 static std::vector<Wagon> g_wagons;                       // both games: of the script that put us on a platform last (g_act_mtx)
@@ -4667,8 +4749,9 @@ static void graph_forget(uint8_t* g) {  // it gets destroyed; its blocks still e
     std::erase_if(g_visits, [&](auto& v) { return of(v.first); });
     std::erase_if(g_walls, [&](Wall& w) { return of(w.block) || of(w.trigger); });
     std::erase_if(g_wagons, [&](Wagon& w) { return of(w.zone); });
-    if (of(g_end.trigger)) g_end = {};
+    std::erase_if(g_ends, [&](EndWait& w) { return of(w.trigger); });
     if (of(g_fired.trigger)) g_fired = {};
+    if (of(g_rode.trigger)) g_rode = {};
     std::erase(g_listen_new, g);
     for (auto& [signal, l] : g_listen) if (std::erase_if(l, [g](auto& t) { return t.first == g; })) g_rule.clear();
     std::erase_if(g_guarded, [&](auto& p) { return *(uint8_t**)(p.first + 0x10) == g; });
@@ -5063,9 +5146,20 @@ static int script_effect(uint8_t* g) {
     if (comes || used) r = trap || shows || (world && !gone) ? EFFECT_WORLD : !felt || world ? EFFECT_NO : used ? EFFECT_WORLD : EFFECT_WALKER;
     return r;
 }
+static std::vector<uint8_t**> gun_pins(uint8_t* b, const char* output) {  // g_act_mtx held. What "kulemet mode" sets off with one of its outputs
+    std::vector<uint8_t**> v;
+    if (!b || block_name(b) != kGunMode) return v;
+    for (auto& [c, name] : block_outputs(b)) {
+        int n;
+        uint8_t*** pins = pins_of(c, &n);
+        for (int i = 0; strcmp(name, output) == 0 && i < n; ++i) if (pins[i] && !pin_is_ref(pins[i])) v.push_back(pins[i]);
+    }
+    return v;
+}
 // Places where only whoever is there sees, hears or feels something: light and colours of indoors and outdoors (l19, l22, l24, l33), snow on the visor,
 // slow steps on a climb (l22), the gun put away (l19), a ghost close by (l14). "Enter" and "Leave" lead to nothing else there, and nothing but a signal
 // leads to that. Each game does it for its own player.
+// The same at a gun that seats both (the turret of l17): barrel, hands, shaking and sound follow whoever fires, and the stand under it turns with the keys of whoever sits there.
 static bool own_place(uint8_t* b) {
     uint8_t *g = *(uint8_t**)(b + 0x10), *e = g ? *(uint8_t**)(g + 0x58) : nullptr;
     const int kind = e ? script_kind(g) : 0;
@@ -5106,6 +5200,25 @@ static bool own_place(uint8_t* b) {
         for (uint8_t* t : blocks)
             if (t && !own.count(t) && (block_name(t).rfind("triggers/", 0) != 0 ? led.count(t) != 0 : block_name(t).rfind("triggers/engine/signal", 0) != 0))
                 leads(t, [&](uint8_t** pin) { std::erase_if(zones, [&](auto& all) { return std::find(all.begin(), all.end(), pin[0]) != all.end(); }); });
+    }
+    const auto behind = [&](uint8_t* from) {
+        std::vector<uint8_t*> all = {from};
+        for (size_t i = 0; i < all.size(); ++i) leads(all[i], [&](uint8_t** pin) { if (std::find(all.begin(), all.end(), pin[0]) == all.end()) all.push_back(pin[0]); });
+        return all;
+    };
+    bool gun = false;
+    for (uint8_t* t : blocks)
+        for (const char* output : {"fire_start", "fire_end", "on_shot", "empty_click"})
+            for (uint8_t** pin : gun_pins(t, output))
+                if (kind == SCRIPT_SCENE) {  // not a soldier's gun: the host fires that one
+                    gun = true;
+                    for (uint8_t* c : behind(pin[0])) own.insert(c);
+                }
+    for (uint8_t* t : blocks) {
+        if (!gun || !t || block_name(t) != "triggers/player/input") continue;
+        const std::vector<uint8_t*> all = behind(t);
+        if (all.size() > 1 && std::all_of(all.begin(), all.end(), [](uint8_t* c) { return starts_with(block_name(c), {"triggers/player/input", "logic/lockers", "station/kulemet/station stand mode", "actions/entity/play[P]/sound"}); }))
+            own.insert(all.begin(), all.end());
     }
     return own.count(b) != 0;
 }
@@ -5225,7 +5338,10 @@ static uint8_t chain_rule(uint8_t* from, bool arms) {  // g_act_mtx held
                 uint8_t* to = pins[j] && !pin_is_ref(pins[j]) ? pins[j][0] : nullptr;
                 const std::string& what = block_name(to);
                 // the input that stops an action (slot 0x178) switches a trigger on
-                trap = trap || (arms && !later && to != from && what.rfind("triggers/zone/player", 0) == 0 && pin_does(pins[j], 0) && !opens_blow(to, nullptr) && chain_rule(to, false) == RULE_HOST);
+                if (arms && !later && to != from && what.rfind("triggers/zone/player", 0) == 0 && pin_does(pins[j], 0) && !opens_blow(to, nullptr)) {
+                    const uint8_t next = chain_rule(to, false);
+                    trap |= next == RULE_HOST, ride |= next == RULE_RIDE;  // the last train of l33 asks who is in which wagon when its doors shut
+                }
                 // Nor does anything come of what shuts a gate (the last scenes of l03, l09 and l36 shut a deadly one when they begin). A zone that locks says which side
                 // the player is on: the collapses of l19.
                 if (a.b != from && to && shuts(pins[j])) continue;
@@ -5357,15 +5473,18 @@ static void notice(int side, int n) {  // host: one of kNotices, on the screen o
 }
 // A trigger of the story was set off. Whoever did it is ahead, if it can happen only once (+0x90 has counted down to 0; -1 is weather, sounds and the like) and the
 // other one has not been at that place since it waits. So nobody is called back to what they have passed, see left_behind.
+static void end_over(uint8_t* trigger) { std::erase_if(g_ends, [&](EndWait& w) { return w.trigger == trigger; }); }  // g_act_mtx held
 static void story_goes_on(uint8_t* trigger, int by) {
     const uint8_t* who = by ? partner_entity() : controlled();
     const uint64_t now = GetTickCount64();
+    const bool ride = class_of(trigger) == 0xBBB090 && story_rule(trigger) == RULE_RIDE;
     bool ahead;
     {
         std::lock_guard<std::mutex> lk(g_act_mtx);
         Visit& v = g_visits[trigger];
         v.came = 1 << by, v.at = now, v.untold = false, g_fired = {trigger, by, now};
-        if (g_end.trigger == trigger) g_end = {};
+        if (ride) g_rode = g_fired;
+        end_over(trigger);
         ahead = who && (class_of(trigger) != 0xBBB090 || *(int*)(trigger + 0x90) >= 0) && !was_near(!by, who, 20, v.waits);
     }
     if (ahead) g_lead_at = now;
@@ -5399,49 +5518,60 @@ static bool end_waits(uint8_t* trigger, int by) {
     if (!who || !other || there(trigger, other, (float*)(who + 0xF0))) return false;
     {
         std::lock_guard<std::mutex> lk(g_act_mtx);
-        if (g_end.trigger == trigger) return true;
-        g_end = {trigger, by, GetTickCount64(), game_clock()};
+        if (std::any_of(g_ends.begin(), g_ends.end(), [&](EndWait& w) { return w.trigger == trigger; })) return true;
+        g_ends.push_back({trigger, by, GetTickCount64(), game_clock()});
         g_visits[trigger].untold = true;
-        memcpy(g_end.at, who + 0xF0, 12);
+        memcpy(g_ends.back().at, who + 0xF0, 12);
     }
     LOG_INFO(std::string("story: the ") + (by ? "partner" : "host") + " is at the way out or on a ride, waiting for the other one");
     return true;
 }
 static void end_update() {  // host, every frame
-    EndWait w;
-    { std::lock_guard<std::mutex> lk(g_act_mtx); w = g_end, g_end.told |= GetTickCount64() - g_end.since > 700; }
-    if (!w.trigger) return;
-    if (!w.told && GetTickCount64() - w.since > 700) notice(w.by, NOTICE_END), notice(!w.by, NOTICE_END_COME);  // not if the other one is right behind
-    uint8_t *me = controlled(), *p = g_partner_here ? partner_entity() : nullptr, *who = w.by ? p : me, *other = w.by ? me : p;
-    int leaves;
-    pins_of(w.trigger + 0x70, &leaves);  // a lift: whoever steps out again takes it back
-    const bool gone = who && other && (leaves ? !in_its_zone(w.trigger, who) : apart2(who, w.at) > 100);
-    const bool both = !other || there(w.trigger, other, w.at);
-    if (who && !gone && !both && game_clock() - w.clock < 20000) return;  // not while somebody has the menu open
-    bool back = false;  // the way they came. Beyond the way out there may be no floor, so whoever walks on ends the wait
+    std::vector<EndWait> waits;
+    int say = -1;  // who hears that it waits; not if the other one is right behind, and once for all that wait (two zones in one place at the end of l22)
     {
         std::lock_guard<std::mutex> lk(g_act_mtx);
-        back = !who || (gone && (leaves || was_near(w.by, who, 8, 0, w.since)));
-        if (!back && g_down.load().who >= 0) return;  // somebody lies on the ground: help first
-        g_end = {};
+        waits = g_ends;
+        for (EndWait& w : g_ends)
+            if (!w.told && GetTickCount64() - w.since > 700) {
+                if (std::none_of(g_ends.begin(), g_ends.end(), [](EndWait& o) { return o.told; })) say = w.by;
+                w.told = true;
+            }
     }
-    void* h = me ? *(void**)(me + 0xA0) : nullptr;
-    if (back || !h || w.trigger[0x60] != 1 || !g_zone_who_orig(w.trigger, &h)) return;
-    story_goes_on(w.trigger, w.by);
-    if (const uint8_t spot[] = {NOTICE_BROUGHT, 1}; !both && story_rule(w.trigger) == RULE_RIDE) w.by ? come_along(true) : (void)engine_msg_send(MSG_WAIT, spot, sizeof(spot));  // not a step behind: that is outside the door
-    ((void(__fastcall*)(uint8_t*))((uint8_t*)GetModuleHandleA(nullptr) + 0x735D60))(w.trigger + 0x20);
+    if (say >= 0) notice(say, NOTICE_END), notice(!say, NOTICE_END_COME);
+    uint8_t *me = controlled(), *p = g_partner_here ? partner_entity() : nullptr;
+    for (const EndWait& w : waits) {
+        uint8_t *who = w.by ? p : me, *other = w.by ? me : p;
+        const bool ride = story_rule(w.trigger) == RULE_RIDE;  // whoever gets out again takes it back
+        const bool gone = who && other && (ride ? !there(w.trigger, who, nullptr) : apart2(who, w.at) > 100);
+        if (who && !gone && other && !there(w.trigger, other, w.at) && game_clock() - w.clock < 20000) continue;  // not while somebody has the menu open
+        bool back = false;  // the way they came. Beyond the way out there may be no floor, so whoever walks on ends the wait
+        {
+            std::lock_guard<std::mutex> lk(g_act_mtx);
+            back = !who || (gone && (ride || was_near(w.by, who, 8, 0, w.since)));
+            if (!back && g_down.load().who >= 0) continue;  // somebody lies on the ground: help first
+            end_over(w.trigger);
+        }
+        void* h = me ? *(void**)(me + 0xA0) : nullptr;
+        if (back || !h || w.trigger[0x60] != 1 || !g_zone_who_orig(w.trigger, &h)) continue;
+        story_goes_on(w.trigger, w.by);
+        ((void(__fastcall*)(uint8_t*))((uint8_t*)GetModuleHandleA(nullptr) + 0x735D60))(w.trigger + 0x20);
+        return;  // that may have ended other waits: they come in the next frame
+    }
 }
 // A zone of the story: one visit of each player makes one event, first in, last out. Where nothing waits for "Leave" the first may be long
 // gone when the other one comes; within a minute that is still the same visit (some ways can be walked only once, and the script with them).
 // Switched on again it begins anew, see zone_wait_hook, and the engine tells it at once who stands in there already.
 static uint8_t* g_asked_zone = nullptr;  // game thread: a script asks this one now whether "the player" is in there
-static bool zone_visit(uint8_t* trigger, void** who, void** as, bool enters, bool end) {
+static bool zone_visit(uint8_t* trigger, void** who, void** as, bool enters, uint8_t rule) {
     const int by = as != who;
+    { std::lock_guard<std::mutex> lk(g_act_mtx); if (auto it = g_visits.find(trigger); it != g_visits.end() && it->second.left) rule = RULE_STORY; }
+    const bool end = rule == RULE_END || rule == RULE_RIDE;
     if (g_asked_zone == trigger) {
         if (!g_zone_who_orig(trigger, as)) return false;
         std::lock_guard<std::mutex> lk(g_act_mtx);
         if (enters) g_visits[trigger].came |= 1 << by, g_visits[trigger].untold = false;
-        if (g_end.trigger == trigger) g_end = {};  // answered: it goes on now
+        end_over(trigger);  // answered: it goes on now
         return true;
     }
     int leaves;
@@ -5458,8 +5588,14 @@ static bool zone_visit(uint8_t* trigger, void** who, void** as, bool enters, boo
         if (same) v.came |= 1 << by;
         if (same) return false;
     }
-    if ((enters ? end && *(int*)(trigger + 0x90) && end_waits(trigger, by) : other_in) || !g_zone_who_orig(trigger, as)) return false;
+    // A lift goes only with both in it: whoever steps out stops it, and it waits for them again. Not who goes on to another wagon, or whom it carries.
+    const bool out = !enters && other_in && rule == RULE_RIDE && !there(trigger, by ? partner_entity() : controlled(), nullptr);
+    if ((enters ? end && *(int*)(trigger + 0x90) && end_waits(trigger, by) : other_in && !out) || !g_zone_who_orig(trigger, as)) return false;
     if (enters) story_goes_on(trigger, by);
+    if (out && *(int*)(trigger + 0x90)) {
+        { std::lock_guard<std::mutex> lk(g_act_mtx); g_visits[trigger].came = 0; }
+        end_waits(trigger, !by);
+    }
     return true;
 }
 static bool __fastcall zone_who_hook(void* trigger, void** who) {
@@ -5495,7 +5631,7 @@ static bool __fastcall zone_who_hook(void* trigger, void** who) {
             if (his && enters) LOG_INFO("story: the partner walks into death at " + std::string(entity_name(*(uint8_t**)(graph + 0x58) + 0xA0)));
             return his || g_zone_who_orig(trigger, who);
         }
-        return rule == RULE_HOST ? g_zone_who_orig(trigger, who) : zone_visit((uint8_t*)trigger, who, as, enters, rule == RULE_END || rule == RULE_RIDE);
+        return rule == RULE_HOST ? g_zone_who_orig(trigger, who) : zone_visit((uint8_t*)trigger, who, as, enters, rule);
     }
     if (!script_start(graph, as != who)) return false;
     return g_zone_who_orig(trigger, as) || (as != who && g_zone_who_orig(trigger, who));
@@ -5809,8 +5945,11 @@ static void uses_tell() {  // host, every frame
     }
     for (uint8_t* g : fresh) {
         const int kind = script_kind(g);
+        std::vector<ToldKey> keys;
+        if (kind != SCRIPT_BODY && kind != SCRIPT_ATTACK) { std::lock_guard<std::mutex> lk(g_act_mtx); keys = told_keys(g, kind == SCRIPT_SCENE); }
+        if (kind == SCRIPT_SCENE) std::erase_if(keys, [](ToldKey& t) { return own_place(t.block); });
         std::lock_guard<std::mutex> lk(g_act_mtx);
-        g_told[g] = kind == SCRIPT_BODY || kind == SCRIPT_ATTACK ? std::vector<ToldKey>() : told_keys(g, kind == SCRIPT_SCENE);
+        g_told[g] = std::move(keys);
     }
     {
         std::lock_guard<std::mutex> lk(g_act_mtx);
@@ -6613,6 +6752,10 @@ static uint64_t __fastcall test_hook(uint8_t* b, void* thing) {  // "trade/test 
 // (class vtable RVA 0xA75EF8, item at +0x5F0 with vtable RVA 0xA76E60) only where its gunner plays: it is not in the network, and
 // when both sit at it each game turns and fires its own. The other game gets the shots, or the partner's would hit nobody. The host
 // tells those of its soldiers as well.
+static uint8_t* gun_base(uint8_t* gun) {  // what it stands on, all the way down: for the turret of l17 the trolley. Itself if it hangs on nothing
+    while (uint8_t* on = parent_of(gun)) gun = on;
+    return gun;
+}
 using bullet_t = uint64_t(__fastcall*)(uint8_t* item, const float* at, const float* dir, void* spread_state, float spread, void* kind, void* hit, uint8_t*** who,
                                        uint8_t*** gun, uint32_t, uint32_t, uint32_t);
 static bullet_t g_bullet_orig = nullptr;
@@ -6621,8 +6764,12 @@ static uint64_t __fastcall bullet_hook(uint8_t* item, const float* at, const flo
     uint8_t* by = *(uint8_t**)item == (uint8_t*)GetModuleHandleA(nullptr) + 0xA76E60 && my_side() >= 0 && *who && **who ? **who - 0xA0 : nullptr;
     if (by && (by == controlled() || (my_side() == 0 && !is_player(by)))) {
         Shot s = {*(uint16_t*)(item - 0x5F0 + 0x108), *(uint16_t*)(item - 0x5F0 + 0x718), {}, {}, spread};
-        memcpy(s.at, at, 12);
-        memcpy(s.dir, dir, 12);
+        // As seen from what the gun stands on: until the shot is over there a trolley has gone two metres further, and those who chase it as well
+        const float to[3] = {at[0] + dir[0], at[1] + dir[1], at[2] + dir[2]};
+        const uint8_t* on = gun_base(item - 0x5F0);
+        to_axes(on, at, s.at);
+        to_axes(on, to, s.dir);
+        for (int i = 0; i < 3; ++i) s.dir[i] -= s.at[i];
         engine_msg_send(MSG_SHOT, &s, sizeof(s));
         static int logged = 0;
         if (logged++ < 5) {
@@ -6633,6 +6780,16 @@ static uint64_t __fastcall bullet_hook(uint8_t* item, const float* at, const flo
     }
     return g_bullet_orig(item, at, dir, ss, spread, kind, hit, who, gun, a, b, c);
 }
+static void gun_heard(uint8_t* gun) {  // the sound of a shot is the script's. Where that belongs to each player alone (own_place), nobody tells us of it
+    std::vector<uint8_t**> sounds;
+    {
+        std::lock_guard<std::mutex> lk(g_act_mtx);
+        for (uint8_t* g : g_graphs)
+            for (int i = 0; *(uint8_t**)(g + 0x58) == gun && i < *(uint16_t*)(g + 0x12); ++i)
+                for (uint8_t** pin : gun_pins((*(uint8_t***)(g + 8))[i], "on_shot")) if (block_name(pin[0]).rfind("actions/entity/play[P]/sound", 0) == 0) sounds.push_back(pin);
+    }
+    for (uint8_t** pin : sounds) if (own_place(pin[0])) pin_call(pin);
+}
 static void shot_command(const std::string& args) {  // as the scripts' "one shot" does it, RVA 0x35FAF0
     unsigned id = 0, left = 0;
     alignas(16) float v[2][4] = {};
@@ -6641,12 +6798,17 @@ static void shot_command(const std::string& args) {  // as the scripts' "one sho
     if (sscanf(args.c_str(), "%x %x %x %x %x %x %x %x %x", &id, &left, u, u + 1, u + 2, u + 4, u + 5, u + 6, (unsigned*)&spread) != 9) return;
     uint8_t *e = entity_by_id(id), *other = my_side() == 0 ? partner_entity() : host_body(), *exe = (uint8_t*)GetModuleHandleA(nullptr);
     if (!e || !other || !g_bullet_orig || *(uint8_t**)e != exe + 0xA75EF8 || !*(void**)(e + 0xA0) || !*(void**)(other + 0xA0)) return;
-    for (int i = 0; i < 3; ++i) if (!(fabsf(v[0][i] - ((float*)(e + 0xF0))[i]) < 20) || !(fabsf(v[1][i]) <= 1.01f)) return;  // not its muzzle
+    const float at[3] = {v[0][0], v[0][1], v[0][2]}, to[3] = {at[0] + v[1][0], at[1] + v[1][1], at[2] + v[1][2]};
+    from_axes(gun_base(e), at, v[0]);
+    from_axes(gun_base(e), to, v[1]);
+    for (int i = 0; i < 3; ++i) if (v[1][i] -= v[0][i]; !(fabsf(v[0][i] - ((float*)(e + 0xF0))[i]) < 20) || !(fabsf(v[1][i]) <= 1.01f)) return;  // not its muzzle
     uint8_t *item = e + 0x5F0, *kind = *(uint8_t**)(e + 0x1B8);
     alignas(16) uint8_t hit[0x100] = {};
     ((void(__fastcall*)(uint8_t*, void*))(*(void***)item)[0x58 / 8])(item, hit);
     for (int i = 0; i < *(int*)(kind + 0x254) && i < 16; ++i)
         g_bullet_orig(item, v[0], v[1], e + 0x760, spread, kind + 0x1A8, hit, (uint8_t***)(gunner_of(e) ? e + 0x4D0 : other + 0xA0), (uint8_t***)(e + 0xA0), e[0x6F3], 0, 1);
+    gun_heard(e);
+    if (e[0x840]) return;  // the turret of l17 seats both: what we see of it is ours
     for (int show : {0x27AB10, 0x27A3B0, 0x27AA60}) ((void(__fastcall*)(uint8_t*))(exe + show))(item);  // smoke, fire, light
     *(uint32_t*)(e + 0x718) = left;
     if (const uint32_t belt = *(uint32_t*)(e + 0x720); left < belt)  // the last rounds show, each is a bone
@@ -7020,20 +7182,40 @@ static void own_wagon(uint8_t* me, bool now) {  // every frame, for whoever goes
     platform_set(me, p);
     LOG_INFO(std::string("engine: in the wagon ") + entity_name(p + 0xA0));
 }
-// The train or the lift leaves with both players, and a scene shows its picture to both: whoever is much farther from it than the other one goes to them first,
-// and whoever lies on the ground gets up.
-static void go_along(const std::string& name, uint8_t* a) {
-    const bool platform = name == "actions/player/platform_attach";
-    if (platform) {
+// Host: the train or the lift leaves with both players. Whoever is not in it comes to the other one, to the very spot: a step behind them is outside the door.
+// Where no zone waits for them (the wagons of l05, l18 and l30) that is whoever is much farther from it.
+static void ride_leaves(uint8_t* a) {
+    const int id = act_target_id(a, 0);
+    uint8_t *me = controlled(), *p = partner_entity(), *it = id >= 0 ? entity_by_id((uint16_t)id) : nullptr, *zone = nullptr;
+    if (!me || !p || !it) return;
+    {
         std::lock_guard<std::mutex> lk(g_act_mtx);
-        if (std::any_of(g_wagons.begin(), g_wagons.end(), [](Wagon& w) { return w.here; })) return;
+        if (g_rode.trigger && (*(uint8_t**)(g_rode.trigger + 0x10) == *(uint8_t**)(a + 0x10) || GetTickCount64() - g_rode.at < 1000)) zone = g_rode.trigger;
     }
-    const int id = platform ? act_target_id(a, 0) : name == "actions/player/attach camera" ? act_target_id(a, 0, 0xC0) : -1;  // +0xC0: what the camera hangs on
-    if (!platform && id >= 0) down_up("a scene needs them");
+    bool in = zone && there(zone, me, nullptr), his = zone && there(zone, p, nullptr);
+    {
+        std::lock_guard<std::mutex> lk(g_act_mtx);
+        if (zone) g_visits[zone].left = true, end_over(zone);  // from now on it waits for nobody: that of l33's 51C rides along and stays on when the lift has arrived
+        for (Wagon& w : g_wagons) in |= in_its_zone(w.zone, me), his |= in_its_zone(w.zone, p);  // the wagon of l05 is 22 m long
+    }
+    if (!in && !his) {
+        const float *q = (float*)(it + 0xF0), *u = (float*)(me + 0xF0), *v = (float*)(p + 0xF0);
+        if (hypotf(u[0] - v[0], u[2] - v[2]) <= 4 && fabsf(u[1] - v[1]) <= 1.5f) return;
+        in = apart2(me, q) * 4 < apart2(p, q), his = apart2(p, q) * 4 < apart2(me, q);
+    }
+    if (in == his) return;
+    LOG_INFO(std::string("engine: the ride begins without the ") + (in ? "partner" : "host") + ", bringing them");
+    if (const uint8_t spot[] = {NOTICE_BROUGHT, 1}; in) engine_msg_send(MSG_WAIT, spot, sizeof(spot));
+    else come_along(true);
+}
+// A scene shows its picture to both: whoever is much farther from it than the other one goes to them first, and whoever lies on the ground gets up.
+static void go_along(const std::string& name, uint8_t* a) {
+    const int id = name == "actions/player/attach camera" ? act_target_id(a, 0, 0xC0) : -1;  // +0xC0: what the camera hangs on
+    if (id >= 0) down_up("a scene needs them");
     uint8_t *me = controlled(), *o = id >= 0 ? other_body() : nullptr, *t = o ? entity_by_id((uint16_t)id) : nullptr;
     if (!me || !t || g_other_falls || parent_of(me) || apart2(o, (float*)(t + 0xF0)) * 4 > apart2(me, (float*)(t + 0xF0))) return;
-    const float *p = (float*)(me + 0xF0), *q = (float*)(o + 0xF0), off = hypotf(p[0] - q[0], p[2] - q[2]), high = fabsf(p[1] - q[1]);
-    if (platform ? off > 4 || high > 1.5f : off > 10 || high > 10) go_to_other(platform);
+    const float *p = (float*)(me + 0xF0), *q = (float*)(o + 0xF0);
+    if (hypotf(p[0] - q[0], p[2] - q[2]) > 10 || fabsf(p[1] - q[1]) > 10) go_to_other();
 }
 // A wall that closes behind whoever set off a zone stays open in the other one's game until they have come into that zone as well. It is a flag on each
 // game's own copy of the wall (+0x200, bit 16) and stops the player of that game.
@@ -7116,6 +7298,7 @@ static uint64_t act_slot_call(uint8_t code, uint8_t* a, uint64_t x, uint64_t y, 
     int to = known && !own ? turns_to(name, a) : -1;
     const int wall = known && !own && code < 2 && name == kWall ? wall_waits(a, code == 1, k) : -1;
     int owner = known ? script_owner(*(uint8_t**)(a + 0x10), a, &personal) : -1;
+    const bool platform = me && code == 1 && name == "actions/player/platform_attach" && other_body();  // the script is right about a player who is alone
     if (known && owner < 0 && code == 1 && script_holds(name) && engine_hosting() && script_kind(*(uint8_t**)(a + 0x10)) == SCRIPT_ATTACK) {
         script_start(*(uint8_t**)(a + 0x10), 0);  // nobody was seen starting it
         owner = script_owner(*(uint8_t**)(a + 0x10), a, &personal);
@@ -7141,6 +7324,7 @@ static uint64_t act_slot_call(uint8_t code, uint8_t* a, uint64_t x, uint64_t y, 
         if (a != g_act_from_host) what = " (partner's script, not run)";
     } else if (known && local_slot() < 1) {
         if (own) act_tell(name, code, k, a);
+        if (platform && !own && owner < 0) wagons_note(a, me), ride_leaves(a);  // before the partner hears of the platform: it takes them along from where they stand, and outside they fall
         if (!own && (code == 1 || code == 2) && (name == kBlow || starts_with(name, {kCamTrack, kMovement, "actions/engine/play hud particles", "actions/engine/discharge", "actions/physics/p-force", "actions/entity/move[M]"})))
             hit = struck(a);
         static struct { uint8_t* graph; int who; uint64_t at; } pushed = {};  // the second demon of l36 knocks a player back into the lift: view and legs are held for a moment
@@ -7148,7 +7332,7 @@ static uint64_t act_slot_call(uint8_t code, uint8_t* a, uint64_t x, uint64_t y, 
         else if ((code == 1 || code == 2) && !own && starts_with(name, {"actions/player/attach camera", "actions/player/movement"}) && *(uint8_t**)(a + 0x10) == pushed.graph && GetTickCount64() - pushed.at < 5000) hit = pushed.who;
         if (name == "actions/engine/discharge") to = hit == 1 || hit == 2 ? hit - 1 : -1, hit = -1;  // everybody sees the bolt, and at whom it goes
         const int prey = hit >= 0 ? (name == kBlow || !(hit & 2) ? 0 : hit & 1 ? -1 : 1) :  // blows are the host's word
-                         only_felt(name, a) ? 0 : code != 1 && code != 2 ? -1 : g_key_of >= 0 && name == kCamTrack ? g_key_of : prey_only(name, a);
+                         only_felt(name, a) ? 0 : code != 1 && code != 2 ? -1 : name == "actions/entity/show hitmark" ? g_hit_by : g_key_of >= 0 && name == kCamTrack ? g_key_of : prey_only(name, a);
         if (prey == 2) g_partner_died = 1, what = " (the partner dies)";
         if (prey == 1 && !leads_on(a)) what = " (the partner's, not run)";
         if (prey && prey != 2 && wall != 1 && !act_host_only(name) && !(mine && g_signal_owner == 0)) {  // not what our own door or wheel tells our player
@@ -7203,7 +7387,6 @@ static uint64_t act_slot_call(uint8_t code, uint8_t* a, uint64_t x, uint64_t y, 
     if (thing >= 0) g_moved_by[thing] = a;
     const int signal_owner = g_signal_owner;
     if (name == "actions/engine/signal[S]") g_signal_owner = own ? mine == !my_side() ? 0 : 1 : owner;
-    const bool platform = me && code == 1 && name == "actions/player/platform_attach";
     if (platform) wagons_note(a, me);
     if (code == 1 && !own && owner < 0) go_along(name, a);
     if (platform && my_side() && host_body()) {
@@ -7417,7 +7600,7 @@ static uint64_t __fastcall key_press_hook(uint8_t* b, uint64_t action, uint32_t 
     if (!g_key_remote && (engine_hosting() ? g_partner_here.load() : engine_client_in_session()) &&
         act_key(b, k) && !carried_by_player(*(uint8_t**)(graph + 0x58))) {
         const int kind = script_kind(graph);
-        if (kind == SCRIPT_ATTACK) return g_key_press_orig(b, action, flags);
+        if (kind == SCRIPT_ATTACK || own_place(b)) return g_key_press_orig(b, action, flags);
         if (engine_hosting() && kind == SCRIPT_OWNED) script_start(graph, 0);
         else if (kind != SCRIPT_PLAIN || (uint8_t)action == 0x23) {
             msg[12] = (uint8_t)action;
@@ -8885,6 +9068,25 @@ static void partner_hide_update() {
             if (uint8_t** on = *(uint8_t***)(h.second + 0x118); on && *on && is_player(h.second)) ask_again(*on);
         }
 }
+// The partner's name above their head: where that is in our picture. Right after the camera, whose view and projection in one matrix are at RVA 0xFC1230.
+static std::atomic<uint64_t> g_name_at{0};  // two floats, see CoopStatus; 0 = nowhere
+static void name_update() {
+    uint8_t* him = my_side() ? host_body() : partner_entity();
+    float to[2] = {};
+    Bones b;
+    if (const int head = him && controlled() && !hidden(him) && bones_of(him, &b) ? bone_by_name(b, "bip01_head") : -1; head >= 0) {
+        const float *bone = (const float*)(*(uint8_t**)(b.skel + 0x50) + 0x90 * head), in[3] = {bone[3], bone[7], bone[11]};
+        const float* m = (const float*)((uint8_t*)GetModuleHandleA(nullptr) + 0xFC1230);
+        float p[3];
+        from_axes(him, in, p);
+        p[1] += 0.3f;
+        const auto on = [&](int i) { return p[0] * m[i] + p[1] * m[4 + i] + p[2] * m[8 + i] + m[12 + i]; };
+        if (const float w = on(3); w > 0.1f && fabsf(on(0)) < w && fabsf(on(1)) < w) to[0] = 0.5f + on(0) / w / 2, to[1] = 0.5f - on(1) / w / 2;
+    }
+    uint64_t both;
+    memcpy(&both, to, 8);
+    g_name_at = both;
+}
 // The gas mask that the other player wears is an item without a place on the body: nobody saw it. Now it sits on the head (bone 1), with the
 // offset that the story gives the masks of its dead. Its cracks the engine shows already (RVA 0x32C520).
 static void mask_on_head(uint8_t* mask, bool on) {
@@ -8942,7 +9144,7 @@ static uint64_t __fastcall mask_struck_hook(uint8_t* m, uint8_t* hit) {
     if (!engine_hosting()) return 0;
     auto* flags = (uint16_t*)(hit + 0x36);
     const uint16_t was = *flags;
-    *flags = (uint16_t)((was | 4) & ~8);  // 8: came as a message, counts here only. 4: goes out whoever did it
+    *flags = (uint16_t)((was | 4) & ~(8 | kHandedOn));  // 8: came as a message, counts here only. 4: goes out whoever did it
     const uint64_t r = g_mask_struck_orig(m, hit);
     *flags = was;
     return r;
@@ -8975,11 +9177,17 @@ static bool unhurt(uint8_t* e) {  // who is down, or was a moment ago
     if (down >= 0) last = down;
     return who == down || (who == last && GetTickCount64() - g_up_at < kUnhurtMs);
 }
-static bool scene_has(int player) {  // a script holds that player's camera
-    bool excl;
-    if (player == 0 && player_cam(&excl) == 5) return true;
+static uint8_t camera_held() {  // our player's: 1 = a script has locked it on something (number 5), 2 = it hangs on something
+    uint8_t *me = controlled(), *c = me ? *(uint8_t**)(me + 0x640) : nullptr, *cam = c ? *(uint8_t**)(c + 0x38 + 8 * *(int*)(c + 0x68)) : nullptr;
+    uint8_t** on = cam ? *(uint8_t***)(cam + 0xF0) : nullptr;
+    return cam ? (*(int*)(c + 0x68) == 5) | (on && *on) << 1 : 0;
+}
+static bool scene_has(int player) {  // host: a script holds that player's camera
+    const uint8_t cam = player ? g_partner_camera.load() : camera_held();
+    if (cam & 1) return true;
+    // A script's "on" counts while the camera really hangs there: the last door of l19 never switches it off, the scene behind the door takes it back. The partner's game needs a moment to say it.
     std::lock_guard<std::mutex> lk(g_act_mtx);
-    return std::any_of(g_owned.begin(), g_owned.end(), [&](auto& o) { return o.second.owner == player && (o.second.held & 2); });
+    return std::any_of(g_owned.begin(), g_owned.end(), [&](auto& o) { return o.second.owner == player && (o.second.held & 2) && (cam & 2 || GetTickCount64() - o.second.busy < 1000); });
 }
 static bool goes_down(uint8_t* e, const uint8_t* hit) {  // host: a hit is about to kill this one. True = it does not
     uint8_t* partner = engine_hosting() && g_partner_here ? partner_entity() : nullptr;
@@ -9099,6 +9307,7 @@ static void down_update() {  // every frame, game thread
     if (new_level || (!host && !partner)) d.who = was = -1, g_down = d;
     if (partner) same_rules(d, new_level);
     g_chokes = partner && me && g_no_save_orig && g_no_save_orig(me);
+    g_camera = partner ? camera_held() : 0;
     const int before = std::exchange(difficulty, host && !new_level ? exe[0xFD51EB] : -1);
     if (before >= 0 && difficulty >= 0 && before != difficulty) ui_rules_of_save(ui_newest_save().c_str());  // changed in the options: the checkpoint goes on with it
     const bool ours = d.who == my_side();
@@ -9201,6 +9410,7 @@ static bool g_masks = false;
 static uint64_t __fastcall cam_update_hook(uint8_t* mgr) {
     uint64_t r = g_cam_update_orig(mgr);
     partner_hide_update();
+    name_update();
     if (g_masks) masks_update();
     down_update();
     partner_handle_follow();
@@ -9354,7 +9564,7 @@ static uint64_t __fastcall place_hook(uint8_t* e, float dt, float* matrix, float
             float to[3], d2 = 0;
             for (int i = 0; i < 5; ++i) g_ride_at[i] = on == g_rides && again ? g_ride_at[i] + (r.at[i] - g_ride_at[i]) * (1 - expf(dt * -20)) : r.at[i];
             from_axes(on, g_ride_at, to);
-            if (class_of(on) == kMountedGun) memcpy(on + 0x6C8, g_ride_at + 3, 8);  // only its gunner's game turns it (RVA 0x35EF10)
+            if (class_of(on) == kMountedGun && !on[0x840]) memcpy(on + 0x6C8, g_ride_at + 3, 8);  // only its gunner's game turns it (RVA 0x35EF10); +0x840: we sit there too
             for (int i = 0; i < 3; ++i) d2 += (to[i] - at[i]) * (to[i] - at[i]);
             if (!(d2 <= 36)) on = nullptr;  // that thing is elsewhere in our game, or the message holds no numbers
             else put(to);
@@ -9532,6 +9742,8 @@ static void install_netframe_counter() {
         LOG_ERROR("engine: inventory hook failed: a player's hands can count as taken after a respawn");
     if (memcmp(exe + 0x6D4F10, "\x48\x89\x5C\x24\x08\x48\x89\x6C\x24\x10\x48\x89\x74\x24\x18\x57\x48\x83\xEC\x20", 20) != 0 ||
         MH_CreateHook(exe + 0x6D4F10, (LPVOID)&hit_send_hook, (LPVOID*)&g_hit_send_orig) != MH_OK || MH_EnableHook(exe + 0x6D4F10) != MH_OK ||
+        memcmp(exe + 0x220DB0, "\x4C\x8B\xDC\x55\x56\x41\x54\x41\x57\x49\x8D\x6B\xA1", 13) != 0 ||
+        MH_CreateHook(exe + 0x220DB0, (LPVOID)&hand_on_hook, (LPVOID*)&g_hand_on_orig) != MH_OK || MH_EnableHook(exe + 0x220DB0) != MH_OK ||
         memcmp(exe + 0x2966B0, "\x48\x83\xEC\x28\x48\x81\xC1\x10\x07", 9) != 0 ||
         MH_CreateHook(exe + 0x2966B0, (LPVOID)&trigger_hook, (LPVOID*)&g_trigger_orig) != MH_OK || MH_EnableHook(exe + 0x2966B0) != MH_OK ||
         memcmp(exe + 0x513930, "\x48\x89\x5C\x24\x10\x48\x89\x6C\x24\x18\x56\x48\x83\xEC\x40", 15) != 0 ||
@@ -9752,6 +9964,11 @@ CoopStatus coop_status() {
         st.down_left = d.left / 1000.f, st.helped = (float)d.help / kHelpMs;
         st.down_off = g_down_off, st.down_turn = g_down_turn, st.down_near = g_near_down;
     }
+    if (st.players > 1) {
+        std::lock_guard<std::mutex> lk(g_msg_mtx);
+        st.partner = g_partner_name;
+    }
+    if (const uint64_t to = g_name_at; to && st.phase == CoopPhase::Playing && !paused_by_player()) memcpy(&st.name_x, &to, 4), memcpy(&st.name_y, (const char*)&to + 4, 4);
     return st;
 }
 void coop_notice(const std::string& text) {

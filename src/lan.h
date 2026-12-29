@@ -19,6 +19,10 @@ struct LanGame {
 // player_name: what others see; empty = the Steam name, else "Host". game_port: the UDP port this game hosts on.
 void lan_init(const std::string& player_name, uint16_t game_port);
 
+// This player's name for the other one, UTF-8, at most 31 bytes; empty = not known. And a check for one that came over the network.
+std::string lan_player_name();
+bool lan_name_ok(const std::string& name);
+
 // Hosts that answered in the last 4 s. Calling this keeps the search running (one question per second).
 std::vector<LanGame> lan_games();
 

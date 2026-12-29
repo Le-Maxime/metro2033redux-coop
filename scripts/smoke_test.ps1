@@ -10,7 +10,8 @@
 param([string]$Save = 'coop_start', [int]$Wait = 105, [switch]$Death, [switch]$Revive, [switch]$Launcher, [switch]$Steam)
 $ErrorActionPreference = 'Stop'
 $start = Get-Date
-$boot = "@wait_log playing video 30;@wait 1;@pad 1000 0 0 200;@wait 2;@pad 0010 0 0 200;@wait 2;@pad 1000 0 0 200;@wait 2;" +
+# skip_video: a window without the focus keeps the intro video's pause, and the level would begin behind it (FINDINGS 10.3)
+$boot = "@wait_log playing video 30;@wait 1;@pad 1000 0 0 200;@wait 2;skip_video;@pad 0010 0 0 200;@wait 2;@pad 1000 0 0 200;@wait 2;" +
         "gameload $Save;@wait_log load save bin 30;@wait 1;@finish_load;@wait 1;@unpause_all;@wait 4"
 # host strafes 2 s about 40 s after hosting
 # -Death: ~25 s after the strafe the host turns to slot 1's body and fires 3 s; then health -1; both play again about 15 s later
@@ -24,7 +25,7 @@ if ($Steam) {  # Esc closes the lobby page, which opens by itself and would take
 } else {  # the launcher sets mode / join_address / engine_bind_port; the DLL inserts @host after the load
     & "$PSScriptRoot\set_ini.ps1" host "exec_on_start=$boot;@wait 55;@pad 0 -32000 0 2000$kill;@wait 60" exec_delay_s=0 | Out-Null
     # client presses A / START / A at the title screen like a player; the menu then starts and the DLL joins
-    & "$PSScriptRoot\set_ini.ps1" client "exec_on_start=@wait_log playing video 30;@wait 1;@pad 1000 0 0 200;@wait 2;@pad 0010 0 0 200;@wait 2;@pad 1000 0 0 200" exec_delay_s=0 | Out-Null
+    & "$PSScriptRoot\set_ini.ps1" client "exec_on_start=@wait_log playing video 30;@wait 1;@pad 1000 0 0 200;@wait 2;skip_video;@pad 0010 0 0 200;@wait 2;@pad 1000 0 0 200" exec_delay_s=0 | Out-Null
 }
 & "$PSScriptRoot\run_test.ps1" -Client -Launcher:$Launcher -Steam:$Steam -Wait $Wait -Tail 0 | Out-Null
 

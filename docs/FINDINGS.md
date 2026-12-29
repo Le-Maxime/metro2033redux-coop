@@ -125,7 +125,7 @@ after the events they may refer to.
 | 12 | a link between two blocks of such a script that the other game has to run (7.8) |
 | 13 | a line for the other player's screen, by its number: a scene that moves both waits for the other one (7.8), the way out waits, a way has closed; or: come to the host, the story went on there (7.15) |
 | 14 | the client's player bought, sold or traded something in: the host makes or removes it (9.4) |
-| 15 | one bullet of a mounted gun: where, which way, its spread and the rounds left (7.5) |
+| 15 | one bullet of a mounted gun: where and which way in the axes of what the gun stands on, its spread and the rounds left (7.5) |
 | 16 | once a second: which script motion people and monsters near the players play, and its second (7.3) |
 | 17 | people and monsters: the state of the body and the inputs of its animation graph; 10 times a second near the partner, less often further away (7.3) |
 | 18 | where things are that fall or get pushed, and bodies on the ground (2.8) |
@@ -141,6 +141,7 @@ after the events they may refer to.
 | 28 | the ladder this player is on, 10 times a second (8.4) |
 | 29 | how the people stand whom the story has switched off, once for each joining partner (7.3) |
 | 30 | from the host: who lies on the ground, how much time and help is left, the rule the host chose, difficulty and play style; from the client: it helps the host's player up (3.7) |
+| 31 | this player's name, with every ping: UTF-8, at most 31 bytes. A name with a control character in it is not taken (10.1) |
 
 ### 1.5 Steam (verified with a stand-in for Steam; the last two points with real accounts)
 - The game loads `steam_api64.dll` itself and takes its functions by name. Its object at RVA 0xFBD768 holds them: +8 type
@@ -259,6 +260,8 @@ argument: gone in the same frame, also in a pause (RVA 0x6A9030 puts it on the l
   are 150 to 210 ms behind and 0.3 to 0.7 m off on average, 3.0 m at worst; over the stand-in for Steam with 60 ms each way and 2 %
   loss 160 to 360 ms and 0.5 to 1.2 m, 7.2 m at worst. A fight in `l21_nazi_outpost` over that line: 45 creatures, 155 ms behind, 0.17 m
   off on average, 0.7 m at worst, another body state for at most 1 % of the time, all guns and rounds the same afterwards.
+- Two PCs of different speed: with the host held at 25 frames a second and the partner at 60, or the other way round, the smoke tests pass and both games stay as close as at 60 and 60 (`l03_chase`, `l12_ghosts`, `l18_depot`,
+  `l21_nazi_outpost`: copies 140 to 162 ms behind, 1.5 m off at worst, the same motion 96 to 98 % of the time instead of 99.9 %).
 - A game keeps the received states of an entity in a vector (object+0x290, 0x40 bytes each, time at +0x30, count +0x29A). It has room for ten
   and moves to the heap when more come in while the game's clock stands.
 - A game shows what comes from the network 50 ms in the past (0x32, e.g. in RVA 0x1C9A00 for players and 0x1C9F1C), so that a late
@@ -395,6 +398,20 @@ argument: gone in the same frame, also in a pause (RVA 0x6A9030 puts it on the l
   nothing here.
 - In MP mode every hit goes into the network's event queue first (RVA 0x6D4F10, 0x6B10D0), also on the host, and is carried out
   from there on both sides (0x6B2490). The packed form keeps only three of the flags. A client's scripted hits do nothing.
+- Verified: single player neither hurts anybody nor tells the scripts for a hit under 0.05 (RVA 0x224360, 0x13E490, 0x2413B0), but what comes out of the queue (8) always counts. What a bullet leaves goes on to
+  what the thing hangs on (RVA 0x220DB0: a copy of the hit, at least 0.01), and the copy kept the 8. One bullet on the armour of the trolley in `l17_trolley_combat` counted for the plate, the stand and the
+  trolley: with nobody shooting back the trolley was in pieces after 6.7 s, in single player after 10 to 12 s. The copy now goes without the 8, so the limit holds again, and with a flag of the mod's own (0x1000,
+  which the exe never asks for) that keeps it out of the queue. With that 9.6 and 18 s, and both games count the same.
+- Verified: the queue (RVA 0x6AFA00) takes a hit only if the thing, or what it hangs on, is a creature (vtbl+0x708), or if physics moves the thing by itself (vtbl+0x628, RVA 0x221AD0: the shell's flags +0x18
+  with 0x200000 and without 0x1000). Hits on everything else were lost, deaths too: 98 rounds at the engine of the first pursuers' vehicle in `l17_trolley_combat` (206F, moved by an animation) take the count of
+  its script (800, block 10) from 64 to 14 in single player, in co-op 53 rounds took it from 65 to 60, for its loose parts only. The function now says yes to everything: from 64 to 25 with the host's 104 rounds, to 0 with 105 of the partner's.
+- Verified: the queue also drops hits without damage, and those of type 2 (knocks) on everything but players. Knocks between things carry none (all 25 of 30 s on that ride), but the trigger `entity/collision`
+  listens to them (list at entity+0x380, count +0x38A). Two scripts have one, the pot over the campfire in `l16_frontline` (6FF) and `l22_black` (3E0): the fire goes out when the player bumps into it. The host's
+  game now tells its scripts by itself. The partner's body does not knock against things in the host's game, so the partner has to use the pot or shoot it.
+- Verified: a hard knock of the player's body counts as a hit for the scripts, in single player as well. The generator of `l16_frontline` (FE7B) is broken after five: alone one run into it was enough (5 to 0 at once),
+  the host in co-op needs several (7 counts in 4 runs, 1 in 6), and the partner's knocks do not count.
+- A knock also pushes: who plays alone moves a loose thing by walking into it (RVA 0x224360, from an impulse of 20 on). In a session the queue lost these knocks, and the mod takes the push out of what it hands to the
+  scripts: each game would push the thing by itself. So nobody's steps move loose things in co-op, shots and explosions do. Derived from the code, not measured.
 - Verified: the queue also packs the damage into 16 bits (RVA 0x4CCF0: steps of 100/65535, rounded to the nearest). A scripted blow of 1.0 arrived as 0.9995, so
   the watchman behind the door in `l09_dead_city_1` (6602 `ambush_door`) kept 0.0005 of its health and the scene did not go on, for a host alone too. The mod
   rounds up before it is packed.
@@ -539,12 +556,14 @@ argument: gone in the same frame, also in a pause (RVA 0x6A9030 puts it on the l
   both play in `l19_defence`: 13 s, 4 s of it the view of the dead.
 - A checkpoint can kill the partner at once, and both would go round for ever. Who dies twice in a row within 15 s of play gets a new body beside the host 5 s
   later instead (`@respawn`; until 2026-12-27 that was the rule for every death of the partner). Checked with four deaths in a row: checkpoint, checkpoint, new
-  body, and after 17 s of play the checkpoint again.
+  body, and after 17 s of play the checkpoint again. Not at the turret of `l17_trolley_combat`: only a checkpoint gives the partner a seat there, and a new body stood
+  beside it until the next death (40 s). There every death loads the checkpoint (two in a row: 11 and 12 s).
 - A dead client stays dead in the engine. With `@respawn` the host gives the slot a new body, and the client's game switches to it by itself.
 - The dead body stays where it is until the host removes it (2.3).
 - Ids come again when a level or checkpoint is loaded: in `l36_ostankino` the partner's body is 0x106 after every reload. The mod remembered
   the last dead body over a reload, took the next one for it and removed it before its things were copied. The partner's game then
   crashed in its HUD (RVA 0x52546C). It now forgets with the level. Verified: partner, host and partner again die within 20 s, four times in a row.
+- The HUD (`*(*(0xFBD7A8)+8)`) has a counter at +0x128 (`_hud_disabled` in saves): while it is not 0, the game draws neither the HUD nor the player's own gun and hands. Verified in both games of a session.
 - The weapon HUD (`*(*(0xFBD7A8)+8)`, its weapon part at +0x190) keeps its player as a bare pointer at +0x6D8, and after a
   respawn that was still the old body. RVA 0x528A70 (weapon part, player, 1) resets it; the mod calls it for every new body.
 - Verified: breathing bad air kills through a script in every player's own prefab (`actions/engine/show death menu`), with
@@ -657,7 +676,9 @@ use key beside them for 4 s. After 30 s without help, or when the second one is 
 - RVA 0x224360 decides a death: health at or below 0 becomes 0.01, then 0x6D4F10 (entity, hit, died = 1) queues it, on the host only. The mod answers 0 there instead. Only
   the host's game has that moment, for either player, so the host keeps the state and tells it in message 30, ten times a second while somebody is down. A client asks for help the same way.
 - Deaths without a hit stay deaths: bad air, water, pits and scenes go through `player_dead_by_*` and `show death menu`.
-- While a script or a creature holds the player's camera (a demon carries them, a lurker pulls them into its hole, a scene drags them), nobody goes down: the script would go on for one who lies elsewhere. A blow weaker than 1, all
+- While a script or a creature holds the player's camera (a demon carries them, a lurker pulls them into its hole, a scene drags them), nobody goes down: the script would go on for one who lies elsewhere. What counts is the camera
+  itself: number 5 is active, or it hangs on something (its link +0xF0) since a script of that player did `attach camera`. The script's word alone is not enough: in every level some scripts never switch the camera off, because the engine
+  or the next scene takes it back (the last door of `l19_defence`, 2716). The partner's game tells the host in message 5. A blow weaker than 1, all
   of a healthy player's health, then takes all but 0.01, and the player stands there again when the script lets go. A stronger one kills as in single player. Blows of scripts have their strength at block+0xCC. In the 27 levels 98 scripts
   take the view and strike: 0.1 to 0.7 is damage, 1 to 1000 is meant to kill (but for the falling floors, which protect the player from their own blow), and no fight that the player loses ends with a weak blow (derived from the scripts).
   Checked in `l21_nazi_outpost` with either player at 0.1 when the demon lets go for 0.2: alive, on their feet, nobody down. At 0.1 before the grab the demon has a deadly scene of its own, and that one kills as in single player.
@@ -687,7 +708,7 @@ use key beside them for 4 s. After 30 s without help, or when the second one is 
   position yet. Held from the first frame, `l33_d6` attached both players to a railcar at (0, 0, 0). Once the car had its real
   place they stood 130 m beside it, fell and died, after every change from `l32_cave`.
 - Each side sends its state (message 5) on every change and once a second. A game holds while the other one loads or is
-  paused, so one player's pause menu stops both.
+  paused, so one player's pause menu stops both. A second byte says whether the player is about to choke (bit 0, see 6), whether a script has locked their camera (bit 1) and whether it hangs on something (bit 2, see 3.7).
 - After a respawn the id of the new body reaches the partner's game a frame or two before the body. That does not count as "loading"
   (300 ms are allowed), otherwise both games stood still for 20 to 50 ms at most respawns.
 - The clocks of both games start within about 0.3 s of each other. After 120 s the host stops waiting (`@nowait`). The client waits as
@@ -727,7 +748,8 @@ level's long effects, but no short sounds and effects. The host sends the action
 - A level's end first sets level+0x140. With it, `save_player` (0x3C9DB0) gives the player back what a scene has taken away
   (hands, knife, torch, timer: 0x1D80F0). The console command `nextlevel` goes the same way, to the level named at level+0xE0;
   `save_player` typed by hand does not. Verified from `l28_driving` to `l33_d6`: both players keep everything.
-- `<level>.player` holds the player's belongings. RVA 0x3CA400 puts them on the new level's player, with ids below 0x100.
+- `<level>.player` holds the player's belongings. RVA 0x3CA400 puts them on the new level's player, with ids below 0x100. It names its level near the beginning (`2033\l19_defence`):
+  copied to another level's name it is read and not used, and the player begins with what the level itself gives.
   A client that loads such a world crashes, so while hosting three patches in RVA 0x6A5B90 give them normal ids. Without a
   controlled entity the whole function is skipped (client).
 - A `.player` file without hands, as `save_player` typed by hand in the middle of a scene writes it (seen with Riga's bar),
@@ -748,7 +770,7 @@ level's long effects, but no short sounds and effects. The host sends the action
   at +0x1D98 with `2033_` in front), 5 to 7 load. The engine also refuses while the player chokes ("'player' rejects the save"): the player's vtbl+0x280 (RVA 0x1E74D0) says no
   when it stands in gas and its filter lasts less than the limit at RVA 0xF2E178. That asks the host's player
   only. A checkpoint written while the partner chokes would bring them back to where they die (derived). So the partner's game tells the host whether its player chokes, and the host's game refuses the save for
-  either (checked in `l09_dead_city_1`: saved, refused while the partner has no air, saved again).
+  either (checked in `l09_dead_city_1`: saved, refused while the partner has no air, saved again). A checkpoint that is refused helps nobody up.
 - When a level's end leads into the next level, the game writes `auto_save` as a copy of that level's `.player` file (it begins
   with "artm", a full save with "DEZP"). `gameload` starts the level anew from it, without the log line `load save bin`. The start script of a level can do the same
   (`l00_intro`, 0.1 s after the start).
@@ -764,6 +786,11 @@ level's long effects, but no short sounds and effects. The host sends the action
   game ("invalid entity in deserialize_vs_block", crash RVA 0x93A50B) unless `silent` is set. A checkpoint of `l11_dry` with a
   partner in the level held a timed script call for the partner's body, which saves leave out, and could not be loaded. With
   `silent` always set the same file loads, and a partner can join.
+- The list of timed calls (RVA 0xFC10B8: +8 entries of 24 bytes {time, target with the kind of call in its lowest two bits, function}, u16 count +0x12) is saved
+  too (0x6938E0, read by 0x693AA0). A call of an entity (kind 2, written by 0x6E5860, read by 0x6E5650) is kept as the entity's id, and the reader does not check
+  whether that entity is there: AV 0x6E577E. Sounds that wait on an entity (0x749CD0) are such calls. A checkpoint of `l16_frontline` that was written while one waited
+  on the partner's body crashed the host at every load. The engine writes an empty call for what it never saves (vtbl+0xB80), and now for what a checkpoint leaves
+  out as well. Verified with such a call put there by hand: the same checkpoint crashed the build before, and loads with this one.
 - Derived: an entity writes spawn data with vtbl+0x150 and reads it with +0x148, its running state with +0x160 and +0x158. The
   running state has every script's (graph vtbl+0x70 save, +0x68 load; each block's +0x10 and +8).
 - RVA 0x3CD210 writes a level's entities. One without a state of its own (vtbl+0xB88 returns 0) that does not hang on a creature gets
@@ -1016,8 +1043,28 @@ joiner.
   a player, not when he dies, and the engine does not ask who sits there: a player who took the gun of a soldier shot from afar sat at a gun that fired by itself. Derived: single player
   does the same. The mod drops these orders while a player has the gun (+0x840 = 1).
 - In all scripts of the 27 levels a player can take five guns: 213, 352, 455 and 20C of `l16_frontline`, three of them after their soldier is gone, and the turret 2D7 of
-  `l17_trolley_combat`, where the story puts the host. The use triggers of 218 in `l08_market` and of the flamethrowers EC04 (`l03_chase`, `l23_polis`) are only switched on by getting off, so
+  `l17_trolley_combat`, where the story puts "the player": both of them. The use triggers of 218 in `l08_market` and of the flamethrowers EC04 (`l03_chase`, `l23_polis`) are only switched on by getting off, so
   nobody ever gets on (derived; 218 tried).
+- **The turret 2D7 is two guns, one in each game**, and each player turns and fires their own. What a player does there comes out of the script: "kulemet mode" (vtable RVA 0xB98C78) calls its
+  outputs `fire_start`, `fire_end`, `on_shot` and `empty_click`, behind them are the motions of hands and barrel, the shaking and the sound of the shot; two key triggers turn the stand under the gun
+  (B900, vtable RVA 0xA76FB0: angle +0x5F0 in degrees, which way +0x608, every frame 0x35BB20) through "station stand mode" (vtable RVA 0xB98890, left 0x597BA0, right 0x597BF0), two more make it creak.
+  All that ran on the host for either of them and was told to the other game, so both guns turned and fired whatever one player did. Now each game does it for its own player only, and no soldier's gun is
+  touched by the rule: 2D7 is the only gun on a stand in the 27 levels. Of the other player's shot a game makes the bullets, so both can hit the same pursuers, and the sound. Verified in both directions:
+  15 rounds fired, the other gun fired none, did not move and heard 15 shots. At the end of the ride the script takes both off,
+  and both see the scene in which the player climbs down.
+- Whose hits count there: a creature is hit in the game of the player who shoots (2.5). What the script of the ride listens to are parts of the buggies (`proxy_bike_...`, triggers "hit"), and those only the host
+  hears. The host made the partner's bullets where the partner had fired them, in the world, and 150 well-aimed shots set off none of those triggers (what hit the vehicle itself was lost in the queue as well, 2.7). A shot arrives 25 to 70 ms later and the partner sees everything about 150 ms
+  late, so the trolley and its pursuers were already two to three metres further. Now a shot travels in the axes of what the gun stands on (the last one up the chain of parents, +0x118). Verified: 86 of 170 shots hit the first buggy in the host's game too, and its driver was dead after 14.
+- A player's own bullets keep their place in the axes of the gun (bullet +0xA7 = 1, made by RVA 0x3C23D0 with vtbl+0xC8 of the gun), everybody else's fly through the world (derived).
+- The mark on the screen for a hit is a script's in `l08_market`, `l17_trolley_combat` and `l24_alley` ("show hitmark" behind triggers "hit" and "die"): both players saw the mark of either one's hit. It now goes to the
+  one who hit last: the triggers ask RVA 0x732BC0 who it was. Verified in `l17_trolley_combat`: five hits of the partner, five marks in the partner's game and none in the host's; the host's own ones only in the host's.
+- How long the trolley lasts there: a `logic/counter` (count +0x20, 0x80000001 = untouched, start value +0x24) for the hits of each gunner, 60 for the first, 65 for the second, 40 to 70 for the others. The
+  gunners aim at the host's body, which swings round with the stand: facing forward the trolley loses 3 in 20 s, facing the pursuers without a shot all of it in 10 to 18 s. A trigger whose "Initiator" is dead
+  counts everybody's hits, so whoever leaves the first pursuers alive has every count running at once. In co-op each hit on the armour counted three times until 0.5.0 (2.7).
+- Taking a gun: +0x4A0 goes from 0x81 (the player's own weapon is put away) to 0x82 (the script brings up the hands) and 0x51 (ready; a gun fires only with bit 0x10), 3 is getting off; the script's "do next"
+  (RVA 0x3544B0) ends 0x82 and 3. vtbl+0xE88 (RVA 0x35F1B0, common part 0x355140: gun, block, on) gives the gun to the first player among the things that hang on it (+0x150).
+- The game saves as soon as the player sits at 2D7, so every death on that ride comes back to it. In the save the host's body hangs on the gun; the partner's body is new, no script puts it there, and it stood
+  beside the gun without one. Now it is hung on it with the host's bone (+0x120) and offset (+0x160) through RVA 0x6D4690, and takes it with vtbl+0xE88. Verified by joining there and after a death.
 
 ### 7.6 Doors and levers (verified on l01_hunter)
 The client's use key reaches the host by itself (RVA 0x6B0F90). There the triggers ask whether the user is "the player"
@@ -1079,6 +1126,7 @@ back to both.
   "Begin" is block+0x20. Two last stands wait for it so that they end before the player dies, `l00_intro` (FE80/77) and `l36_ostankino` (1D53/81), or else after their time. The host's copy now
   hears the hits on both bodies there, not in the scripts of the player's own body. Verified in `l00`: a fall that left the partner 0.11 started the end scene in the same moment, and the
   health was 1 again; one that left 0.23 did not. Without the hook the partner stood there with 0.07 for 24 more seconds, until the time was up.
+  Known limit (derived): the list belongs to the body. A partner who drops out and joins again in the middle of a last stand has a new one, and nobody listens to it: the stand ends with the host's health or with its time.
 - An `input` block without links that has byte +0xD4 = 0 swallows its key (action id at +0xD0): scripts take jump, crouch,
   sprint and others away with it. The level offers a key to the list in g_level vtbl+0x148 (RVA 0x3D2F30), before the player
   gets it. The client runs the triggers of a level's scripts but not their actions, so a zone in `l19_defence` (E0A) took five
@@ -1132,7 +1180,7 @@ always the host.
 
 - Rocks (`l24_alley` 3E0A), claws through a hatch (`l24_alley` 9EF) and a bomb (`l32_cave` 3902) hit "the player" if a zone has opened a gate (`logic/lockers`) in front
   of the blow. The zone knew only the host, so nothing hurt the partner there. The gate now opens for the first of the two and closes behind the last, and
-  the blow hits each who stands in the zone.
+  the blow hits each who stands in the zone. Checked with the claws: the partner alone in front of the hatch, the host alone, both.
 
 ### 7.9 Monsters and traps that grab a player (verified unless marked)
 - Nosalises, arachnids and watchmen (145 graphs) begin with `scripts/triggers/start script` (vtable RVA 0xBB9C48, callback
@@ -1309,10 +1357,22 @@ player saw a body in front of the wheel that let its arms hang.
 - Checked with the partner alone in front, zone by zone: `l16_frontline` and `l24_alley`. People speak, enemies wake, checkpoints are written at the partner's place, the host is brought along, and after a
   death both stand where the partner was. While that one hangs on a ladder, falls or sits somewhere, a checkpoint is written at the host's place (ladder 303 of `l19_defence`).
 - **The way out** (signal `nextlevel`, 14 triggers in the 27 levels) waits until both are within 10 m or in the zone, 20 s at most by the game's clock, which stands still while somebody has the menu open. Whoever walks on beyond it ends the
-  wait at once: there may be no floor. **A lift or a train** (a zone that leads to `platform_attach` without a delay: 6 in `l32_cave`, 8 in `l33_d6`) waits until both are in such a zone of its script (the last train of `l32` has one in each
-  wagon) or ride it already; 10 m away the doors shut in front of them. After the 20 s the mod puts whoever is still outside right beside the first one. Whoever steps out again takes it back. Checked with the lift B508 of `l33_d6`, the
-  partner first: the host comes after 5 s, never comes, waits 7 m away, the partner steps out; and the host first. Then the train of `l32_cave` (300C, 300E) and the last one of `l33_d6`. A platform that a script attaches later, after a
-  `logic/delay`, waits for nobody: when the wagon of `l05_lost_tunnel` falls (2CD), whoever is not on it yet is put on it (checked with the partner on it and the host 12 m before it).
+  wait at once: there may be no floor. Several triggers can wait in one place: at the end of `l22_black` (50E, zone 535) one leads to the next level and one to the wall behind the gate, and both are told. (With only one of them told the level still ended: the wall's rule puts the second player into that very zone, and that one's own step then fires the other trigger.)
+- **A lift or a train** is a zone that leads to `platform_attach` without a delay (6 in `l32_cave`, 8 in `l33_d6`), or one that switches such zones on: the last train of `l33` (4027) asks who is in which wagon when its doors shut. It waits
+  until both are in such a zone of its script (the last train of `l32` has one in each wagon) or ride it already; 10 m away the doors shut in front of them. After 20 s the script is told that "the player" is in. That is not yet the start: the
+  lifts of `l33` also wait for Miller. When it really leaves (`platform_attach`), the host brings whoever is not in it to the other one, to the very spot: a step behind them is outside the door. Whoever gets out again takes it back,
+  and it waits for them anew. Out means in none of these zones and not on the platform, so whoever goes on to another wagon is still in, and it holds for zones without a "Leave" too (`l32_cave` 3A5: the wagons are 16 m long, and
+  somebody who walks through one is still in it). Once it has left, its zone waits for nobody any more: that of 51C (55E) rides along with the lift 12C and stays on, and 52A uses the same zone for the way from floor 2 to 3.
+- The partner has to hear of being brought before they hear of the platform, so the host decides that first and tells its scripts' action after it. `platform_attach` takes a body along from wherever it stands, and outside of the lift it
+  falls for ever. The body becomes the platform's child only in the next frame (derived: RVA 0x3910C0 queues 0x3924C0 for that). A jump to the lift in the same frame is applied twice and ends beside it, and one frame later the player no
+  longer counts as free to go. The other way round goes well only while no packet between the two messages gets lost: in one run over a bad line the partner fell to their death. Verified with a build that carries both out in the order of
+  their arrival: 1.6 km deep before, 0.02 m from the host now.
+- Checked with the lift B508 of `l33_d6`: the other one comes after 5 s, never comes, waits 7 m away; whoever is in it alone steps out; one of two steps out and comes back; one is in it long before Miller, and the other one is left alone
+  until it goes. The lift 12C of `l33_d6` over both of its rides, with one player who gets out first on floor 2. The train of `l32_cave` (300C, 300E), at the place where `move_train` puts it, with one player who walks through the wagon, gets
+  out and in again; and the last one of `l33_d6`. A platform that a script attaches later, after a `logic/delay`, waits for nobody: when the wagon of `l05_lost_tunnel` falls (2CD), whoever is not on it yet is put on it (checked with the
+  partner on it and the host 12 m before it). Two who stand 12 m apart in that wagon both stay where they are: its zone is 22 m long, and only the distance from its middle counted before. It falls from 3.4 s to 8.1 s
+  after they were put on it, and who is still in its zone then dies, as alone. `platform_detach` runs in both games as soon as the first of the two reaches the way off; the other one still gets out: both got off when
+  they ran through it 1.5, 2.5 and 3 s apart, either of them in front.
 - **A wall** (`actions/player/restrictor obstacle`, vtable RVA 0xBA7F70, on 0x3F39CC, off 0x3F3A80) is a restrictor with bit 16 set at +0x200. RVA 0x7605F0 then empties its list of bodies (vtbl+0xD70 =
   0x740EB0) and makes its PhysX trigger a solid shape (part +0x110, vtbl+0x110 = 0x7655A0): group 10 instead of 5. The bit is part of a save. In the table at RVA 0xF577E0 (18 by 18 bytes) group 10
   meets group 6 only. It stops the player of that game: the other player's copy walks through it (`l24_alley` AE6, closed for the host, open for the partner; the host sees them pass).
@@ -1627,6 +1687,9 @@ Used by `src/ui.cpp` and `src/dllmain.cpp`.
 - Without a loaded level (pointer at RVA 0xFBD820 is null) the game shows its developer console, except while a level
   loads (`int` at RVA 0xFBDFC0 is 1 then, 2 = loaded and waiting, 8 = running). That is what a player would see while a
   `connect` waits for its answer.
+- The name above the other player's head: the engine keeps the view of the frame at RVA 0xFC11B0, the projection at 0xFC11F0 and both in one at 0xFC1230 (4 x 4 floats, a place is a row: x is place . column 0
+  + the last row, w column 3), next to the camera's place 0xFC1170. The point is 0.3 m above the bone `bip01_head`, worked out right after the camera is set (RVA 0x6C3930). It is drawn over the picture, so it
+  shows through walls. No name while the other body is hidden (same seat, a scene through the camera), in the menu and while the games wait. Verified in both games.
 
 ### 10.2 Input (verified unless marked)
 - Input object, pointer at RVA 0xFBD7B0: one byte per key at +0x4AC (0x120 keys: DirectInput codes, mouse buttons from
@@ -1647,8 +1710,10 @@ Used by `src/ui.cpp` and `src/dllmain.cpp`.
 - After 2 minutes without input the main menu plays a video, and a level that loads behind it shows nothing. The console
   command `skip_video` ends it (handler RVA 0x53D40, does nothing without a video).
 - A game whose window has no focus at its start, or loses it before the title screen is passed, stays black at 1024x768. As soon as the window gets the focus the log has
-  `POP PAUSE - REASON [play_video]` and then `[window] resize`, and the game goes on. `skip_video` alone does not wake it. Derived: the key gets through while the intro
-  video still counts as running, because the log says `!P not empty pause stack when loading new level!` in that case. A player who accepts an invite and clicks elsewhere
+  `POP PAUSE - REASON [play_video]` and then `[window] resize`, and the game goes on. Derived from the code: the renderer's frame function (RVA 0x863290) takes the pause of a
+  video away once the video's thread has ended, and the main loop (RVA 0x662A10) calls it only while the window is active (byte RVA 0xFBDF54) or the MP flag is on. Keys get through
+  all the same, so a level can begin behind that pause (`!P not empty pause stack when loading new level!`). `skip_video` after the end of the video takes the pause away too (RVA 0x8290B0),
+  the picture still needs the focus. A player who accepts an invite and clicks elsewhere
   while the game starts could meet the same; not seen yet.
 - While the game starts, moving its window from outside is harmless. A change of the window's style or size from outside froze it, and the engine puts its own style and
   place back later. A window larger than the screen is cut to the work area.
@@ -1696,6 +1761,7 @@ All of them are game code that relies on one player who always exists. Every one
 | random | joining while the host's crosshair spread is 0 | one byte left out of the host's save (4.2) |
 | 0x52546C | HUD of a body that was removed while it was being made (setup RVA 0x525440 reads the player's inventory) | it is not removed any more (3.3) |
 | 0x7534B5 | host saves for a joiner; a timed call belongs to a deleted script | such calls are removed before the save; not seen running |
+| 0x6E577E | the host loads a checkpoint that was written while a sound still waited on the partner's body, at every try | the call is left out of the save like the body (6) |
 | 0x65856A | leaving while a level loads | `disconnect` waits for the level (10.4) |
 | 0x674ECA | the host's save arrives after leaving, or after a bare `disconnect` | the load fails cleanly (10.4) |
 | 0x2F7A21 | the host's `play cover path` reaches an NPC that had no update yet on the client (its task, brain+0x8D8, is null); seen after the change to `l28_driving` | RVA 0x2F7A10 and 0x2F7A40 skipped without a task |
@@ -1759,7 +1825,9 @@ nothing until a profile is signed in (pad A, START, A at the title). After it, w
 
 - The weak spots of demons count for the partner's shots by construction (RVA 0x2FF500 is asked with whoever shot); no such hit was seen in a test.
 - A first session of two people on two PCs ran on 2026-12-26: invite, join and loading over Steam worked, 3 minutes of `l00_intro`. What they saw wrong is in 7.3, 7.14, 8.3 and
-  9.8. Not tested: a longer session, LAN, more than two players.
+  9.8. Not tested: a longer session, LAN, more than two players, REVIVE over that way.
+- Not tested: soldiers at the mounted guns of `l05`, `l19` (9507) and `l36` (1DF8), the harpy 207 of `l36`, the other player's hands while they pump up a gun or wear night vision goggles.
+- The ambush of `l17_trolley_combat` (2D7/38 waits for the fire key) starts early only with the host's shot, and by itself without one.
 
 ## 15. Tools
 

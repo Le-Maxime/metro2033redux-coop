@@ -84,8 +84,14 @@ static std::string player_name() {
         void* friends = get ? get() : nullptr;  // null while Steam isn't running
         if (const char* n = friends ? name(friends) : nullptr; n && *n) return n;
     }
-    return "Host";
+    return "";
 }
+std::string lan_player_name() {
+    char name[32] = {};
+    set_text(name, player_name());
+    return name;
+}
+bool lan_name_ok(const std::string& name) { return name.size() < 32 && strlen(name.c_str()) == name.size() && text_ok(name.c_str(), name.size() + 1); }
 
 static SOCKET open_socket(uint16_t port) {
     SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
@@ -168,6 +174,7 @@ static void lan_thread() {
                 p.loading = st.phase == CoopPhase::Loading;
                 set_text(p.level, st.level);
                 set_text(p.name, player_name());
+                if (!p.name[0]) set_text(p.name, "Host");
                 sendto(host, (const char*)&p, sizeof(p), 0, (sockaddr*)&from, from_len);
             } else {
                 char ip[INET_ADDRSTRLEN] = {};

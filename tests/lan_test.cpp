@@ -44,7 +44,13 @@ static void check() {
     set_text(cut, std::string(30, 'a') + "\xC3\xA9");  // the last character needs two bytes, only one fits
     assert(strlen(cut) == 30);
     g_name = "\xE9";  // an ini file saved in another encoding
-    assert(player_name() == "Host");
+    assert(lan_player_name().empty());
+    g_name = std::string(30, 'a') + "\xC3\xA9";
+    assert(lan_player_name() == std::string(30, 'a'));
+
+    // the name above the partner's head comes from the other game
+    assert(lan_name_ok("") && lan_name_ok("Artyom") && lan_name_ok(std::string(31, 'a')) && lan_name_ok("\xC3\x89va"));
+    for (const std::string& bad : {std::string(32, 'a'), std::string("a\nb"), std::string("\xE9"), std::string("a\0b", 3)}) assert(!lan_name_ok(bad));
 }
 }  // namespace metro_coop
 

@@ -2,7 +2,7 @@
 // players. Set METRO_COOP_STEAM_MOCK to this DLL's path and METRO_COOP_MOCK_SLOT to 1 or 2 (3 and 4 are a second pair for
 // tests that run at the same time, 5 and 6 are for steam_test; only the two of a pair are friends). Lobbies live in shared
 // memory, messages go over UDP inside this PC. METRO_COOP_MOCK_NET="<ms one way> <loss in percent>" makes the way as bad
-// as a real one. It keeps to what Steam's documentation promises and no more: the answer to a call comes only to who waits
+// as a real one, METRO_COOP_MOCK_NAMES="<player 1>|<player 2>" gives the first two other names. It keeps to what Steam's documentation promises and no more: the answer to a call comes only to who waits
 // for that call, a player who left has no data (null), a stranger's messages wait until they are accepted. An invite counts
 // as accepted at once.
 #include <winsock2.h>
@@ -166,7 +166,13 @@ API int SteamAPI_ISteamFriends_GetFriendPersonaState(void*, uint64_t id) {
 }
 API const char* SteamAPI_ISteamFriends_GetFriendPersonaName(void*, uint64_t id) {
     static const char* names[kUsers] = {"Artyom", "Bourbon", "Khan", "Ulman", "Artyom", "Bourbon"};
-    return id - kFirstUser < kUsers ? names[id - kFirstUser] : "[unknown]";
+    static char given[2][32] = {};
+    static const bool once = [] {
+        char v[64] = {};
+        return GetEnvironmentVariableA("METRO_COOP_MOCK_NAMES", v, sizeof(v)) && sscanf_s(v, "%31[^|]|%31[^|]", given[0], 32, given[1], 32) == 2;
+    }();
+    const uint64_t n = id - kFirstUser;
+    return n >= kUsers ? "[unknown]" : once && n < 2 ? given[n] : names[n];
 }
 API bool SteamAPI_ISteamFriends_GetFriendGamePlayed(void*, uint64_t id, uint8_t* info) {
     if (!SteamAPI_ISteamFriends_GetFriendPersonaState(nullptr, id)) return false;
