@@ -528,15 +528,24 @@ argument: gone in the same frame, also in a pause (RVA 0x6A9030 puts it on the l
   items: it walks the body's children. A joiner's own new body starts with the network class too, takes in its equipment
   that way and only then changes to the other one. Code that reads a list at inv+0xF0 must know which class it has: a
   leftover log line of the mod did not and crashed the client after a respawn.
-- The network class draws every gun it takes in, so a new body holds all of them at once: the "two weapons" picture.
-  `holster_stray` puts them away 0.3 s after the body has come (an item that is not the current one but has entity+0x5B8 set
-  gets vtbl+0xE8 and +0x240).
+- The network class (RVA 0x25C410) draws a gun it takes in (item vtbl+0xD0) unless its last argument says "quiet"; which it is comes from the byte +0xC4B of the
+  player (0x2618B0). A joiner's own new body drew guns that way before it had hands. One frame later the engine made the view of whatever is marked
+  as drawn (0x28CCEF), and the inventory that takes over knew nothing of it: up to three guns were drawn until the first switch, and the guard at 0x249390 (11) caught eight
+  access violations per body. Now a joiner's own body always takes in quietly, and only the gun that was in hand is drawn (below). Verified in `l19_defence`
+  with each of the three guns in hand, for bodies after joining, a respawn, a checkpoint and a second join: one gun drawn, no access violation.
 - The state byte (inv+8): bits 0 to 4 the slot in hand (22 = none, 7 = medkit, 11 = knife, 12 = charger, 16 = the third gun), 0x20 mask on, 0x40 seen on the
   partner's copy, unknown. Taken over from the network by RVA 0x25DB20, vtbl+0x2F8 of the network class. A value set by hand is gone with the next update.
 - Its guns have the slot of their type, not the one they had on the host: two rifles share slot 2, and a key finds only the
   first. The mod deals the slots anew (9.3). After a death, a checkpoint or a level change the partner's guns had changed keys that way. The host now tells the slot each
   gun had on the old body and which one was in hand (message 19: bits 0 to 9 rounds, 10 to 14 slot, +8 = in hand). The new body's game sets the slots, the number of the slot
   in the present and the wanted state of the hands (9.1), and draws with inv vtbl+0x40 (slot, 0, 0), as scripts do (RVA 0x3F3BC1). Checked after all three.
+- Up to `v0.5.0` the host read that number for bombs as well: sticky bombs have slot 9 and timed grenades 10, the same bits as guns 1 and 2 in hand. On its copy
+  they became guns 1 and 2, the search for the gun to draw (RVA 0x25C740, the first child with that slot) found the bomb, and nothing set `player_weapon` (9.1). So a partner
+  who carried such bombs and got a new body with the revolver in hand held it like a rifle, for the host only. The slot is now told and read for guns alone.
+- The same happens without bombs, depending on the order in which the things of a new body arrive (3 of 11 second joins in `l19_defence`). On the copy the take-in draws each gun and notes its slot in the
+  state byte, but leaves `player_weapon` as it was. When the gun in hand came last, the state from the network is no change, and nothing sets it. Setting it at the take-in is not enough: a rifle and
+  the revolver can both arrive with slot 2, and the slots are settled later (messages 10 and 19). So `guns_sync` looks every frame whether the body holds its gun by the kind (item vtbl+0x260: 0 rifle,
+  1 revolver, 2 the rest) and calls RVA 0x27DFC0 (body, slot, item) if not. That is the part of 0x27DD80 (state changed) that sets it; nothing in the exe calls it on its own.
 - When a slot gets another gun, the network class goes on showing the old one. The mod lets it put that one away first (state byte with slot 22) and draw again.
 - Only the game's own player has a model of the first-person hands (list at `*(player+0x12A8)`+8). Code that starts something there crashes for the
   other player (thrown knives, 9.1).
@@ -568,6 +577,9 @@ argument: gone in the same frame, also in a pause (RVA 0x6A9030 puts it on the l
   respawn that was still the old body. RVA 0x528A70 (weapon part, player, 1) resets it; the mod calls it for every new body.
 - Verified: breathing bad air kills through a script in every player's own prefab (`actions/engine/show death menu`), with
   the health still at 1.00. The client tells the host (message 6), and only then the host knows of it.
+- Whoever keeps players alive in a test by writing their health does not save them from that. The engine has switches for it at RVA 0xF2E0F0 (u32, 0x40 in the file). Bit 0 is
+  god mode for players, bit 1 for every creature; scripts ask for both with `triggers/player/is god mode` (0x1E3360). Verified for bit 0 in the bad air of `l09_dead_city_1`
+  without a mask: dead after 45 s, with the bit alive after 93 s, 43 s after it was cleared dead. Derived: bit 3 endless rounds, bit 7 the time of a mask stands still.
 - Verified on `l09_dead_city_1`: a mask that is put on late saves host and partner. The filter's time runs down (mask+0x44C
   left, +0x454 full; RVA 0x3290C0). In MP mode it stopped just above 0; now an empty filter chokes as in the story (9.2).
   Each game counts down only its own player's mask and tells the other one the time left. The partner can take a
@@ -586,8 +598,8 @@ argument: gone in the same frame, also in a pause (RVA 0x6A9030 puts it on the l
   the brain at +0x50 to +0x78 are gone. `@poke` leaves the health of the dead alone now.
 - Derived: a deadly hit (RVA 0x2243C6) leaves 0.01 health and queues the death. That event takes the damage off again and dies in any case:
   RVA 0x21ECB0 sets the health to -1, whatever is left.
-- Right after a respawn the weapon's HUD view can be created twice (RVA 0x2496A0 returns none, used at 0x249390). Seen
-  once; the guard's branch has not been seen running.
+- Right after a respawn the weapon's HUD view could be created twice (RVA 0x2496A0 returns none, used at 0x249390): the second drawn gun of 3.2. The guard is still there and
+  has had nothing to do since.
 
 ### 3.4 "The player" in scripts (verified)
 Script blocks ask RVA 0x4307C0 for the player. In MP mode it can return the slot of this game's number, which has no body
@@ -978,13 +990,19 @@ joiner.
 
 ### 7.5 Seats and vehicles (verified)
 - A script seats the player with `actions/entity/attach` (vtable RVA 0xB9EAD8). In a seated scene both players play the one
-  Artyom: each camera sits in its own body on the same seat, and the partner's body is hidden.
+  Artyom: each camera sits in its own body on the same seat, and the partner's body is hidden. The same goes for the handcar of `l03_chase` (2C8, bone 11
+  `loc_3`). Up to `v0.5.0` the partner was taken off that seat and carried 0.9 m beside the host, where one of the men sits. In the jeep of `l28_driving` only the camera hangs on it.
+- A new body, or one that joined during the ride, was seated by no script. `ride_follow` hangs it on what the host's body hangs on, as the script's attach does (RVA 0x6D4690):
+  the same bone (+0x120) and offset (+0x160, 3 x 4 floats). It waits until the vehicle has moved 1 m: the seat at the bar of `l04_riga` only sways, and whoever was held there could
+  not walk. A new body also needs the crouch of the script: `actions/player/crouch` sets bit 0x10 of +0x134C (RVA 0x1E5A50, off 0x1E5A70), without it the eyes were 0.5 m too high.
+- Verified on the handcar: at the start of the level, after a second join, with a new body in mid ride, in the attack after the vision, up to the fall (script 280 frees both) and with
+  REVIVE, both bodies on bone 11 and 0.00 to 0.07 m apart.
 - `actions/entity/detach` (vtable RVA 0xB9ED00) frees the client's own body. The client's copy of the host's body has to
   be freed with it, or it stays in the seat for the rest of the level.
 - Rail vehicles are a class of their own (`drezina`, vtable RVA 0xA73F58, user at +0x4C0) and are not networked. Each game
   moves its own through `station/drezina/*` blocks and `play/motion control` (vtable 0xE33C40). The inputs of motion control
   (forward, back, pause, stop, faster, slower: RVA 0x6D7E0 to 0x6D960) are mirrored. The two games were 76 ms apart in `l03`,
-  42 to 108 ms in `l17`, 2 to 139 ms in `l18`. `ride_follow` keeps the client's body on its vehicle.
+  42 to 108 ms in `l17`, 2 to 139 ms in `l18`.
 - These inputs only queue a timed call (0x6D6E0, 0x6D760, 0x6D720, 0x6D7A0), which runs 0x758EB0 (play) or 0x759540 (pause) for each
   target. If the motion plays already, 0x758EB0 only sets its speed, so repeating one does no harm. The quick save has the running
   state. Who joins while the handcar of `l03_chase` moves is 81 ms behind, while it stands 0.
@@ -1599,6 +1617,9 @@ the old mask stayed on the body in the other one. Message 23 tells it. Checked w
   and as its message, and once to the partner's. Each game threw its own dice, so after some blows the partner's mask had 0.64 in one game and 0.41 in the other,
   and broke at different times. Now only the host's dice count, and the crack goes to both games as a hit of its own.
 - Flags of a hit (u16 at +0x36): 4 = by a script, goes out whoever did it; 8 = came as a message, counts here only; 0x10 = deadly; 0x20 = no damage.
+- A mask that a player has just taken reads 0 of 0 s, also in the host's copy; putting it on loads a spare filter (120 of 120 s). How much air a player has is RVA 0x4E59A0:
+  0 while +0x454 is 0, whatever +0x44C says. A mask with 120 of 0 s, as a test tool once left it, takes no filter and its player chokes with the mask on. Tried in the bad air of
+  `l09_dead_city_1`: as the game fills it and with the mask of a new body the partner lives, with 120 of 0 s it dies after about 45 s.
 - A broken mask is thrown away by an animation of its owner's hands, in the owner's game only, and a client can't delete anything (2.2). The host now
   removes the partner's 3 s after it broke. In bad air the owner dies 37 s after the break, step by step as in single player (`l24`, both players and alone).
 - Swapping: holding E on a mask changes it for the own one only if that one is worse.
@@ -1766,7 +1787,7 @@ All of them are game code that relies on one player who always exists. Every one
 | 0x2AEBF7 | weapon ammo count of a copied body | exception handler, "no weapon" |
 | 0x74C6CB | timed removal of an entity that is gone | runs only for entities in the table |
 | 0x3CA468 | level change on the client | belongings skipped without a player |
-| 0x249390 | weapon view right after a respawn | exception handler; seen running once, the game went on |
+| 0x249390 | weapon view right after a respawn | exception handler; its cause, a gun drawn before there were hands, is gone (3.2) |
 | random | joining while the host's crosshair spread is 0 | one byte left out of the host's save (4.2) |
 | 0x52546C | HUD of a body that was removed while it was being made (setup RVA 0x525440 reads the player's inventory) | it is not removed any more (3.3) |
 | 0x7534B5 | host saves for a joiner; a timed call belongs to a deleted script | such calls are removed before the save; not seen running |
@@ -1826,7 +1847,7 @@ nothing until a profile is signed in (pad A, START, A at the title). After it, w
 - `time_mul 0.001` does not slow the world, and hosting while the game waits for a key freezes the network time. A pause with
   our own reason works (4.1).
 - Holstering the client's weapon by pushing an empty state, or with vtbl+0xE8 alone: the game draws it again after 1.7 s.
-- Attaching the client's body to the handcar sets the parent but does not carry the body.
+- Attaching the client's body to the handcar without the bone and the offset of the seat: it gets the parent but is not carried (7.5).
 - Streaming the host's camera to the client during scenes: 60 reliable messages a second push the engine's own packets out
   (1.2). Each game's own camera is right once the scripts are in step.
 

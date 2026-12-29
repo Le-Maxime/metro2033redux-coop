@@ -47,7 +47,6 @@ static void set_connect_port(uint16_t port);
 static bool install_player_slot_fix();
 static void install_netframe_counter();
 static bool g_minimal = false;  // `metro_coop/minimal`: automation hooks only (see engine_init)
-static int holster_stray(uint8_t* e, int mode);
 static int local_slot();
 static void guns_received(std::vector<std::vector<uint8_t>>& out);
 static uint8_t* controlled();
@@ -1267,13 +1266,7 @@ void engine_keep_active(bool alone) {
         LOG_ERROR("engine: window hooks failed");
 }
 
-// Client: ride along when the host's body rides something (l03_chase handcar). In single player the level script
-// attaches 'player' to the handcar (parent handle +0x118, target = parent entity + 0xA0, so its +0x68 is the parent's
-// id +0x108; RVA 0x6DD360). Both sides see the host's body with that parent. The joiner's body gets no parent, and
-// attaching it did not move it (its controller keeps its own position), so we move it ourselves. Not while the
-// client's own script has attached its body (after l03's vision it does, onto the host's spot): forcing both crashed
-// the client (AV RVA 0x79CA22, 2026-11-13). shortcut: the client keeps its place beside the host and can't walk around on
-// the vehicle; upgrade: find how the single-player player is carried (drezina code, "vs_start_drezina").
+// What an entity hangs on: the target of its parent handle (+0x118) is parent entity + 0xA0, so that target's +0x68 is the parent's id +0x108.
 static uint8_t* parent_of(uint8_t* e) {
     void** ph = *(void***)(e + 0x118);
     return ph && *ph ? (uint8_t*)*ph - 0xA0 : nullptr;
@@ -1392,103 +1385,44 @@ static void from_axes(const uint8_t* vehicle, const float* in, float* out) {
     for (int i = 0; i < 3; ++i) out[i] = m[12 + i] + in[0] * m[i] + in[1] * m[4 + i] + in[2] * m[8 + i];
 }
 
-static uint8_t* g_carried = nullptr;  // client: the vehicle ride_follow carries our body on
 static void ride_tell();
 static bool turret_seat(uint8_t* me, uint8_t* host, uint8_t* gun);
 static void own_wagon(uint8_t* me, bool now);
+// Client: takes the seat that the host has, on the same bone with the same offset, crouched if a script has the host crouch there.
+static void sit_with(uint8_t* me, uint8_t* host, uint8_t* on) {
+    memcpy(me + 0x120, host + 0x120, 2);
+    memcpy(me + 0x160, host + 0x160, 48);
+    move_to(me, on);
+    *(uint32_t*)(me + 0x134C) |= *(uint32_t*)(host + 0x134C) & 0x10;  // what `actions/player/crouch` sets (RVA 0x1E5A50)
+}
+// Client: with the host on what carries them. On the handcar of l03 the script of each game seats its own player, both on the one seat of the story: each sits there in their own game, as at the turret of l17,
+// and partner_hide_update keeps the other body out of the picture. A new body, or one that joined during the ride, was put there by no script.
 static void ride_follow() {
-    uint8_t*& ride = g_carried;  // parent we follow
-    static float off[3] = {}, start[3] = {};  // off: our place in the vehicle's own axes, so that it turns with it
-    static bool moving = false;      // the parent left its start spot (l04's bar seat only sways ~0.2 m; pinning our
-                                     // body to it was the "client can't move in Riga" bug)
     static uint64_t next_check = 0;
-    uint8_t* lvl = *(uint8_t**)((uint8_t*)GetModuleHandleA(nullptr) + 0xFBD820);  // shortcut: fixed RVA (as @goto)
-    uint8_t* me = lvl ? *(uint8_t**)(lvl + 0x38) : nullptr;
-    if (!me) { ride = nullptr; return; }
-    bool boards = false;
-    uint8_t* host = nullptr;
-    if (g_players && g_players->size >= 2 && *(int32_t*)((uint8_t*)g_players - 0x18 + 8) >= 1)
-        host = entity_by_id(*(uint16_t*)((uint8_t*)g_players->array + 0x64));
+    static uint8_t* ride = nullptr;  // carries the host and not us
+    static float start[3] = {};      // where it was then
+    uint8_t *me = controlled(), *host = host_body();
+    if (!me || !host || host == me) { ride = nullptr; return; }
+    const auto off2 = [](const uint8_t* e, const float* p) { const float x = *(float*)(e + 0xF0) - p[0], z = *(float*)(e + 0xF8) - p[2]; return x * x + z * z; };
     if (GetTickCount64() >= next_check) {
         next_check = GetTickCount64() + 250;
-        auto near_host = [&] {
-            float dx = *(float*)(me + 0xF0) - *(float*)(host + 0xF0), dz = *(float*)(me + 0xF8) - *(float*)(host + 0xF8);
-            return dx * dx + dz * dz <= 25;
-        };
+        const bool near_host = off2(me, (float*)(host + 0xF0)) <= 25;  // a scripted teleport (l03's vision) puts us far away from them
         // A platform carries our own body itself. Our copy of the host's body has to come off it, a body with a parent does not
         // follow the network. A new body, or one that joined during the ride, has not been put on it by a script.
-        if (host && host != me) {
-            if (uint8_t* p = platform_of(host)) platform_note(p), platform_set(host, nullptr);
-            if (uint8_t* p = platform_now(); p && !platform_of(me) && !parent_of(me) && near_host()) {
-                platform_set(me, p);
-                LOG_INFO(std::string("engine: on the platform ") + entity_name(p + 0xA0));
-            }
+        if (uint8_t* p = platform_of(host)) platform_note(p), platform_set(host, nullptr);
+        if (uint8_t* p = platform_now(); p && !platform_of(me) && !parent_of(me) && near_host) {
+            platform_set(me, p);
+            LOG_INFO(std::string("engine: on the platform ") + entity_name(p + 0xA0));
         }
-        uint8_t* hp = host && host != me && !platform_now() ? parent_of(host) : nullptr;
-        // The client's own script may attach our body to the same vehicle on the host's exact spot (l03 after the
-        // vision). Two bodies on one spot show the host's gun inside our view ("two weapons"). Detach ours (attach
-        // to no parent) and put it 0.9 m to the host's side; the follow below then carries it. Not in a scene (the camera
-        // is attached too, l04's bar seat): there both play the one Artyom. The camera follows the body a frame later,
-        // hence two checks in a row.
-        static int shared = 0;
-        bool excl;
-        shared = hp && parent_of(me) == hp && player_cam(&excl) != 5 ? shared + 1 : 0;
-        if (shared >= 2) {
-            float dx = *(float*)(me + 0xF0) - *(float*)(host + 0xF0), dz = *(float*)(me + 0xF8) - *(float*)(host + 0xF8);
-            if (dx * dx + dz * dz < 0.36f && detach(me)) {
-                alignas(16) float m[16];
-                memcpy(m, me + 0xC0, sizeof(m));
-                m[12] = *(float*)(host + 0xF0) + *(float*)(host + 0xC0) * 0.9f;  // host's right row (+0xC0)
-                m[13] = *(float*)(host + 0xF4);
-                m[14] = *(float*)(host + 0xF8) + *(float*)(host + 0xC8) * 0.9f;
-                using set_xform_t = void(__fastcall*)(void*, float*, int);
-                (*(set_xform_t**)me)[0x190 / 8](me, m, 0);
-                LOG_INFO("engine: ride: moved our body off the host's spot");
-            }
-        }
-        if (!hp || parent_of(me)) hp = nullptr;
-        // only near the host: a scripted teleport (l03's vision) puts our body far away, and following then drags it back
-        if (hp && (!near_host() || turret_seat(me, host, hp))) hp = nullptr;
-        if (hp != ride) {
-            ride = hp;
-            moving = false;
-            if (ride) {
-                memcpy(start, ride + 0xF0, sizeof(start));
-                to_axes(ride, (float*)(me + 0xF0), off);
-            }
-            LOG_INFO(std::string("engine: ride ") + (ride ? entity_name(ride + 0xA0) : "off"));
-        }
-        // On board is next to the host: whoever joined during the ride sits on the host's spot (both guns in one view) or
-        // would float along outside. Not in a scene, as above.
-        if (ride && moving && player_cam(&excl) != 5) {
-            float seat[3];
-            to_axes(ride, (float*)(host + 0xF0), seat);
-            float dx = off[0] - seat[0], dz = off[2] - seat[2], d2 = dx * dx + dz * dz;
-            if (d2 < 0.36f || d2 > 1.7f) {
-                for (int i = 0; i < 3; ++i) seat[i] = *(float*)(host + 0xF0 + 4 * i) + (i == 1 ? 0 : *(float*)(host + 0xC0 + 4 * i) * 0.9f);
-                to_axes(ride, seat, off);
-                boards = true;
-                LOG_INFO("engine: ride: on board next to the host");
-            }
-        }
+        uint8_t* on = near_host && !platform_now() && !parent_of(me) ? parent_of(host) : nullptr;
+        if (on && turret_seat(me, host, on)) on = nullptr;
+        if (on && on != ride) memcpy(start, on + 0xF0, sizeof(start));
+        ride = on;
     }
-    if (!ride) return;
-    if (!moving) {
-        float dx = *(float*)(ride + 0xF0) - start[0], dz = *(float*)(ride + 0xF8) - start[2];
-        if (dx * dx + dz * dz < 1) return;
-        moving = true;
-        LOG_INFO("engine: ride moves, following");
-    }
-    alignas(16) float m[16];
-    memcpy(m, me + 0xC0, sizeof(m));
-    from_axes(ride, off, m + 12);
-    // a jump of more than 5 m since our last set is a script teleport: stop following (re-checked every 250 ms)
-    {
-        float dx = *(float*)(me + 0xF0) - m[12], dz = *(float*)(me + 0xF8) - m[14];
-        if (!boards && dx * dx + dz * dz > 25) { ride = nullptr; LOG_INFO("engine: ride off (teleported)"); return; }
-    }
-    using set_xform_t = void(__fastcall*)(void*, float*, int);
-    (*(set_xform_t**)me)[0x190 / 8](me, m, 0);
+    if (!ride || off2(ride, start) <= 1) return;  // the seat at the bar of l04 sways 0.2 m: whoever was held there could not walk in Riga
+    sit_with(me, host, ride);
+    LOG_INFO(std::string("engine: ride: in the host's seat of ") + entity_name(ride + 0xA0));
+    ride = nullptr;
 }
 
 // Diagnostics (session 14, `@hook_item`): log an item's virtual calls, only for the registered items, capped.
@@ -1868,12 +1802,6 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                     uint8_t* e = entity_by_id(id);
                     LOG_INFO("engine: use " + c.substr(5) + (e ? " '" + std::string(entity_name(e + 0xA0)) + "'" : " (no such entity)"));
                     if (e) use_thing(e, op);
-                    continue;
-                }
-                if (c.rfind("@holster_stray ", 0) == 0) {  // "@holster_stray <id hex|ctl> [mode]" (see holster_stray)
-                    uint8_t* e = c.compare(15, 3, "ctl") == 0 ? controlled() : entity_by_id(strtoul(c.c_str() + 15, nullptr, 16));
-                    size_t sp = c.find(' ', 15);
-                    holster_stray(e, sp == std::string::npos ? 0 : atoi(c.c_str() + sp + 1));
                     continue;
                 }
                 if (c.rfind("@hook_item ", 0) == 0) {
@@ -2413,6 +2341,18 @@ static void throw_choice(uint8_t* body) {
     if (inv[0x8A8] != 22) last = inv[0x8A8];
 }
 
+// How the other player's body holds the gun in hand, `player_weapon`: 0 and 3 a rifle, 1 and 4 the revolver, 2 and 5 the rest. The engine sets it when the state from the network is a change (RVA 0x27DD80).
+// With a new body it often is none: its guns come in one by one and each notes its slot as the one in hand, and which gun has that slot is settled later still. The revolver was held like a rifle then.
+static void hold_by_kind(uint8_t* body, uint8_t* inv) {
+    uint8_t *exe = (uint8_t*)GetModuleHandleA(nullptr), *values = *(uint8_t**)(body + 0x460);
+    const uint8_t slot = inv[8] & 31;
+    uint8_t* gun = gun_slot(slot) ? px<uint8_t*>(inv, 0xC8, slot, 1u) : nullptr;
+    if (!gun || !values || !*(void**)(body + 0x448) || !*(void**)(body + 0xA38)) return;
+    const uint16_t i = ((uint16_t(__fastcall*)(uint8_t*, uint8_t*))(exe + 0x269230))(body, ((uint8_t*(__fastcall*)())(exe + 0x3841A0))() + 0xC0);
+    if (i < *(uint16_t*)(values + 0x10A) && (int)*(float*)(*(uint8_t**)(values + 0x100) + 0x20 * i) % 3 != px<uint8_t>(gun, 0x260))
+        ((void(__fastcall*)(uint8_t*, uint8_t, uint8_t*))(exe + 0x27DFC0))(body, slot, gun);  // that part of 0x27DD80 alone
+}
+
 // Which gun is in which slot, and which one is dropped for a new one, is decided in the game of the player who carries them.
 // The engine tells the other game only what is taken, and then the number of the slot that is in hand. The rest is MSG_GUNS:
 // {u16 body; u8 stance[3]; {u16 gun; u8 slot; u64 parts} each}, sent when it changes. A gun that was on the last list and is not on
@@ -2504,35 +2444,7 @@ static void guns_sync() {
         if (parts && *parts != *want) ((uint64_t(__fastcall*)(uint8_t*, uint64_t*, uint64_t))(*(void***)e)[0x10F0 / 8])(e, want, 0);
     }
     if (other) draw(state);
-}
-
-// A new (cloned) client body starts with two weapons drawn: its current one plus another (l19: AK + revolver, both play
-// the idle inspect) until the first weapon switch (FINDINGS 3.2). A stray is a gun
-// that is not the inventory's current item (inv vtbl+0x68, as the select path RVA 0x4EB9F7 asks) but
-// still holds the drawn marker at entity+0x5B8 (null on holstered weapons). mode 0 logs; mode 2 does what switching
-// away does to the old weapon: item vtbl+0xE8 (holster, select 0x4EBB85), then +0x240 (hide, 0x4EBA0F).
-static int holster_stray(uint8_t* e, int mode) {
-    uint8_t* inv = e ? *(uint8_t**)(e + 0xB70) : nullptr;
-    if (!inv) return -1;
-    using vf_t = uint8_t*(__fastcall*)(void*);
-    using cur_t = uint8_t*(__fastcall*)(uint8_t*, uint64_t, uint64_t, uint64_t);
-    uint8_t* cur = ((cur_t)(*(void***)inv)[0x68 / 8])(inv, 0, 0, 0);
-    std::string out = "engine: holster_stray " + std::to_string(*(uint16_t*)(e + 0x108)) + " mode " + std::to_string(mode) + ":";
-    int n = 0;
-    for (auto [it_e, item] : guns_of(e)) {
-        bool stray = item != cur && *(void**)(it_e + 0x5B8);
-        char b[128];
-        snprintf(b, sizeof(b), " %X'%s's%u%s 5B8=%p 5D4=%08X%s", *(uint16_t*)(it_e + 0x108), entity_name(it_e + 0xA0), item[0xAA],
-                 item == cur ? "(current)" : "", *(void**)(it_e + 0x5B8), *(uint32_t*)(it_e + 0x5D4), stray ? " STRAY" : "");
-        out += b;
-        if (stray && mode >= 2) {
-            ((vf_t)(*(void***)item)[0xE8 / 8])(item);
-            ((vf_t)(*(void***)item)[0x240 / 8])(item);
-            ++n;
-        }
-    }
-    LOG_INFO(out);
-    return n;
+    if (inv) hold_by_kind(body, inv);
 }
 
 void engine_tick() {  // the mod's own thread
@@ -2656,20 +2568,12 @@ static void game_tick() {  // every frame on the game thread: what walks or chan
     uint8_t* lvl = *(uint8_t**)((uint8_t*)GetModuleHandleA(nullptr) + 0xFBD820);  // shortcut: fixed RVA
     uint8_t* ctl = lvl ? *(uint8_t**)(lvl + 0x38) : nullptr;
     int local = *(int32_t*)((uint8_t*)GetModuleHandleA(nullptr) + 0xFD5028);  // net_core local slot index
-    // Client: holster the stray drawn weapons of a new body (see holster_stray), 0.3, 3 and 6 s after it arrives.
-    static uint64_t wpn_fix_at = 0;
-    static int wpn_fix_left = 0;
     const bool new_body = ctl && ctl != last_ctl && local > 0 && engine_client_in_session();
     if (ctl && local > 0 && engine_client_in_session()) wear_mask_like_host(ctl, new_body);
     if (new_body) {
         if (last_ctl && entity_by_id(last_id) == last_ctl && is_player(last_ctl)) old_body_lets_go(last_ctl, ctl);
         engine_exec("@tohost");
         hud_new_player(ctl);
-        wpn_fix_at = GetTickCount64() + 300; wpn_fix_left = 3;
-    }
-    if (wpn_fix_left > 0 && GetTickCount64() >= wpn_fix_at) {
-        holster_stray(ctl, 2);
-        wpn_fix_at = GetTickCount64() + 3000; --wpn_fix_left;
     }
     if (ctl) last_ctl = ctl, last_id = *(uint16_t*)(ctl + 0x108);
     left_behind(ctl);
@@ -2904,6 +2808,17 @@ static bool install_any_player(uint8_t* exe) {
     memcpy(now + 1, &rel, 4);
     // was: lea rax,[rdx-0A0h]; test rax,rax; je; cmp rdx,<the level's player + 0xA0>
     return code_patch(exe + 0x3C5F8A, "\x48\x8D\x82\x60\xFF\xFF\xFF\x48\x85\xC0\x0F\x84\x35\x01\x00\x00\x48\x3B\xD1", now, sizeof(now));
+}
+
+// RVA 0x25C410 (network inventory, item, .., quiet): takes a thing in and, if it is a gun and not quiet, draws it. The partner's own new body
+// drew guns that way before it had hands, and nobody put them away again: up to three were drawn until the first switch. slots_back draws the
+// one that was in hand.
+using take_in_t = uint64_t(__fastcall*)(uint8_t*, uint8_t*, uint8_t, uint8_t, uint8_t, uint8_t, uint64_t, uint8_t);
+static take_in_t g_take_in_orig = nullptr;
+static uint64_t __fastcall take_in_hook(uint8_t* inv, uint8_t* item, uint8_t a, uint8_t b, uint8_t c, uint8_t d, uint64_t f, uint8_t quiet) {
+    uint8_t* body = *(uint8_t**)(*(uint8_t**)(inv + 0x28) + 8);
+    if (local_slot() >= 1 && is_player(body) && body != host_body()) quiet = 1;
+    return g_take_in_orig(inv, item, a, b, c, d, f, quiet);
 }
 
 // RVA 0x25E5F0 (player + 0xB50): makes the inventory of the player a game controls. It leaves out fields that the story's
@@ -4652,9 +4567,7 @@ static uint8_t* seat_of_both(uint8_t* e) {
 static bool turret_seat(uint8_t* me, uint8_t* host, uint8_t* gun) {
     uint8_t* mode = seat_of_both(host);
     if (!mode) return false;
-    memcpy(me + 0x120, host + 0x120, 2);
-    memcpy(me + 0x160, host + 0x160, 48);
-    move_to(me, gun);
+    sit_with(me, host, gun);
     detach(host);
     gun[0x4B3] = 0;
     ((void(__fastcall*)(uint8_t*, uint8_t*, uint8_t))(*(void***)gun)[0xE88 / 8])(gun, mode, 1);
@@ -8504,11 +8417,11 @@ static void put_part(uint8_t* part, const Spot& s) {
     px(scene, 0x320);
 }
 static bool can_fall(uint8_t* e) { return (*(uint8_t***)e)[0xDC0 / 8] == (uint8_t*)GetModuleHandleA(nullptr) + 0x21F140 || is_creature(e); }
+static bool is_gun(uint8_t* e) { return (*(uint8_t***)e)[0x1358 / 8] == (uint8_t*)GetModuleHandleA(nullptr) + 0x2AAC80; }  // every kind of gun has it, and nothing else
 // How many there are of a thing: rounds in a gun (with the one in the chamber) or a pack, money, medkits, grenades, throwing knives,
 // arrows; the air in filters and in a gas mask in steps of 10 s. -1: nothing to count.
 static int count_of(uint8_t* e) {
-    uint8_t* exe = (uint8_t*)GetModuleHandleA(nullptr);
-    if ((*(uint8_t***)e)[0x1358 / 8] == exe + 0x2AAC80) return px<int>(e, 0x1358, 1u, 0u);  // every kind of gun has it
+    if (is_gun(e)) return px<int>(e, 0x1358, 1u, 0u);
     switch (class_of(e)) {
         case 0xA66500: return *(uint16_t*)(e + 0x4F4);
         case 0xB09950: return __popcnt(*(uint32_t*)(e + 0x478) & 31);  // a bit for each, as they are drawn
@@ -8534,11 +8447,13 @@ static void count_set(uint8_t* e, int n) {
     const int shown = px<int>(e, 0x1358, 0u, 0u);
     px(e, 0x10E0, shown), px(e, 0x10D8, shown);
 }
-// For a gun of the partner's new body also the slot the old one had it in: bits 10 to 14, +8 = in hand.
+// For a gun of the partner's new body also the slot the old one had it in: bits 10 to 14, +8 = in hand. Only for guns: sticky bombs have slot 9
+// and timed grenades 10, and became a second gun 1 and 2 on the host's copy. That found them instead of the gun in hand: the partner's body
+// held the revolver like a rifle.
 static int count_slot(uint8_t* e) {
     uint8_t* item = item_of(e);
     const int n = count_of(e);
-    if (n < 0 || !item || !gun_slot(item[0xAA] & ~8)) return n;
+    if (n < 0 || !item || !is_gun(e) || !gun_slot(item[0xAA] & ~8)) return n;
     uint8_t* inv = *(uint8_t**)(item + 0x88);  // none: it waits for the new body, with the 8 in the slot itself
     return (std::min)(n, 0x3FF) | (item[0xAA] | (inv && px<uint8_t*>(inv, 0x68, 0ull, 0ull, 0ull) == item ? 8 : 0)) << 10;
 }
@@ -8547,7 +8462,7 @@ static int slot_split(uint8_t* e, int& n) {
     if (!item || !gun_slot(item[0xAA] & ~8)) return 0;
     const int slot = n >> 10 & 31;
     n &= 0x3FF;
-    return slot;
+    return is_gun(e) ? slot : 0;  // version 0.5.0 and its saves have a slot in the number of sticky bombs, too
 }
 // Each game counts for itself. What a player carries is counted by that player's game, a loose thing by the host's: taking the
 // rounds out of a gun that lies around (tap of the use key) emptied it for that player only, both could take them. What is left in
@@ -9536,7 +9451,7 @@ static void ride_tell() {
     static uint64_t next = 0;
     static Ride last = {0xFFFF};
     uint8_t *me = controlled(), *on = me ? platform_of(me) : nullptr;
-    if (me && !on && !(on = parent_of(me))) on = g_carried;
+    if (me && !on) on = parent_of(me);
     Ride r = {on ? *(uint16_t*)(on + 0x108) : (uint16_t)0xFFFF, me && parent_of(me)};
     if (on) to_axes(on, (float*)(me + 0xF0), r.at);
     if (on && class_of(on) == kMountedGun) memcpy(r.at + 3, on + 0x6C8, 8);
@@ -9746,6 +9661,9 @@ static void install_netframe_counter() {
     if (memcmp(exe + 0x25E5F0, "\x48\x89\x5C\x24\x08\x48\x89\x74\x24\x10\x57\x48\x83\xEC\x30\x48\x8B\xF9\xE8", 19) != 0 ||
         MH_CreateHook(exe + 0x25E5F0, (LPVOID)&inventory_new_hook, (LPVOID*)&g_inventory_new_orig) != MH_OK || MH_EnableHook(exe + 0x25E5F0) != MH_OK)
         LOG_ERROR("engine: inventory hook failed: a player's hands can count as taken after a respawn");
+    if (memcmp(exe + 0x25C410, "\x44\x88\x4C\x24\x20\x44\x88\x44\x24\x18\x53\x55\x56\x41\x54", 15) != 0 ||
+        MH_CreateHook(exe + 0x25C410, (LPVOID)&take_in_hook, (LPVOID*)&g_take_in_orig) != MH_OK || MH_EnableHook(exe + 0x25C410) != MH_OK)
+        LOG_ERROR("engine: take-in hook failed: the partner's new body starts with two guns drawn");
     if (memcmp(exe + 0x6D4F10, "\x48\x89\x5C\x24\x08\x48\x89\x6C\x24\x10\x48\x89\x74\x24\x18\x57\x48\x83\xEC\x20", 20) != 0 ||
         MH_CreateHook(exe + 0x6D4F10, (LPVOID)&hit_send_hook, (LPVOID*)&g_hit_send_orig) != MH_OK || MH_EnableHook(exe + 0x6D4F10) != MH_OK ||
         memcmp(exe + 0x220DB0, "\x4C\x8B\xDC\x55\x56\x41\x54\x41\x57\x49\x8D\x6B\xA1", 13) != 0 ||

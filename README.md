@@ -77,7 +77,8 @@
 - **You cannot shoot each other**: bullets pass through the other player.
 - **Mounted guns** are for either of you. The other one sees who sits there, where the gun points and what it fires. On the trolley, where the
   story puts both of you at the gun, each has their own.
-- **Handcar, railcar, trolley, trains and lifts** move in step, with both of you on them.
+- **Handcar, railcar, trolley, trains and lifts** move in step, with both of you on them. Where the story has one seat for its player, as on the handcar, each of
+  you has it in your own game and does not see the other one there.
 - **The surroundings react to both**: tin cans, glass, insects, bats, lianas, rope traps, falling floors and webs that want a lighter.
 
 ## When one of you dies
@@ -143,6 +144,15 @@ the game starts from Steam as always, and the mod begins once the game is runnin
 - The test script has played every level for up to 10 minutes and eight of them to their end. Expect scripts in the middle of a level that treat
   the partner badly.
 - v0.5.0 does not play together with older versions.
+
+## Next version
+
+Built and on `main`, not in a release yet.
+
+- Fixed: the partner could hold the revolver like a rifle after a death, in a new level or after joining again, with sticky or timed grenades in the pockets
+  every time. Only the host saw it.
+- On the handcar of "Chase" both of you now have Artyom's seat, each in your own game, as at the gun of the trolley. The partner used to sit beside it, inside one of
+  the men there.
 
 ## How it is tested
 
