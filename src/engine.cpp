@@ -7183,11 +7183,13 @@ static void own_wagon(uint8_t* me, bool now) {  // every frame, for whoever goes
     LOG_INFO(std::string("engine: in the wagon ") + entity_name(p + 0xA0));
 }
 // Host: the train or the lift leaves with both players. Whoever is not in it comes to the other one, to the very spot: a step behind them is outside the door.
-// Where no zone waits for them (the wagons of l05, l18 and l30) that is whoever is much farther from it.
+// Where no zone waits for them (the wagons of l05 and l30) that is whoever is much farther from it. In l18 the script puts both on the trolley itself, and the
+// partner's copy is not there yet: brought along, they went back to where our copy still stood in their game, and fell.
+static uint64_t g_both_moved = 0;  // when a script last put both players somewhere
 static void ride_leaves(uint8_t* a) {
     const int id = act_target_id(a, 0);
     uint8_t *me = controlled(), *p = partner_entity(), *it = id >= 0 ? entity_by_id((uint16_t)id) : nullptr, *zone = nullptr;
-    if (!me || !p || !it) return;
+    if (!me || !p || !it || GetTickCount64() - g_both_moved < 1000) return;
     {
         std::lock_guard<std::mutex> lk(g_act_mtx);
         if (g_rode.trigger && (*(uint8_t**)(g_rode.trigger + 0x10) == *(uint8_t**)(a + 0x10) || GetTickCount64() - g_rode.at < 1000)) zone = g_rode.trigger;
@@ -7346,6 +7348,10 @@ static uint64_t act_slot_call(uint8_t code, uint8_t* a, uint64_t x, uint64_t y, 
                 body[0] |= at_us ? kActAtHost : 0;
                 engine_msg_send(MSG_ACT, body, sizeof(body));
                 body[0] = code;
+                if (code == 1 && prey < 0 && name == "actions/entity/move[M]") {
+                    std::lock_guard<std::mutex> lk(g_act_mtx);
+                    if (aims_at(a, false) & 1) g_both_moved = GetTickCount64();
+                }
             }
             const uint8_t* moved = moves_creature(name, a);
             const bool alone = moved && !(*(uint32_t*)(moved + 0x10C) & 8);  // bats, rats, bugs: not networked, and no save holds their motion
