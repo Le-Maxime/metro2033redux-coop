@@ -7150,20 +7150,47 @@ static void go_along(const std::string& name, uint8_t* a) {
     const float *p = (float*)(me + 0xF0), *q = (float*)(o + 0xF0);
     if (hypotf(p[0] - q[0], p[2] - q[2]) > 10 || fabsf(p[1] - q[1]) > 10) go_to_other();
 }
+// Does "Enter" of this zone switch that block on, however late? Through logic, the ends of actions and signals.
+static bool zone_leads(uint8_t* zone, uint8_t* to) {  // g_act_mtx held
+    std::vector<uint8_t*> all = {zone};
+    const auto add = [&](uint8_t* b) { if (std::find(all.begin(), all.end(), b) == all.end()) all.push_back(b); };
+    for (size_t i = 0; i < all.size(); ++i) {
+        if (block_name(all[i]) == kSignal)
+            if (auto it = g_listen.find(block_text(all[i], 0x38)); it != g_listen.end()) for (auto& l : it->second) add(l.second);
+        for (auto& [c, name] : block_outputs(all[i])) {
+            if (!i && c != zone + 0x20) continue;
+            int n;
+            uint8_t*** pins = pins_of(c, &n);
+            for (int j = 0; j < n; ++j) {
+                uint8_t* next = pins[j] && !pin_is_ref(pins[j]) ? pins[j][0] : nullptr;
+                if (next == to && pin_does(pins[j], 1)) return true;
+                if (next && block_name(next).rfind("triggers/", 0) != 0) add(next);
+            }
+        }
+    }
+    return false;
+}
 // A wall that closes behind whoever set off a zone stays open in the other one's game until they have come into that zone as well. It is a flag on each
 // game's own copy of the wall (+0x200, bit 16) and stops the player of that game.
 static int wall_waits(uint8_t* a, bool on, const ActKey& k) {  // host: in whose game, 0 ours, 1 the partner's, -1 in none
     uint8_t* p = engine_hosting() && g_partner_here ? partner_entity() : nullptr;
-    Fired f;
+    uint8_t* zone = nullptr;
+    int came = 0;
     {
         std::lock_guard<std::mutex> lk(g_act_mtx);
         std::erase_if(g_walls, [&](Wall& w) { return w.block == a; });
-        f = g_fired;
+        if (!on || !p) return -1;
+        uint64_t at = 0;  // the last zone that leads there. It may have been a while: the hospital door of l01 also waits for its guard
+        for (auto& [t, v] : g_visits) if (v.at > at && class_of(t) == 0xBBB090 && zone_leads(t, a)) zone = t, came = v.came, at = v.at;
+        if (!zone && g_fired.trigger && GetTickCount64() - g_fired.at <= 300) zone = g_fired.trigger, came = 1 << g_fired.by;
     }
-    if (!on || !p || !f.trigger || GetTickCount64() - f.at > 300 || there(f.trigger, f.by ? controlled() : p, nullptr)) return -1;
+    if (!zone) return -1;
+    const bool mine = there(zone, controlled(), nullptr), his = there(zone, p, nullptr);
+    if (mine == his && (mine || came == 3)) return -1;
+    const int side = mine != his ? mine : came & 1;
     std::lock_guard<std::mutex> lk(g_act_mtx);
-    g_walls.push_back({a, f.trigger, !f.by, k, GetTickCount64() + 5000});
-    return !f.by;
+    g_walls.push_back({a, zone, side, k, came >> side & 1 ? 0 : GetTickCount64() + 5000});  // who was in there already is further on by now, or knows the way
+    return side;
 }
 static void walls_in_save(bool open) {  // the save holds no word about the one who is not through yet, and both may begin in front of the wall: it keeps it open
     std::lock_guard<std::mutex> lk(g_act_mtx);
