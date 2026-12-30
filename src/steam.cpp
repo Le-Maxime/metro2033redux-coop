@@ -72,7 +72,6 @@ STEAM_API(X)
 #undef X
 
 constexpr char kKey[] = "metro_coop";  // lobby data: marks our lobbies, the value is kCoopProtocol
-constexpr int kPlaces = 2;
 constexpr int kChannel = 33;           // of Steam's messages; the game itself sends none
 
 static void *g_user, *g_friends, *g_match, *g_net;
@@ -226,6 +225,7 @@ static void entered(uint64_t lobby) {
     LOG_INFO(std::string("steam: in a lobby as ") + (g_lobby.host ? "host" : "partner"));
 }
 
+static int places_of(uint64_t lobby) { return std::clamp(atoi(SteamAPI_ISteamMatchmaking_GetLobbyData(g_match, lobby, "places")), 2, 8); }
 static void publish(const char* key, const std::string& value) {
     if (value != SteamAPI_ISteamMatchmaking_GetLobbyData(g_match, g_id, key))
         SteamAPI_ISteamMatchmaking_SetLobbyData(g_match, g_id, key, value.c_str());
@@ -266,6 +266,7 @@ static void refresh_lobby() {
         g_lobby.pick = SteamAPI_ISteamMatchmaking_GetLobbyData(g_match, g_id, "pick");
         g_lobby.rules = SteamAPI_ISteamMatchmaking_GetLobbyData(g_match, g_id, "rules");
         g_lobby.revive = *SteamAPI_ISteamMatchmaking_GetLobbyData(g_match, g_id, "revive") == '1';
+        g_lobby.places = places_of(g_id);
         return;
     }
     static uint64_t loading = 0;
@@ -278,10 +279,11 @@ static void refresh_lobby() {
     publish("state", std::to_string(g_lobby.state));
     publish("pick", g_lobby.pick);
     publish("rules", g_lobby.rules);
+    publish("places", std::to_string(g_lobby.places));
     publish("revive", (g_lobby.revive = s.revive) ? "1" : "0");
 }
 
-// What friends see: "status" in Steam's "view game info", and both players as one group in the friends list. A line of text in
+// What friends see: "status" in Steam's "view game info", and all players as one group in the friends list. A line of text in
 // that list needs one that the game's publisher has uploaded for it ("steam_display").
 static void show(const char* key, const std::string& value) {
     static std::map<std::string, std::string> shown;
@@ -323,7 +325,7 @@ static std::vector<SteamFriend> find_friends() {
             // the answer to this question is there at one of the next refreshes
             SteamAPI_ISteamMatchmaking_RequestLobbyData(g_match, info.lobby);
             if (std::to_string(kCoopProtocol) == SteamAPI_ISteamMatchmaking_GetLobbyData(g_match, info.lobby, kKey) &&
-                SteamAPI_ISteamMatchmaking_GetNumLobbyMembers(g_match, info.lobby) < kPlaces)
+                SteamAPI_ISteamMatchmaking_GetNumLobbyMembers(g_match, info.lobby) < places_of(info.lobby))
                 f.lobby = info.lobby;
         }
         out.push_back(f);
@@ -483,7 +485,7 @@ void steam_create_lobby() {
         if (g_lobby.state) return;
         LOG_INFO("steam: creating a lobby");
         enter(true);
-        await(513, SteamAPI_ISteamMatchmaking_CreateLobby(g_match, 1, kPlaces));  // k_ELobbyTypeFriendsOnly
+        await(513, SteamAPI_ISteamMatchmaking_CreateLobby(g_match, 1, g_lobby.places = coop_status().places));  // k_ELobbyTypeFriendsOnly
     });
 }
 void steam_join_lobby(uint64_t lobby) {

@@ -6,7 +6,7 @@
 
 namespace metro_coop {
 
-constexpr unsigned short kCoopProtocol = 9;  // raise it when two builds of the mod can't play together any more
+constexpr unsigned short kCoopProtocol = 10;  // raise it when two builds of the mod can't play together any more
 
 constexpr int kDownSeconds = 30;  // so long a player lies on the ground until it is over
 
@@ -20,23 +20,30 @@ enum class CoopPhase {
     Playing,     // both players are in the level
 };
 
+struct CoopMate {         // another player whom we see
+    int number = 1;       // 1 the host, 2 and more the guests
+    std::string name;     // empty = not known
+    float x = -1, y = -1; // where it goes in our picture, above their head: 0 to 1 from the left and from the top
+};
+
 struct CoopStatus {
     CoopPhase phase = CoopPhase::Menu;
     bool host = false;   // this game runs the server
     int players = 1;     // players in the session, us included
+    int places = 2;      // and how many can be: "max_players" in the host's ini
     std::string level;   // e.g. "l04_riga"; empty in the menu
     int ping_ms = -1;    // round trip to the other player, -1 = unknown
     bool partner_paused = false;  // Waiting because the other player paused, not because of loading
     int difficulty = -1;   // of the level that runs: 0 easy, 1 normal, 2 hardcore, 4 ranger, 5 ranger hardcore; -1 no level
     bool survival = false; // the play style: "Survival", else "Spartan"
-    bool revive = false;  // the host's rule: whom a hit would kill goes down and can be helped up. Else both go back to the checkpoint
-    int down = -1;        // who lies on the ground: 0 this player, 1 the partner, -1 nobody
+    bool revive = false;  // the host's rule: whom a hit would kill goes down and can be helped up. Else all go back to the checkpoint
+    int down = -1;        // who lies on the ground: 0 this player, 1 another one, -1 nobody
     float down_left = 0;  // seconds until it is over
     float helped = 0;     // 0 to 1: up again
     float down_off = 0, down_turn = 0;  // the way to the partner on the ground: metres, and how far to the right of where we look (radians)
     bool down_near = false;             // near enough to help
-    std::string partner;                // the other player's name; empty = not known
-    float name_x = -1, name_y = -1;     // where it goes in our picture, above their head: 0 to 1 from the left and from the top; -1 = nowhere
+    std::string partner;                // the other player's name; empty = not known. With more than one: who is down, else the first of them
+    std::vector<CoopMate> mates;        // whose names are in our picture
 };
 CoopStatus coop_status();
 

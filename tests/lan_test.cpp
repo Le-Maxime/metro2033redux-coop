@@ -14,7 +14,7 @@ static void check() {
     p.protocol = kCoopProtocol;
     p.id = 7;
     p.port = 1000;
-    p.players = 2;
+    p.players = 2 | 3 << 4;
     set_text(p.level, "l04_riga");
     set_text(p.name, "Artyom");
     uint32_t id = 0;
@@ -24,7 +24,7 @@ static void check() {
         memcpy(data, &packet, sizeof(packet));
         return parse_answer(data, len, "10.0.0.5", id, g);
     };
-    assert(parse(p) && id == 7 && g.address == "10.0.0.5" && g.name == "Artyom" && g.level == "l04_riga" && g.players == 2 && !g.loading);
+    assert(parse(p) && id == 7 && g.address == "10.0.0.5" && g.name == "Artyom" && g.level == "l04_riga" && g.players == 2 && g.places == 3 && !g.loading);
 
     Packet q = p;
     q.port = 1002;
@@ -33,7 +33,8 @@ static void check() {
     q = p; q.magic[0] = 'X'; assert(!parse(q));
     q = p; q.port = 0; assert(!parse(q));
     q = p; q.players = 0; assert(!parse(q));
-    q = p; q.players = 9; assert(!parse(q));
+    q = p; q.players = 4 | 3 << 4; assert(!parse(q));
+    q = p; q.players = 1 | 1 << 4; assert(!parse(q));
     q = p; memset(q.name, 'a', sizeof(q.name)); assert(!parse(q));  // not terminated
     q = p; q.level[3] = '\n'; assert(!parse(q));
     q = p; q.name[0] = '\xFF'; assert(!parse(q));  // not UTF-8

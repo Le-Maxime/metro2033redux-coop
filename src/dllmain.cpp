@@ -37,6 +37,7 @@ struct Config {
     uint16_t engine_bind_port = 0;  // 0 = engine default 1000; e.g. 1001 for a second instance on the same PC
     std::string join_address;       // the host joined last
     std::string player_name;        // shown in the game list of other players; empty = the name in the store
+    int max_players = 2;            // for so many is a game that this one hosts, the host included. More than 2 is an experiment
     std::string mode;               // set by the launcher: "host" = host once a level is loaded, "join" = join join_address
                                     // once the main menu is up; empty = the player uses the co-op menu
 };
@@ -70,6 +71,7 @@ static Config load_config(const std::string& path) {
         else if (k == "engine_bind_port") c.engine_bind_port = (uint16_t)strtoul(v.c_str(), nullptr, 0);
         else if (k == "join_address") c.join_address = v;
         else if (k == "player_name") c.player_name = v;
+        else if (k == "max_players") c.max_players = atoi(v.c_str());
         else if (k == "mode") c.mode = v;
     }
     return c;
@@ -139,11 +141,11 @@ public:
                 if (const std::string video = c == "@leave" ? std::exchange(ui_end_video(), "") : ""; !video.empty()) macro += ";r_video " + video;  // needs a level to show in
                 if (c == "@leave") macro = "@bye;@wait 0.3;" + macro;
                 // The host's last checkpoint, and host again. Loading it right in the session crashes (RVA 0x3175A, FINDINGS 6).
-                // With a partner in the session it stands still until they are back.
+                // With others in the session it stands still until they are back.
                 else {
                     const CoopStatus st = coop_status();
                     const std::string rules = st.difficulty < 0 ? "" : "g_game_difficulty " + std::to_string(st.difficulty) + ";";  // the menu in between has the player's own
-                    macro += std::string(st.players > 1 ? ";@lobby 120" : "") + ";@own_saves;" + rules + "gameload " + ui_newest_save() + ";@wait_log mapstate_loaded_and_waiting 60;@wait 1;@finish_load;@wait 1;@unpause_all;@host_again";
+                    macro += (st.players > 1 ? ";@lobby 120 " + std::to_string(st.players - 1) : "") + ";@own_saves;" + rules + "gameload " + ui_newest_save() + ";@wait_log mapstate_loaded_and_waiting 60;@wait 1;@finish_load;@wait 1;@unpause_all;@host_again";
                 }
             } else if (c == "@finish_load" && engine_reads_save()) macro = "@wait 0.1;" + c;  // a save follows right after its level
             if (!macro.empty()) {
@@ -289,6 +291,7 @@ static DWORD WINAPI main_thread(LPVOID) {
     engine_set_bind_port(cfg.engine_bind_port);
     if (cfg.keep_active) engine_keep_active(!g_installed);
     engine_set_fps_limit(cfg.fps_limit);
+    engine_set_max_players(cfg.max_players);
     lan_init(cfg.player_name, cfg.engine_bind_port ? cfg.engine_bind_port : 1000);
     ui_init(dir + "metro_coop.ini");
     if (g_installed) presence_init();  // not from the launcher's test copies: they would show on the tester's profile
@@ -345,9 +348,9 @@ static DWORD WINAPI main_thread(LPVOID) {
                 exec.push("@wait 1;@host");
             }
         }
-        // Host: a player died, either of the two. Both go back: load the newest save, a checkpoint this game wrote while hosting
-        // ("coop_auto_save", written loadable since FINDINGS 6) or "coop_session" (written by @host). The client loses the host and
-        // joins again (below).
+        // Host: a player died, whoever it is. All go back: load the newest save, a checkpoint this game wrote while hosting
+        // ("coop_auto_save", written loadable since FINDINGS 6) or "coop_session" (written by @host). The clients lose the host and
+        // join again (below).
         if (const int who = leaving ? 0 : engine_who_died()) {
             if (!dead_since) dead_since = now, engine_tell_death(who);
             if (now - dead_since > 4000) run("@reload");
@@ -391,7 +394,7 @@ static DWORD WINAPI main_thread(LPVOID) {
             asked = 0;
         }
         if (engine_refused()) {
-            coop_notice("That game already has two players.");
+            coop_notice("That game has no free place.");
             run("@leave");
         }
         if (join_until && cfg.join_address == kSteamHost && !steam_in_lobby()) run("@leave");  // the lobby is closed: nobody to wait for

@@ -52,6 +52,8 @@ bool engine_refused();
 bool engine_level_following();
 // Client: the host's new level is ready (consumes the signal). dllmain then runs "disconnect;@follow_done;@join".
 bool engine_level_ready();
+// "max_players" in the ini: 2 to 4, us included.
+void engine_set_max_players(int n);
 // This game runs the network server (it hosted; the ENet host survives story level changes).
 bool engine_hosting();
 bool engine_hosts_here();  // and it is the running level that is hosted
@@ -60,9 +62,9 @@ bool engine_hosts_here();  // and it is the running level that is hosted
 // engine's own, 1000.
 bool engine_set_bind_port(uint16_t port);
 
-// Queues one message on our own channel over the engine's ENet connection (to every peer; sent on the net thread
-// at its next service call). type 1/2 = ping/pong self-check. Any-thread safe; false if the queue is full.
-bool engine_msg_send(uint8_t type, const void* data, size_t len);
+// Queues one message on our own channel over the engine's ENet connection (sent on the net thread at its next service call).
+// to: a bit for each player's slot, only for the host to say. type 1/2 = ping/pong self-check. Any-thread safe; false if the queue is full.
+bool engine_msg_send(uint8_t type, const void* data, size_t len, uint32_t to = ~0u);
 void engine_tick();
 
 } // namespace metro_coop

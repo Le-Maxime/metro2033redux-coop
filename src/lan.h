@@ -11,7 +11,7 @@ struct LanGame {
     std::string address;     // for "@join": "192.168.1.20", or "192.168.1.20:1002" if the host uses another game port
     std::string name;        // the host's player name, UTF-8
     std::string level;       // e.g. "l04_riga"
-    int players = 1;
+    int players = 1, places = 2;  // and for how many it is
     bool loading = false;    // the host is loading a level right now
     bool compatible = true;  // false: another version of the mod, only address is filled in
 };

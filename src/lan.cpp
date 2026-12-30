@@ -26,7 +26,7 @@ struct Packet {  // question and answer have the same size, so a host can't be u
     uint16_t protocol;  // magic, protocol and id must stay in place in every version
     uint32_t id;        // random per game start: a host seen through two network cards is listed once
     uint16_t port;      // UDP port of the game itself
-    uint8_t players;
+    uint8_t players;    // how many, and in the upper four bits of how many: a packet of another size gets no answer from an older version
     uint8_t loading;
     char level[32], name[32];  // UTF-8, zero-terminated
 };
@@ -58,13 +58,14 @@ static bool parse_answer(const char* data, int len, const std::string& ip, uint3
     g.address = ip;
     g.compatible = p.protocol == kCoopProtocol;
     if (!g.compatible) return true;
-    if (len != sizeof(p) || !p.port || p.players < 1 || p.players > 8 || !text_ok(p.level, sizeof(p.level)) ||
+    const int players = p.players & 15, places = p.players >> 4;
+    if (len != sizeof(p) || !p.port || players < 1 || places < 2 || players > places || !text_ok(p.level, sizeof(p.level)) ||
         !text_ok(p.name, sizeof(p.name)))
         return false;
     if (p.port != 1000) g.address += ":" + std::to_string(p.port);
     g.name = p.name;
     g.level = p.level;
-    g.players = p.players;
+    g.players = players, g.places = places;
     g.loading = p.loading != 0;
     return true;
 }
@@ -184,7 +185,7 @@ static void lan_thread() {
                 p.protocol = kCoopProtocol;
                 p.id = id;
                 p.port = g_game_port;
-                p.players = (uint8_t)st.players;
+                p.players = (uint8_t)(st.players | st.places << 4);
                 p.loading = st.phase == CoopPhase::Loading;
                 set_text(p.level, st.level);
                 set_text(p.name, player_name());

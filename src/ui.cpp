@@ -403,11 +403,13 @@ static bool g_fresh = true;                              // the page was just op
 
 static void go(Page page) { g_page = page; g_sel = g_first = 0; g_person = 0; g_fresh = true; }
 static bool has_lobby() { return g_lobby.state != SteamLobby::None; }
-// The other player in the lobby, null while the place is empty.
+// The other player in the lobby, the first of them if there are more. Null while nobody else is in.
 static const SteamPlayer* partner() {
     for (auto& p : g_lobby.players) if (!p.me) return &p;
     return nullptr;
 }
+static bool all_ready() { return std::all_of(g_lobby.players.begin(), g_lobby.players.end(), [](auto& p) { return p.ready; }); }
+static bool lobby_full() { return (int)g_lobby.players.size() >= g_lobby.places; }
 static std::string dots() { return std::string(1 + GetTickCount64() / 400 % 3, '.'); }
 
 // One card in the look of the game's "slides" (its Chapters and New Game menus).
@@ -666,7 +668,7 @@ static std::string pick_name(const Pick& p, const CoopStatus& st) {
 // wait: the level stands still at its start until the partner is in.
 static void host(const Pick& p, bool wait) {
     g_alone = !wait;
-    const std::string begin = wait ? "@lobby;" : "";
+    const std::string begin = wait ? "@lobby -1 " + std::to_string((std::max)((int)g_lobby.players.size() - 1, 1)) + ";" : "";
     switch (p.kind) {
         case Pick::Here: return host("@host");
         case Pick::Checkpoint: return host(begin + "@own_saves;" + (checkpoint().difficulty < 0 ? "" : "g_game_difficulty " + std::to_string(checkpoint().difficulty) + ";") + "gameload " + checkpoint().name + ";@wait_log mapstate_loaded_and_waiting 60;@wait 1;@finish_load;@wait 1;@unpause_all;@host_next");
@@ -695,7 +697,7 @@ static void leave() {
 }
 
 // Hosting, and the level stands still at its start until the partner is in ("@lobby").
-static bool in_lobby(const CoopStatus& st) { return st.phase == CoopPhase::Waiting && st.players < 2 && (st.host || g_hosting); }
+static bool in_lobby(const CoopStatus& st) { return st.phase == CoopPhase::Waiting && st.players < (std::max)((int)g_lobby.players.size(), 2) && (st.host || g_hosting); }
 
 static const char* phase_text(const CoopStatus& st) {
     switch (st.phase) {
@@ -748,7 +750,7 @@ static std::string about_rule() {
 static void page_session(const CoopStatus& st) {
     begin_page(st.host || g_hosting ? "YOU ARE HOSTING" : "YOU JOINED A GAME");
     const bool lobby = in_lobby(st);
-    const bool invite = st.host && st.players < 2 && !partner() && (has_lobby() || steam_problem().empty());
+    const bool invite = st.host && st.players < st.places && (has_lobby() ? !lobby_full() : steam_problem().empty());
     int about = 0;  // which row is selected, for the detail card
     auto item = [&](int id, const std::string& label, bool enabled = true) { if (g_row == g_sel) about = id; return row(label, "", enabled); };
     // first, so that a key pressed too often on the loading screen starts nothing
@@ -768,7 +770,7 @@ static void page_session(const CoopStatus& st) {
     detail("SESSION");
     fact("STATUS", phase_text(st));
     if (!st.level.empty()) fact("LEVEL", level_name(st.level));
-    fact("PLAYERS", std::to_string(st.players) + " OF 2");
+    fact("PLAYERS", std::to_string(st.players) + " OF " + std::to_string(st.places));
     if (st.players > 1 && st.ping_ms >= 0) fact("PING", std::to_string(st.ping_ms) + " MS");
     if (st.difficulty >= 0) fact("DIFFICULTY", difficulty_name(st.difficulty)), fact("PLAY STYLE", style_name(st.survival));
     if (st.host || st.players > 1) fact("IF ONE DIES", rule_name(st.revive));
@@ -955,7 +957,7 @@ static void page_rules() {
     if (const Save save = checkpoint(); save.time) para("The new game takes the place of your last checkpoint" + (save.level.empty() ? "." : " (" + level_name(save.level) + ")."));
 }
 
-// One of the two places in the lobby, null = free.
+// One of the places in the lobby, null = free.
 static void place(const SteamPlayer* p) {
     const float x = g_x + kCardW + 60, w = kCardW - 76, y = g_detail_y, h = 50;
     box(x, y, w, h, color(kWhite, p ? .11f : .04f));
@@ -989,8 +991,8 @@ static void page_lobby(const CoopStatus& st) {
         const Pick pick = lobby_pick(st);
         if (row("LEVEL", pick.kind == Pick::Checkpoint ? "LAST CHECKPOINT" : pick_name(pick, st), !loading)) go(P_HOST);
         rule_row();
-        if (row("INVITE FRIENDS", "", !other)) go(P_INVITE);
-        if (row(other ? "START GAME" : "START WITHOUT PARTNER", "", !loading && (!other || other->ready))) host(pick, other != nullptr);
+        if (row("INVITE FRIENDS", "", !lobby_full())) go(P_INVITE);
+        if (row(other ? "START GAME" : "START WITHOUT PARTNER", "", !loading && all_ready())) host(pick, other != nullptr);
         if (row("SETTINGS")) go(P_SETTINGS);
         out = row("LEAVE LOBBY");
     } else {
@@ -1004,8 +1006,7 @@ static void page_lobby(const CoopStatus& st) {
 
     detail("PLAYERS");
     if (state == SteamLobby::Entering) { para(g_lobby.host ? "Steam opens the lobby" + dots() : "Getting into the lobby" + dots()); return; }
-    place(g_lobby.players.empty() ? nullptr : &g_lobby.players[0]);
-    place(g_lobby.players.size() < 2 ? nullptr : &g_lobby.players[1]);
+    for (int i = 0; i < g_lobby.places; ++i) place(i < (int)g_lobby.players.size() ? &g_lobby.players[i] : nullptr);
     g_detail_y += 8;
     const float x = g_x + kCardW + 60;
     text(x, g_detail_y, 17, color(kGrey), "TO PLAY", g_bold);
@@ -1022,8 +1023,8 @@ static void page_lobby(const CoopStatus& st) {
              ready ? "The host can start the game now." : "The host can start the game when you are ready.");
     } else if (sel == 0) para("Go on from your last checkpoint, or begin a new game or a level you have reached.");
     else if (sel == 1) para(about_rule());
-    else if (sel == 2) para(other ? "Your partner is here. The lobby is full." : "Friends also see your lobby in their co-op menu and can join there.");
-    else if (sel == 3) para(!other ? "The level starts now. A friend can still join later." : other->ready ? "Starts the level for both of you." : "Your partner is not ready yet.");
+    else if (sel == 2) para(lobby_full() ? "The lobby is full." : "Friends also see your lobby in their co-op menu and can join there.");
+    else if (sel == 3) para(!other ? "The level starts now. A friend can still join later." : all_ready() ? "Starts the level for all of you." : "Not everybody is ready yet.");
     else para(sel == 4 ? kAboutSettings : "Closes the lobby.");
 }
 
@@ -1056,7 +1057,7 @@ static void page_join() {
     for (auto& g : games) {
         if (g_row == g_sel) about = &g;
         const std::string name = g.compatible ? g.name.empty() ? g.address : g.name : g.address;
-        const bool full = g.players >= 2;
+        const bool full = g.players >= g.places;
         if (row(name, !g.compatible ? "OTHER VERSION" : g.loading ? "LOADING" : full ? "FULL" : level_name(g.level), g.compatible && !g.loading && !full))
             join(g.address, name);
     }
@@ -1096,10 +1097,10 @@ static void page_join() {
         fact("ADDRESS", about->address);
         if (!about->compatible) { para("This player has another version of the mod. Both players need the same one."); return; }
         fact("LEVEL", level_name(about->level));
-        fact("PLAYERS", std::to_string(about->players) + " OF 2");
+        fact("PLAYERS", std::to_string(about->players) + " OF " + std::to_string(about->places));
         g_detail_y += 8;
         if (about->loading) para("The host is loading a level. Wait a moment.");
-        else if (about->players >= 2) para("This game has two players already.");
+        else if (about->players >= about->places) para("This game has no free place.");
         return;
     }
     detail(g_sel < field ? "GAMES ON YOUR NETWORK" : "ADDRESS");
@@ -1157,13 +1158,14 @@ static void page_leave(const CoopStatus& st) {
 struct Toast { std::string text; uint64_t until; };
 static std::vector<Toast> g_toasts;
 
-static std::string partner_name(const CoopStatus& st) { return partner() && !partner()->name.empty() ? partner()->name : st.partner; }  // empty = not known
+static bool only_two(const CoopStatus& st) { return st.players < 3 && g_lobby.players.size() < 3; }
+static std::string partner_name(const CoopStatus& st) { return only_two(st) && partner() && !partner()->name.empty() ? partner()->name : st.partner; }  // empty = not known
 static std::string waiting_line(const CoopStatus& st) {
     const std::string name = partner_name(st);
-    const std::string other = !name.empty() ? fit(name, 24, 260) : st.host || st.players < 2 ? "PLAYER 2" : "THE HOST";
+    const std::string other = !only_two(st) ? st.partner_paused ? "ANOTHER PLAYER" : "THE OTHERS" : !name.empty() ? fit(name, 24, 260) : st.host || st.players < 2 ? "PLAYER 2" : "THE HOST";
     if (!g_lobby.host && (st.phase == CoopPhase::Menu || st.phase == CoopPhase::Level)) {
         if (g_lobby.state == SteamLobby::Starting) return "THE HOST IS STARTING THE GAME";
-        if (g_lobby_joins) return "JOINING " + other;
+        if (g_lobby_joins) return only_two(st) ? "JOINING " + other : "JOINING THE HOST";
     }
     switch (st.phase) {
         case CoopPhase::Connecting: return "CONNECTING TO " + (!name.empty() ? other : g_join_name.empty() ? "THE HOST" : fit(g_join_name, 24, 260));
@@ -1206,16 +1208,16 @@ static void draw_down(const CoopStatus& st) {  // somebody lies on the ground
     g_dl->AddTriangleFilled(from_middle(152, 0), from_middle(126, .13f), from_middle(126, -.13f), color(kRed));
 }
 
-static void draw_name(const CoopStatus& st) {  // the partner's, above their head
-    const std::string name = partner_name(st), t = !name.empty() ? fit(name, 20, 260) : st.host ? "PLAYER 2" : "THE HOST";
-    const float x = st.name_x * g_wide - text_width(20, t) / 2, y = st.name_y * g_view_h / g_scale - 22;
+static void draw_name(const CoopStatus& st, const CoopMate& m) {  // another player's, above their head
+    const std::string name = only_two(st) ? partner_name(st) : m.name, t = !name.empty() ? fit(name, 20, 260) : m.number > 1 ? "PLAYER " + std::to_string(m.number) : "THE HOST";
+    const float x = m.x * g_wide - text_width(20, t) / 2, y = m.y * g_view_h / g_scale - 22;
     text(x + 1.5f, y + 1.5f, 20, color(0, .7f), t);
     text(x, y, 20, color(kWhite, .9f), t);
 }
 
 static void draw_messages(const CoopStatus& st) {
     const uint64_t now = GetTickCount64();
-    if (st.name_x >= 0 && !g_open) draw_name(st);
+    for (auto& m : st.mates) if (!g_open) draw_name(st, m);
     if (st.down >= 0 && !g_open) draw_down(st);
     if (st.phase == CoopPhase::Menu && !g_open && !at<uint8_t>(g_exe, kVideoPlays)) {  // same height and look as the game's own "Esc QUIT GAME" on the right
         float x = 77;
@@ -1257,7 +1259,8 @@ static void track_lobby(const CoopStatus& st) {
     static SteamLobby last;
     static bool show = false;
     g_lobby = steam_lobby();
-    for (auto& p : g_lobby.players) if (p.name.empty() || p.name == "[unknown]") p.name = p.host ? "The host" : "Player 2";  // not known yet
+    for (size_t i = 0; i < g_lobby.players.size(); ++i)
+        if (auto& p = g_lobby.players[i]; p.name.empty() || p.name == "[unknown]") p.name = p.host ? "The host" : "Player " + std::to_string(i + 1);  // not known yet
     if (has_lobby() != (last.state != SteamLobby::None)) {
         if (!g_hosting && !st.host) go(P_MAIN);  // a host in a level gets a lobby with the first invite, see page_session()
         show = has_lobby();
@@ -1266,13 +1269,13 @@ static void track_lobby(const CoopStatus& st) {
     if (g_lobby.state == SteamLobby::Running) show = false;
     if (show && !session()) { go(P_MAIN); g_open = true; show = false; }
     if (g_open && g_lobby.host) steam_friends();  // so that the invite page has its list at once
-    if (g_page == P_INVITE && (partner() || (!has_lobby() && last.state != SteamLobby::None))) go(P_MAIN);
+    if (g_page == P_INVITE && ((has_lobby() && lobby_full()) || (!has_lobby() && last.state != SteamLobby::None))) go(P_MAIN);
     g_lobby_joins = g_lobby.state == SteamLobby::Running && !g_lobby.host;
     if (g_lobby_joins && last.state != SteamLobby::Running && !session()) g_open = false;
 
     static bool was_ready = false;
-    const bool ready = g_lobby.host && partner() && partner()->ready;
-    if (ready && !was_ready && !g_open && !session()) g_toasts.push_back({partner()->name + " is ready.", GetTickCount64() + 6000});
+    const bool ready = g_lobby.host && partner() && all_ready();
+    if (ready && !was_ready && !g_open && !session()) g_toasts.push_back({g_lobby.players.size() > 2 ? "Everybody is ready." : partner()->name + " is ready.", GetTickCount64() + 6000});
     was_ready = ready;
 
     // tell the lobby what we play: the pick, then the level that runs
@@ -1322,7 +1325,7 @@ static void track(const CoopStatus& st) {
     static int players = 1;
     if (st.phase == CoopPhase::Hosting || st.phase == CoopPhase::Playing) {
         if (st.host && st.players != players && (st.players > players || partner() || !has_lobby()))  // else "... left the lobby" was there already
-            g_toasts.push_back({(partner() ? partner()->name : "Player 2") + (st.players > players ? " joined." : " left."), now + 6000});
+            g_toasts.push_back({((std::max)(st.players, players) > 2 || !only_two(st) ? "A player" : partner() ? partner()->name : "Player 2") + (st.players > players ? " joined." : " left."), now + 6000});
         players = st.players;
     } else if (st.phase != CoopPhase::Loading && st.phase != CoopPhase::Waiting) players = 1;
     if (g_hosting) {
@@ -1439,7 +1442,7 @@ static uint64_t __fastcall present_hook(uint8_t* renderer) {
     track(st);
     ID3D11Texture2D* back = nullptr;
     static bool was_open = false;  // one frame more after closing: draw() sets the menu back to its first page then
-    const bool visible = g_open || was_open || !g_toasts.empty() || st.phase == CoopPhase::Menu || !waiting_line(st).empty() || no_level() || st.down >= 0 || st.name_x >= 0;
+    const bool visible = g_open || was_open || !g_toasts.empty() || st.phase == CoopPhase::Menu || !waiting_line(st).empty() || no_level() || st.down >= 0 || !st.mates.empty();
     was_open = g_open;
     // the back buffer is asked for every frame, so nothing of ours is in the way when the game resizes its window
     if (visible && SUCCEEDED(chain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&back))) {

@@ -22,7 +22,7 @@ constexpr char kDiscordApp[] = "1586408813735444657";  // public. Its name and i
 
 struct Presence {
     std::string where, what;
-    int players = 0;  // of two; 0 = plays alone
+    int players = 0, places = 2;  // 0 players = plays alone
 };
 
 static Presence presence() {
@@ -37,12 +37,13 @@ static Presence presence() {
     std::erase_if(p.where, [](char c) { return c == '"' || c == '\\' || (uint8_t)c < ' '; });  // somebody's own map can have any name
     p.what = session ? "Co-op" : open ? "Co-op lobby" : s.level.empty() ? "" : "Single player";
     p.players = session ? s.players : open ? (int)lobby.players.size() : 0;
+    p.places = open ? lobby.places : s.places;
     return p;
 }
 
 std::string presence_text() {
     const Presence p = presence();
-    return p.where + (p.what.empty() ? "" : ", " + p.what) + (p.players ? " (" + std::to_string(p.players) + " of 2)" : "");
+    return p.where + (p.what.empty() ? "" : ", " + p.what) + (p.players ? " (" + std::to_string(p.players) + " of " + std::to_string(p.places) + ")" : "");
 }
 
 static std::string activity() {
@@ -50,7 +51,7 @@ static std::string activity() {
     const Presence p = presence();
     if (p.where.empty()) return "";
     return "{\"details\":\"" + p.where + "\"" + (p.what.empty() ? "" : ",\"state\":\"" + p.what + "\"") +
-           (p.players ? ",\"party\":{\"size\":[" + std::to_string(p.players) + ",2]}" : "") + ",\"timestamps\":{\"start\":" + since + "}}";
+           (p.players ? ",\"party\":{\"size\":[" + std::to_string(p.players) + "," + std::to_string(p.places) + "]}" : "") + ",\"timestamps\":{\"start\":" + since + "}}";
 }
 
 // A frame is its kind and the length of the JSON behind it, both u32.

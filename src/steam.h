@@ -24,6 +24,7 @@ struct SteamLobby {
     std::string rules;                 // and how hard ("HARDCORE, SURVIVAL"), "" = not known yet
     bool revive = false;               // the host's rule, see CoopStatus
     std::vector<SteamPlayer> players;  // the host first
+    int places = 2;                    // for so many
 };
 
 struct SteamFriend {
@@ -42,7 +43,7 @@ SteamLobby steam_lobby();
 // two seconds while somebody calls this.
 std::vector<SteamFriend> steam_friends();
 
-void steam_create_lobby();                    // for friends, two places
+void steam_create_lobby();                    // for friends, with CoopStatus::places
 void steam_join_lobby(uint64_t lobby);        // also runs by itself when the player accepts an invite or "Join Game"
 void steam_leave_lobby();                     // "@leave" does this too
 void steam_set_ready(bool ready);             // partner
