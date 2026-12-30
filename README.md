@@ -161,7 +161,7 @@ Steam's DRM alone: the game starts from Steam as always, and the mod begins once
 
 ## Known limits
 
-- Two players. More has not been tried.
+- Two players, not more.
 - Lobbies and invites need the game from Steam. With the one from Epic Games you play over the local network or by address.
 - No slow motion. The other player's night vision goggles, map and lighter are not drawn.
 - The test script has played every level for up to 10 minutes and eight of them to their end. Expect scripts in the middle of a level that treat
@@ -174,7 +174,7 @@ With two copies of the game on one PC and a stand-in for Steam that follows Stea
 players and compare the two games: who stands where, what everybody does, carries and hears. Two people on two PCs have played it over
 Steam twice, 21 minutes the last time, from the prologue to the exhibition: no error, no lost connection, and what they saw wrong is fixed since.
 
-v0.5.6 went through the whole round, all 27 levels included. Epic Games' version was tried as host and as guest, with the program from Epic's store
+v0.6.0 went through the whole round, all 27 levels included. Epic Games' version was tried as host and as guest, with the program from Epic's store
 in a copy of the game, and started once from its launcher.
 
 **Something went wrong?** Open an [issue](https://github.com/realblastex/metro2033redux-coop/issues/new/choose): the level, who hosted, what

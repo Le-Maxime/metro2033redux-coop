@@ -1,6 +1,7 @@
 #pragma once
 // When to show what the other game sends, so that bodies move evenly although packets come unevenly or not at all. Pure math, checked by tests/lan_test.cpp.
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 
@@ -35,4 +36,10 @@ private:
     uint32_t last_ = 0, seen_ = 0;
     float add_ = 0;
 };
+
+// Two states of a creature, ms apart: has it been put elsewhere? A librarian's leap gets to 30 m/s, a script's jump starts at 60, and nobody turns that fast.
+// The host may have sent a picture from the middle of the change, so what follows at once (again) belongs to it.
+inline bool is_cut(float metres, float radians, uint32_t ms, bool again) {
+    return metres > (again ? 0.3f : (std::max)(1.f, 0.04f * ms)) || fabsf(remainderf(radians, 6.2831853f)) > (std::max)(1.f, 0.03f * ms);
+}
 }  // namespace metro_coop

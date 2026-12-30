@@ -3581,7 +3581,7 @@ struct Motion { uint16_t who; uint32_t name; float at; };  // MSG_MOTION, see mo
 struct Ride { uint16_t on, sits; float at[5]; };  // MSG_RIDE, see ride_tell; on = 0xFFFF: nothing; sits: hangs on it; at[3], at[4]: a mounted gun's height and side
 struct Put { uint16_t what, on; float at[16]; };  // MSG_PUT, and the name of a bone, see put_tell; on = 0xFFFF: nothing
 struct Take { uint16_t what; uint8_t by, flag, both; };  // MSG_TAKE, see take_hook and take_command. both: 1 a copy for the other player, 2 it melts into what each has
-struct Rail { uint16_t who, motion, part; float at, speed; };  // MSG_RAIL: the sender's game clock (u32), then these; see rails_update
+struct Rail { uint16_t who, motion, part; float at, speed; };  // MSG_RAIL: the sender's game clock (u32), then these; see rails_update. part + 0x8000: speed is the person in step with it
 struct Hands { uint32_t clock; uint16_t on; float neck[3]; int16_t view[4]; struct { int16_t hand[3], elbow[3], turn[4]; int8_t finger[15][3]; } arm[2]; };  // MSG_HANDS, see hands_tell
 #pragma pack(pop)
 constexpr uint32_t kAll = ~0u;
@@ -8219,6 +8219,15 @@ static float* motion_time(uint8_t* e, uint32_t* name, bool* live) {
     } __except (EXCEPTION_EXECUTE_HANDLER) {}
     return nullptr;
 }
+static bool second_of(uint8_t* man, float len, float* at) {  // now, of a script motion that is so long
+    uint32_t name = 0;
+    bool live = false;
+    const float* t = man && is_creature(man) ? motion_time(man, &name, &live) : nullptr;
+    if (!t || !live || fabsf(t[2] - len) > 0.01f) return false;
+    *at = t[0] + (int)(game_clock() - ((const uint32_t*)t)[-2]) / 1000.f;
+    return true;
+}
+static std::vector<uint16_t> g_acting;  // host: whom a script moves, looked up once a second (game thread)
 static void motions_update() {  // every frame, game thread
     uint32_t name = 0;
     bool live = false;
@@ -8271,6 +8280,8 @@ static void motions_update() {  // every frame, game thread
         if (!e || (*(uint32_t*)(e + 0x10C) & 0x203) != 3 || !is_creature(e)) continue;
         if (const float* t = motion_time(e, &name, &live); t && live) out.push_back({*(uint16_t*)(e + 0x108), name, *t});
     }
+    g_acting.clear();
+    for (const Motion& m : out) g_acting.push_back(m.who);
     if (!out.empty()) engine_msg_send(MSG_MOTION, out.data(), out.size() * sizeof(Motion));
 }
 // Everything else that a script moves (trains, lifts, the jeep of l28) plays plain motions, which each game winds on by itself, and two clocks run apart.
@@ -8280,6 +8291,8 @@ static void motions_update() {  // every frame, game thread
 // The animator (skeleton+0xA0, vtable RVA 0xE4B420): +0xF8 its motions, count u16 +0x178, +0xE8 clock of its last tick: what nobody sees gets one every
 // second or so. A motion: +8 the second at that tick, +0xC length, +0x10 number, +0x12 which bones, +0x1C speed, +0x67 flags: 1 runs, 2 goes round, 4 fades
 // out. car+0x6A0 the motion that is its way, +0x6C0 the second again, +0x6C4 speed.
+// Of the short loops only those matter that somebody works: the lever of l03's handcar and the man who pumps were up to half a stroke apart. The host says who
+// is in step with such a loop, and the client gives it the second that this person is at over there.
 static const uintptr_t kRailcar = 0xA73F58;
 static int plain_motions(uint8_t* e, uint8_t*** first, float* late) {  // late = seconds since the last tick
     uint8_t *exe = (uint8_t*)GetModuleHandleA(nullptr), *v = *(uint8_t**)(e + 0x100);
@@ -8290,6 +8303,15 @@ static int plain_motions(uint8_t* e, uint8_t*** first, float* late) {  // late =
     return *(uint16_t*)(a + 0x178);
 }
 static uint8_t* railcar_way(uint8_t* e) { return class_of(e) == kRailcar ? *(uint8_t**)(e + 0x6A0) : nullptr; }
+static int in_step(uint8_t* e, float at, float len) {  // who works this thing's loop: within 4 m, as long and at the same second; -1 = nobody
+    for (uint16_t id : g_acting) {
+        uint8_t* man = entity_by_id(id);
+        const float *p = (float*)(e + 0xF0), *q = man ? (float*)(man + 0xF0) : nullptr;
+        float second = 0;
+        if (q && hypotf(hypotf(p[0] - q[0], p[1] - q[1]), p[2] - q[2]) < 4 && second_of(man, len, &second) && fabsf(remainderf(second - at, len)) < 0.05f) return id;
+    }
+    return -1;
+}
 static void rails_update() {  // every frame, game thread
     uint8_t** motions = nullptr;
     float late = 0;
@@ -8303,22 +8325,30 @@ static void rails_update() {  // every frame, game thread
         for (auto it = g_rails.begin(); it != g_rails.end();) {
             Lag& l = it->second;
             const Rail& r = l.told;
-            uint8_t *e = entity_by_id(r.who), *way = e ? railcar_way(e) : nullptr, *m = way;
+            const bool worked = r.part & 0x8000;
+            const uint16_t part = r.part & 0x7FFF;
+            uint8_t *e = entity_by_id(r.who), *way = e ? railcar_way(e) : nullptr;
+            if (way && *(uint16_t*)(way + 0x12) != part) way = nullptr;
+            uint8_t* m = way;
             for (int i = 0, n = e ? plain_motions(e, &motions, &late) : 0; i < n && !m; ++i)
-                if (*(uint16_t*)(motions[i] + 0x12) == r.part && !(motions[i][0x67] & 4)) m = motions[i];
-            if (!m || *(uint16_t*)(m + 0x10) != r.motion || !(m[0x67] & 1) || (!l.fresh && fabsf(l.left) < 0.001f)) {
+                if (*(uint16_t*)(motions[i] + 0x12) == part && !(motions[i][0x67] & 4)) m = motions[i];
+            float second = 0;
+            if (!m || *(uint16_t*)(m + 0x10) != r.motion || !(m[0x67] & 1) || (!worked && !l.fresh && fabsf(l.left) < 0.001f) ||
+                (worked && !second_of(entity_by_id((uint16_t)r.speed), *(float*)(m + 0xC), &second))) {
                 it = g_rails.erase(it);
                 continue;
             }
             float &at = *(float*)(m + 8), len = *(float*)(m + 0xC);
-            if (l.fresh) {
+            if (worked) {
+                l.left = remainderf(second - (at + *(float*)(m + 0x1C) * late), len);
+            } else if (l.fresh) {
                 l.left = r.at + r.speed * (int)(now + g_rail_lead - l.clock) / 1000 - (at + *(float*)(m + 0x1C) * late);
                 if (m[0x67] & 2 && len > 0) l.left = remainderf(l.left, len);
                 if (way) *(float*)(e + 0x6C4) = r.speed;
             }
             l.fresh = false;
             const bool jump = fabsf(l.left) > (way ? 3 * (std::max)(fabsf(r.speed), 0.02f) : 2);  // seconds behind: there at once, else not to be seen
-            float step = jump ? l.left : l.left * (1 - expf(dt * (way ? -0.003f : -0.001f)));
+            float step = jump ? l.left : l.left * (1 - expf(dt * (worked ? -0.005f : way ? -0.003f : -0.001f)));
             l.left -= step;
             if (!(m[0x67] & 2)) step = (std::min)(step, len - 0.01f - at);
             if (at + step > 0) {
@@ -8337,8 +8367,8 @@ static void rails_update() {  // every frame, game thread
     static std::unordered_map<uint16_t, float> told;  // a car that stands is not told again
     std::vector<uint8_t> out(4);
     *(uint32_t*)out.data() = game_clock();
-    const auto tell = [&](uint8_t* e, uint8_t* m, float speed) {
-        const Rail r = {*(uint16_t*)(e + 0x108), *(uint16_t*)(m + 0x10), *(uint16_t*)(m + 0x12), *(float*)(m + 8) + *(float*)(m + 0x1C) * late, speed};
+    const auto tell = [&](uint8_t* e, uint8_t* m, float speed, int worked = 0) {
+        const Rail r = {*(uint16_t*)(e + 0x108), *(uint16_t*)(m + 0x10), (uint16_t)(*(uint16_t*)(m + 0x12) | worked), *(float*)(m + 8) + *(float*)(m + 0x1C) * late, speed};
         out.insert(out.end(), (const uint8_t*)&r, (const uint8_t*)(&r + 1));
         if (out.size() < 1000) return;
         engine_msg_send(MSG_RAIL, out.data(), out.size());
@@ -8348,16 +8378,20 @@ static void rails_update() {  // every frame, game thread
     for (int i = 0; server && i < *(uint16_t*)(server + 0x1A); ++i) {
         uint8_t* e = *(uint8_t**)(*(uint8_t**)(server + 0x10) + i * 16 + 8);
         if (!e) continue;
-        if (uint8_t* way = railcar_way(e)) {
+        uint8_t* way = railcar_way(e);
+        if (way) {
             float& was = told[*(uint16_t*)(e + 0x108)];
             if (was != *(float*)(way + 8) && plain_motions(e, &motions, &late)) tell(e, way, *(float*)(e + 0x6C4));
             was = *(float*)(way + 8);
-        } else if (i % 5 == turn && !(*(uint32_t*)(e + 0x10C) & 0x200)) {
-            for (int k = 0, n = plain_motions(e, &motions, &late); k < n; ++k) {
-                uint8_t* m = motions[k];
-                const float at = *(float*)(m + 8), len = *(float*)(m + 0xC), speed = *(float*)(m + 0x1C);
-                if ((m[0x67] & 5) == 1 && len > 3 && speed != 0 && (m[0x67] & 2 || at < len - 0.02f)) tell(e, m, speed);
-            }
+        }
+        if ((!way && i % 5 != turn) || *(uint32_t*)(e + 0x10C) & 0x200) continue;
+        for (int k = 0, n = plain_motions(e, &motions, &late); k < n; ++k) {
+            uint8_t* m = motions[k];
+            const float at = *(float*)(m + 8), len = *(float*)(m + 0xC), speed = *(float*)(m + 0x1C);
+            if (m == way || (m[0x67] & 5) != 1 || speed == 0) continue;
+            if (len > 3) {
+                if (i % 5 == turn && (m[0x67] & 2 || at < len - 0.02f)) tell(e, m, speed);
+            } else if (const int who = m[0x67] & 2 ? in_step(e, at + speed * late, len) : -1; who >= 0) tell(e, m, (float)who, 0x8000);
         }
     }
     if (out.size() > 4) engine_msg_send(MSG_RAIL, out.data(), out.size());
@@ -10234,16 +10268,50 @@ static uint64_t __fastcall speed_hook(uint8_t* e, float* matrix, float* speed, f
     return pace(m);
 }
 
+static place_t g_place_creature_orig = nullptr;
+struct Placed { uint32_t at, jumped; };  // when a copy last went by the network, and when it last jumped (game clock)
+// A person whom a script puts elsewhere, or who comes out of hiding there, has not walked: the copy slid there within 0.2 s, up to 13 m and in plain view.
+// from: where it was. True: this is such a jump, and what it was told before is forgotten.
+static bool is_jump(uint8_t* e, const float* from, const Placed* was) {
+    uint8_t* states = *(uint8_t**)(e + 0x1C0);
+    const int n = states ? *(uint16_t*)(states + 0x29A) : 0;
+    uint8_t* s = n ? *(uint8_t**)(states + 0x290) : nullptr;  // newest first, 0x40 bytes each: 0x30 of state (place, angle at +0x10), then its time
+    const uint32_t now = game_clock();
+    if (!s || (int)(now - *(uint32_t*)(s + 0x30)) > 500) return false;
+    const auto way = [s](const void* p) {
+        const float *a = (float*)s, *b = (const float*)p;
+        return sqrtf((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
+    };
+    bool jump = (!was || now - was->at > 500) && way(from) > 1;
+    jump |= n > 1 && is_cut(way(s + 0x40), *(float*)(s + 0x10) - *(float*)(s + 0x50), *(uint32_t*)(s + 0x30) - *(uint32_t*)(s + 0x70), was && now - was->jumped < 200);
+    if (jump) for (uint8_t* old : {states + 0x2A0, states + 0x2E0}) memcpy(old, s, 0x30);
+    for (int i = 1; jump && i < n; ++i) memcpy(s + 0x40 * i, s, 0x30);
+    return jump;
+}
 // A creature that dies on its feet plays a death motion (bit 2 of entity+0x314) and goes limp 0.5 to 2 s later. The motion carries it along, up to
 // 3 m, but only in the host's game: on a client nothing moves a body that is in the hands of its own motion (RVA 0x19DEDC). It died on the spot
 // and jumped when it went limp. With another bit there (8 is free) the engine sees a dying body that the network moves. See also falls_update.
-static place_t g_place_creature_orig = nullptr;
 static uint64_t __fastcall place_creature_hook(uint8_t* e, float dt, float* matrix, float* ahead, float* at, uint32_t* flag) {
-    if (local_slot() <= 0 || !dying(e)) return g_place_creature_orig(e, dt, matrix, ahead, at, flag);
+    if (local_slot() <= 0) return g_place_creature_orig(e, dt, matrix, ahead, at, flag);
+    const bool dies = dying(e);
     auto* hands = (volatile long*)(e + 0x314);
-    _InterlockedOr(hands, 8), _InterlockedAnd(hands, ~2L);
+    if (dies) _InterlockedOr(hands, 8), _InterlockedAnd(hands, ~2L);
+    const float from[3] = {matrix[12], matrix[13], matrix[14]};
     const uint64_t r = g_place_creature_orig(e, dt, matrix, ahead, at, flag);
-    _InterlockedOr(hands, 2), _InterlockedAnd(hands, ~8L);
+    if (r) {
+        static std::unordered_map<uint8_t*, Placed> placed;
+        static std::mutex mtx;
+        const uint32_t now = game_clock();
+        Placed p{now, now - 1000};
+        bool known;
+        { std::lock_guard<std::mutex> lk(mtx); const auto was = placed.find(e); if ((known = was != placed.end())) p = was->second; }
+        if (!(*hands & 2) && is_jump(e, from, known ? &p : nullptr)) p.jumped = now, g_place_creature_orig(e, 0.1f, matrix, ahead, at, flag);  // 0.1 s: it eases no more
+        p.at = now;
+        std::lock_guard<std::mutex> lk(mtx);
+        if (placed.size() > 4000) placed.clear();
+        placed[e] = p;
+    }
+    if (dies) _InterlockedOr(hands, 2), _InterlockedAnd(hands, ~8L);
     return r;
 }
 

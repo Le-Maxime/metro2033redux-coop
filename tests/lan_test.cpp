@@ -78,6 +78,10 @@ static void check() {
         assert(missing * 100 < shown * 3 && behind / shown < 100);
     }
 
+    // cuts of a scene against people who run, leap and turn, as measured in the levels
+    assert(is_cut(12.9f, 0, 33, false) && is_cut(1.1f, 1.94f, 33, false) && is_cut(0.6f, 0.9f, 33, true));
+    assert(!is_cut(1.f, 0.3f, 33, false) && !is_cut(3.f, 0.6f, 100, false) && !is_cut(0.2f, 6.2f, 33, true));
+
     // the way to a host in this PC and back takes less than 1 ms: 1 is shown. A busy PC may need more, not the 50 that waiting for frames makes
     assert(lan_ping() == -1);
     g_status.host = true;  // answers here, too
