@@ -138,7 +138,7 @@ after the events they may refer to.
 | 3 | a script action the host ran (7.2); from either side, what a player's own script does to somebody else (3.5) |
 | 4 | the host's new level is ready (5) |
 | 5 | what this game is doing: running, loading, paused (4.1) |
-| 6 | from the client: its player died in its own game, with the id of the body; from the host: who died, 1 its own player or 2 the partner, before it goes back to the checkpoint (3.3); 0 = nobody, its player chose that in the menu |
+| 6 | from the client: its player died in its own game, with the id of the body; from the host: who died, 1 its own player or 2 the partner, before it goes back to the checkpoint (3.3); empty = nobody, its player chose that in the menu. A 0 there would be a death for versions before v0.6.0, an empty one they skip |
 | 7 | script actions for a client that joins late, with their age (7.2) |
 | 8 | goodbye: the player leaves on purpose |
 | 9 | a key that a script waited for (7.7) |
@@ -840,6 +840,9 @@ level's long effects, but no short sounds and effects. The host sends the action
   games, then both are in a working main menu.
 
 ### 5.1 Loading together (verified with two games on one PC)
+- `change_map` only queues its commands: the loader is not at 1 right after it. "Level ready" (message 4) that comes together with the news of the level, after a held-up line or frame, must not start a join before the own load has begun, so within one second the
+  partner does not load along and joins the usual way.
+- The host waits for its partner after a level's start for up to two minutes, and stops as soon as they are in. Up to v0.5.6 that wish stayed: when the partner left within these two minutes, the host's world stood still until they were over (reproduced with the build before the change, gone with it).
 - What takes the time in a level load is reading its meshes, textures and sounds. They stay in memory: a level that this process has loaded once before is there again after about 1.7 s. So the partner loads the
   next level by itself while the host loads it, and throws that world away again when the usual join brings the host's own.
 - The engine tells the client about a level change only when its own load is over: the news (type 3, `change_map_cl`, RVA 0x6B8D10) is queued by RVA 0x6B1F80 and handed over by the send job, which waits for the game clock. Our
@@ -1887,6 +1890,8 @@ Used by `src/ui.cpp` and `src/dllmain.cpp`.
 - The receiver stack: entries of 16 bytes (receiver, priority) at `*(input+0x5D0)`, count u16 +0x5DA (+0x5D8 is what there is room for, behind the count stand old ones). In play and in scenes the level's own receiver is on top (vtable RVA
   0xB22F10, key down 0x3D2760): it hands a key on to the player's handler (0x273CA0), but not while a scene blocks the input. The pause menu puts its own on top (vtable 0xE319A8). So the mod opens its chat in 0x94AAD0 when the level's
   receiver is on top. A key that was held at that moment comes as "held" to the new receiver every frame.
+- The input runs as a job on whatever thread is free (RVA 0x208080 queues 0x2081E0 through 0x33EB0). A keyboard layout and the state of Caps Lock belong to a thread, so the mod asks for the layout of the window's thread and notes Caps Lock where
+  the window gets its messages.
 - Derived: the keyboard hook RVA 0x6629A0 swallows keys in fullscreen, so `GetAsyncKeyState` may miss them there. F7 and F8
   are taken from RVA 0x94B1E0 instead.
 

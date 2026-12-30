@@ -67,8 +67,10 @@ While you play
 - When one player opens the pause menu, the game stands still for both.
 - When the host reaches the next level, both games load it at the same time and the friend follows without doing anything. The host
   presses a key when the loading screen asks for one, and that starts the level for both. The friend's own keys do nothing there.
-- To talk: Enter opens a line at the bottom left, Enter sends it, Esc closes it. The game goes on while you type.
+- To talk: Enter opens a line at the bottom left, Enter sends it, Esc closes it. The game goes on while you type. When the story
+  goes on in the next level, the friend can also write from the loading screen.
 - When one of you dies, both of you go back to the last checkpoint, as in single player. After about 15 seconds you play again.
+  Without a death only the host can go back to it. When the friend picks that in the pause menu, the host gets a line in the chat.
 - The host can switch that to REVIVE: IF ONE DIES in the lobby, under LAN / DIRECT IP, or in the co-op menu while you play. Then
   whoever is shot goes down instead. An arrow and the distance show the way. Hold the use key (E, X on a gamepad) beside your
   partner for 4 seconds and they are up again. On the ground you can still look around, shoot and reload. After 30 seconds without

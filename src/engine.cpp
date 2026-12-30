@@ -1035,6 +1035,7 @@ static std::vector<std::string> g_notices;        // for the UI (g_status_mtx)
 static std::atomic<bool> g_level_running{false};  // the last level load has finished
 static std::atomic<int> g_ping_ms{-1};            // last ping -> pong time, with the waits for frames and sends in both games
 static std::atomic<int> g_partner_ping{-1};       // host: what the partner's lan_ping() says, it comes with their pings
+static std::atomic<int> g_partner_chat{-1};       // see CoopStatus::chat, it comes with them too
 static std::atomic<uint32_t> g_partner_ip{0};     // of the last connection, 240.0.0.<n> = over Steam
 static std::atomic<std::chrono::steady_clock::time_point> g_ping_at{};
 static void level_loading(const char* path) {     // path = "2033\l04_riga\level"
@@ -3535,7 +3536,7 @@ static void msg_send_all(const std::vector<uint8_t>& m) {
         if (p) msg_send_raw(p, m);
     }
 }
-static void msg_forget_peers() { for (void*& p : g_msg_peers) p = nullptr; lan_ping_to(0); g_ping_ms = g_partner_ping = -1; }
+static void msg_forget_peers() { for (void*& p : g_msg_peers) p = nullptr; lan_ping_to(0); g_ping_ms = g_partner_ping = g_partner_chat = -1; }
 
 static std::vector<uint8_t> msg_make(uint8_t type, const void* data, size_t len) {
     std::vector<uint8_t> m(kMsgMagic, kMsgMagic + 4);
@@ -3567,6 +3568,7 @@ static void msg_handle(void* peer, const uint8_t* p, size_t len) {
         msg_send_raw(peer, msg_make(MSG_PONG, &seq, 4));  // at once, not with the engine's next send
         if (local_slot() > 0) g_clock_ahead = *(const uint32_t*)(body + 4) - game_clock();
         g_partner_ping = n >= 16 ? *(const int*)(body + 12) : -1;
+        g_partner_chat = n >= 20;
     } else if (type == MSG_PONG && n >= 4) {
         g_ping_ms = (int)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - g_ping_at.load()).count();
         if (logged++ < 20) LOG_INFO("coopmsg pong seq=" + std::to_string(*(const uint32_t*)body) + " after " + std::to_string(g_ping_ms) + " ms");
@@ -3739,7 +3741,7 @@ static void msg_flush() {
     if (now >= next_ping) {
         next_ping = now + 5000;
         g_ping_at = std::chrono::steady_clock::now();
-        const uint32_t ping[] = {++seq, game_clock(), kCoopProtocol, (uint32_t)lan_ping()};
+        const uint32_t ping[] = {++seq, game_clock(), kCoopProtocol, (uint32_t)lan_ping(), 1 /* has the chat */};
         msg_send_all(msg_make(MSG_PING, ping, sizeof(ping)));
         const std::string name = lan_player_name();
         msg_send_all(msg_make(MSG_NAME, name.data(), name.size()));
@@ -3839,7 +3841,7 @@ static int __fastcall service_hook(void* host, uint8_t* ev, uint32_t timeout) {
             }
             g_partner_ip = ip;
             partner_peer = peer;
-            g_partner = LOADING, g_partner_here = true;
+            g_partner = LOADING, g_partner_here = true, g_partner_chat = -1;
         }
         if (type == 2) {
             if (const uint32_t why = *(uint32_t*)(ev + 20); why == kFull || why == kLoads) g_refused = why == kFull ? 1 : 2;
@@ -10236,6 +10238,7 @@ CoopStatus coop_status() {
         st.level = g_level_name;
     }
     st.host = engine_hosting();
+    st.chat = g_partner_chat;
     // Not the engine's player list: it keeps the slots of players who left. A client has the host as long as it has a slot.
     st.players = g_partner_here || (local_slot() >= 1 && !g_host_gone) ? 2 : 1;
     st.ping_ms = (uint8_t)g_partner_ip == 240 ? steam_ping() : (std::max)(lan_ping(), g_partner_ping.load());

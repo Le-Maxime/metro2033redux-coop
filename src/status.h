@@ -26,6 +26,7 @@ struct CoopStatus {
     int players = 1;     // players in the session, us included
     std::string level;   // e.g. "l04_riga"; empty in the menu
     int ping_ms = -1;    // round trip to the other player, -1 = unknown
+    int chat = -1;       // does the partner's version of the mod have the chat? -1 = it has not said yet
     bool partner_paused = false;  // Waiting because the other player paused, not because of loading
     bool for_partner = false;     // the level that loads or stands still is for two ("@lobby"), and the partner is not in yet
     int difficulty = -1;   // of the level that runs: 0 easy, 1 normal, 2 hardcore, 4 ranger, 5 ranger hardcore; -1 no level

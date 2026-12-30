@@ -104,17 +104,18 @@ static uint32_t typed_character(uint32_t key, uint32_t mods) {
     const bool gr = g_input && at<uint8_t>(g_input, kKeyTable + K_ALT_GR);
     if (mods & 6 && !gr) return 0;  // Alt, Ctrl
     struct Stroke { UINT vk = 0, scan = 0; BYTE state[256] = {}; } now;
-    HKL layout = GetKeyboardLayout(0);
+    HKL layout = GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), nullptr));  // every thread has its own, and this one is not the window's
     now.scan = (key & 0x7F) | (key & 0x80 ? 0xE000 : 0), now.vk = MapVirtualKeyExW(now.scan, MAPVK_VSC_TO_VK_EX, layout);
     if (mods & 1) now.state[VK_SHIFT] = 0x80;
     if (gr) now.state[VK_CONTROL] = now.state[VK_MENU] = 0x80;
-    now.state[VK_CAPITAL] = GetKeyState(VK_CAPITAL) & 1;
+    now.state[VK_CAPITAL] = caps_lock();
     WCHAR out[8] = {};
     const auto types = [&](const Stroke& s, UINT flags) { return s.vk ? ToUnicodeEx(s.vk, s.scan, s.state, out, 8, flags, layout) : 0; };
     static Stroke accent;  // a dead key waits for its letter
     int n = types(now, 4);  // 4: keep Windows' own keyboard state
     if (n < 0) return accent = now, 0;
     if (n > 0 && accent.vk) types(accent, 0), n = types(now, 0), accent = {};
+    for (int i = 0; i < n - 1; ++i) g_events.push_back(out[i]);  // an accent that does not fit on the letter comes before it
     return n > 0 ? out[n - 1] : 0;
 }
 
@@ -123,7 +124,8 @@ static void paste() {
     HANDLE h = GetClipboardData(CF_UNICODETEXT);
     if (const wchar_t* s = h ? (const wchar_t*)GlobalLock(h) : nullptr) {
         for (size_t i = 0, n = wcsnlen(s, (std::min)(GlobalSize(h) / 2, (SIZE_T)kChatLetters)); i < n; ++i)
-            if (s[i] >= 0x20) g_events.push_back(s[i]);
+            if (s[i] == L'\n' || s[i] == L'\t') g_events.push_back(L' ');
+            else if (s[i] >= 0x20 && s[i] != 0x7F) g_events.push_back(s[i]);
         GlobalUnlock(h);
     }
     CloseClipboard();
@@ -154,16 +156,16 @@ static struct MenuInput {
         g_device = key >= K_PAD_UP ? PAD : key >= K_MOUSE_L ? MOUSE : KEYBOARD;
         repeat_at = GetTickCount64() + 400;
         last = key;
-        if (key == K_V && (mods & 4)) paste();
+        if (key == K_V && (mods & 6) == 4) paste();  // not with Alt: AltGr types something, and Windows adds a Ctrl to it
         else if (uint32_t ev = event_for(key, mods)) g_events.push_back(ev);
     }
     virtual void key_up(uint32_t, uint32_t, uint32_t, uint32_t) {}
     virtual void key_hold(uint32_t, uint32_t key, uint32_t mods) {  // every frame while a key is held
         const uint64_t now = GetTickCount64();
+        std::lock_guard<std::mutex> lk(g_mtx);
         uint32_t ev = key == last && now >= repeat_at ? event_for(key, mods) : EV_NONE;
         if (!ev || (ev >= EV_OK && ev <= EV_CLICK)) return;
         repeat_at = now + 70;
-        std::lock_guard<std::mutex> lk(g_mtx);
         g_events.push_back(ev);
     }
     virtual void mouse_move(float dx, float dy, int wheel, uint32_t) {  // raw mouse counts
@@ -213,14 +215,17 @@ static void __fastcall key_down_hook(uint8_t* input, uint32_t key, uint32_t extr
         return;  // the game never sees it
     }
     if (key == K_ENTER && (held[K_ALT] || held[K_ALT_GR])) return;  // the window's, see wndproc_hook
-    // The chat, in play and in scenes, not over a menu, a shop or a note: those have a receiver of their own on top. "chat" is left from the engine's multiplayer mode, no
-    // key has it until the player writes "bind chat kU" into user.cfg. Enter does nothing here (0x33: menu_enter, 0x5B: nothing).
+    // The chat, in play, in scenes and while the partner waits at the loading screen, not over a menu, a shop or a note: those have a receiver of their own on top. "chat" is
+    // left from the engine's multiplayer mode, no key has it until the player writes "bind chat kU" into user.cfg. Enter does nothing here (0x33: menu_enter, 0x5B: nothing).
     const uint32_t action = at<uint32_t>(input, 0x2C + 4 * key);
     const uint8_t* top = at<uint8_t*>(at<uint8_t*>(input, 0x5D0), 16 * (at<uint16_t>(input, 0x5DA) - 1));
-    if ((action == 0x39 || (key == K_ENTER && (action == 0x33 || action == 0x5B))) && *(uint8_t* const*)top == g_exe + 0xB22F10 && coop_status().players > 1) {
-        g_typing = true;
-        return;
-    }
+    const bool waits = engine_level_following() && at<int>(g_exe, kState) != 8;
+    if (!g_open && !g_typing && (action == 0x39 || (key == K_ENTER && (action == 0x33 || action == 0x5B))) && (*(uint8_t* const*)top == g_exe + 0xB22F10 || waits))
+        if (const CoopStatus st = coop_status(); st.players > 1) {
+            if (st.chat) g_typing = true;
+            else coop_notice("Your partner's version of the mod has no chat.");
+            return;
+        }
     if (key == K_F1 + 7 && !g_open && coop_status().phase == CoopPhase::Playing) {  // F8
         LOG_INFO("hotkey F8: to the partner");
         engine_exec("@tohost");
@@ -820,7 +825,7 @@ static void page_session(const CoopStatus& st) {
     if (!st.level.empty()) fact("LEVEL", level_name(st.level));
     fact("PLAYERS", std::to_string(st.players) + " OF 2");
     if (st.players > 1 && st.ping_ms >= 0) fact("PARTNER PING", std::to_string(st.ping_ms) + " MS");
-    if (st.players > 1) fact("CHAT", "ENTER");
+    if (st.players > 1 && st.chat) fact("CHAT", "ENTER");
     if (st.difficulty >= 0) fact("DIFFICULTY", difficulty_name(st.difficulty)), fact("PLAY STYLE", style_name(st.survival));
     if (st.host || st.players > 1) fact("IF ONE DIES", rule_name(st.revive));
     static std::string own;
@@ -1321,9 +1326,10 @@ static void track_chat(const CoopStatus& st) {
     for (auto& l : coop_take_chat())
         g_said.push_back({l, l.own ? own.empty() ? "YOU" : own : !partner.empty() ? partner : st.host ? "PLAYER 2" : "THE HOST", GetTickCount64()});
     if (g_said.size() > 8) g_said.erase(g_said.begin(), g_said.end() - 8);
+    if (st.phase == CoopPhase::Menu || st.phase == CoopPhase::Hosting) std::erase_if(g_said, [](const Said& s) { return said_left(s) <= 0; });  // the next partner has not said that
     if (g_open || at<int>(g_exe, kState) == 1)  // nobody sees them now
         for (auto& s : g_said) if (said_left(s) > 0) s.at = GetTickCount64();
-    if (st.players < 2) g_typing = false;
+    if (st.players < 2 || (at<int>(g_exe, kState) == 2 && !engine_level_following())) g_typing = false;  // "press any key" wants one
 }
 
 static void type_chat() {
@@ -1443,7 +1449,7 @@ static void track(const CoopStatus& st) {
             g_toasts.push_back({(partner() ? partner()->name : "Player 2") + (st.players > players ? " joined." : " left."), now + 6000});
         players = st.players;
         static bool told = false;
-        if (players > 1 && !std::exchange(told, true)) g_toasts.push_back({"Enter opens the chat.", now + 8000});
+        if (players > 1 && st.chat > 0 && !std::exchange(told, true)) g_toasts.push_back({"Enter opens the chat.", now + 8000});
     } else if (st.phase == CoopPhase::Menu || st.phase == CoopPhase::Level || st.phase == CoopPhase::Connecting) players = 1;
     if (g_hosting) {
         if (st.phase != CoopPhase::Level && st.phase != CoopPhase::Waiting) g_started = now;  // still loading, or the player picks a level in the game's menu
@@ -1609,7 +1615,7 @@ static uint64_t __fastcall gameload_hook(void* command, const char* save) {  // 
         return engine_gameload(g_gameload_orig, command, save);
     }
     if (engine_hosting() || coop_status().players < 2) coop_run("@reload");
-    else coop_notice("Only the host can load a checkpoint.");
+    else if (coop_notice("Only the host can load a checkpoint."); coop_status().chat > 0 && !engine_host_reloads()) coop_say("Can we go back to the last checkpoint?");
     return 0;
 }
 static uint64_t __fastcall quit_hook(void* command, const char* args) {  // "Quit game", Alt+F4, the window's X

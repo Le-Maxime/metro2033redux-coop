@@ -11,6 +11,8 @@ void display_set(Display want);  // from the next frame on; the game's own user.
 int fov();  // from side to side on a 16:9 screen, in degrees; the game's own is 80
 void fov_set(int degrees);  // the game's own user.cfg keeps it
 
+bool caps_lock();  // as the window's thread knows it: the game's input runs on any of its threads, and to Windows each has keys of its own
+
 bool raw_mouse();
 void raw_mouse_set(bool on);  // the ini keeps it
 
