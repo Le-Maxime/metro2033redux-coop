@@ -9114,7 +9114,9 @@ static void partner_hide_update() {
         uint8_t* e = entity_by_id(*(uint16_t*)(pl + 0x64));
         if (e && e != me && (scene || off2(e, cam) < 0.4f * 0.4f || off2(e, (float*)(me + 0xF0)) < 0.3f * 0.3f)) with_children(e, want);
     }
-    if (want == g_hidden) return;
+    static uint64_t until = 0;  // it stays hidden a moment longer: between two scenes, or while both squeeze past each other, it blinked
+    if (!want.empty()) until = GetTickCount64() + 400;
+    if (want == g_hidden || (want.empty() && GetTickCount64() < until)) return;
     if (want.empty() != g_hidden.empty()) LOG_INFO(want.empty() ? "other player's body: shown" : scene ? "other player's body: hidden (scene)" : "other player's body: hidden (in our camera)");
     {
         std::lock_guard<std::mutex> lk(g_hide_mtx);
