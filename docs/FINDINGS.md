@@ -157,7 +157,7 @@ after the events they may refer to.
 | 22 | a web that this player's lighter has set on fire (7.12) |
 | 23 | where this player left a thing that it took another one for (9.3) |
 | 24 | the story handed this thing to a player: hang it there too, and does the other player get one as well, as a copy or because it melts (9.7) |
-| 25 | which second of their motion things are at that a script moves: vehicles, trains, lifts, all that swings (7.5) |
+| 25 | which second of their motion things are at that a script moves: vehicles, trains, lifts, all that swings, and who works a lever that goes up and down (7.5) |
 | 26 | where this player's hands are and what they hold on to, 30 times a second while its own game shows a gesture (7.14) |
 | 27 | which things of the level are for which player only (9.8) |
 | 28 | the ladder this player is on, 10 times a second (8.4) |
@@ -1115,6 +1115,10 @@ joiner.
 - What such a motion looks like: skeleton+0xA0 is the animator (vtable RVA 0xE4B420): its motions +0xF8, count u16 +0x178, +0xE8 game clock of the last tick (things out of
   sight get one every second or so). A motion: +8 the second, +0xC length, +0x10 number, +0x12 which bones, +0x1C speed, +0x67 flags (1 runs, 2 goes round, 4 fades out,
   0x40 backwards). RVA 0x7E126F winds it on. No event is lost when the second is moved: the motion keeps that of its next event (+0x60) and catches up on all until now.
+- Verified: a short loop does not matter by itself, but it does when somebody works it. The lever of the handcar in `l03_chase` is such a loop of the car (2C8, `pamp_back_right_0`, 1.33 s), the man who
+  pumps (200C) plays a script motion of the same length. In the host's game both are at the same second for the whole ride, in the partner's they were 0.25 to 0.38 s apart, another value at each start:
+  his hands slipped 58 cm against the bar. So message 25 also tells such pairs: a loop of 3 s or less, and a person within 4 m whose script motion is as long and at the same second (record: which bones
+  + 0x8000, and the person's id in place of the speed). The partner's game then gives the loop the second that its own copy of the person is at. Now 0.00 s apart, and the hands slip as little as in the host's game (2 to 8 cm).
 - Verified: the armoured trolley of `l16_frontline` (541) never drove in the partner's game, up to 152 m apart. Zones for "the player" start it and choose its way through
   `station/drezina/start drezina` and `drezina goto target`, which only the host's zones run. All `station/...` blocks are told now, except the `... mode` ones, and
   it is 4 to 15 ms apart the whole way.
