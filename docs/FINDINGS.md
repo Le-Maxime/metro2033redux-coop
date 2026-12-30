@@ -1824,8 +1824,9 @@ Used by `src/ui.cpp` and `src/dllmain.cpp`.
   `POP PAUSE - REASON [play_video]` and then `[window] resize`, and the game goes on. Derived from the code: the renderer's frame function (RVA 0x863290) takes the pause of a
   video away once the video's thread has ended, and the main loop (RVA 0x662A10) calls it only while the window is active (byte RVA 0xFBDF54) or the MP flag is on. Keys get through
   all the same, so a level can begin behind that pause (`!P not empty pause stack when loading new level!`). `skip_video` after the end of the video takes the pause away too (RVA 0x8290B0),
-  the picture still needs the focus. A player who accepts an invite and clicks elsewhere
-  while the game starts could meet the same; not seen yet.
+  the picture still needs the focus. Seen on 2026-12-30 in tests while somebody typed in another window: 43 s at the title screen, although the mod pressed E every 1.5 s.
+  A player who accepts an invite and clicks elsewhere while the game starts meets the same. `@pass_title` now sends `@awake` first: it calls the engine's own
+  handler for a window that comes to the front (RVA 0x7536E0) as long as the byte is 0. It takes no focus from the other window.
 - While the game starts, moving its window from outside is harmless. A change of the window's style or size from outside froze it, and the engine puts its own style and
   place back later. A window larger than the screen is cut to the work area.
 

@@ -1625,6 +1625,14 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                     LOG_INFO("engine: level ready sent");
                     continue;
                 }
+                if (c == "@awake") {  // no picture and no level without the focus (FINDINGS 10.3): tell the engine that its window is in front, until it really is
+                    uint8_t* base = (uint8_t*)GetModuleHandleA(nullptr);
+                    if (!base[0xFBDF54] && base[0xFBDF55] && g_game_hwnd && !IsIconic(g_game_hwnd)) {
+                        LOG_INFO("engine: goes on without the focus");
+                        ((void(__fastcall*)(HWND, uint8_t))(base + 0x7536E0))(g_game_hwnd, 1);
+                    }
+                    continue;
+                }
                 if (c == "@bye") {  // host, before it leaves: clients leave too, instead of restarting to join again
                     if (engine_hosting()) engine_msg_send(8 /* MSG_BYE */, "", 0);
                     continue;

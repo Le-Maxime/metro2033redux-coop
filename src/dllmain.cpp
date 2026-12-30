@@ -106,7 +106,7 @@ public:
             // The first key at the title screen loads the player's profile (settings, key bindings, saves) and counts as the
             // first level start. "Use" (E) also skips the intro video before it.
             if (engine_level_starts()) { pass_title_ = false; next_ms_ = now + 1000; }
-            else if (now >= next_ms_) { ui_press_key(0x12, 100); next_ms_ = now + 1500; }
+            else if (now >= next_ms_) { engine_exec("@awake"); ui_press_key(0x12, 100); next_ms_ = now + 1500; }
             return;
         }
         while (now >= next_ms_ && pos_ < cmds_.size()) {
