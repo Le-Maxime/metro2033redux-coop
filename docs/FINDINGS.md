@@ -308,6 +308,10 @@ argument: gone in the same frame, also in a pause (RVA 0x6A9030 puts it on the l
   clock - age" (0x1BA128 and its likes). So every packet that came unevenly made an uneven step, and with a round trip above about 34 ms there was, between two packets, no state yet for the time to show: bodies ran on by
   guess all the time. The mod adds the sender's game clock to the end of each packet, written like one more body with the id FFFF, which older versions and the engine skip. A state gets that time, moved
   into our clock by as much as nearly all of the last 64 packets need to be there in time (`src/steady.h`).
+- **A long frame**: the engine counts at most 200 ms of a frame (RVA 0x694590, 5 s with the flag 0xFBD71C), so our game clock falls behind the other game's by the rest, and what waited meanwhile looks like a slow line: the other player was shown late by the length
+  of that frame for more than two seconds. The mod counts what the clock loses (real time less game time of every frame), moves the times by that at once, and learns nothing about the line from the next 250 ms: the waiting packets are not all read in one frame. A long frame in a pause does not count, and when both games have one at once
+  the packets come as late as ever, which ends the correction.
+  Verified in `l09_dead_city_1`, how late the other player is shown, normally 110 to 130 ms: 0.2, 0.5, 1 and 2 s after a frame of 0.9 s 880, 880, 880 and 890 ms before and 670, 440, 140 and 120 now, after one of 0.45 s 470, 465, 450 and 440 before and 180, 130, 130 and 130 now.
 - **What that gives** (verified, both players walking to and fro in `l09_dead_city_1`, every step of the copy against the same step of the real body, each way recorded twice from both sides; "wrong" = off by more than 2 cm):
 
   | line | engine's own times, ease 10 | steady times, ease 10 | steady times, ease 20 |
@@ -325,7 +329,7 @@ argument: gone in the same frame, also in a pause (RVA 0x6A9030 puts it on the l
   interpolated place with its capsule, so a wall can hold it back (RVA 0x79FA10).
 - A state is 0x30 bytes: place, angle in radians at +0x10, tilt at +0x14; its time follows at +0x30. A creature's copy was not told of cuts either: when a script put somebody elsewhere or let them come out of hiding there, it slid and turned
   there within 0.2 s, in plain view (Pavel in `l17_trolley_combat`, 13 m; Ulman in `l28_driving`, 7 m, where the host's own game slides him for 0.1 s). Two states that lie further apart than anything runs or turns now count as a cut
-  (`is_cut` in `src/steady.h`: 40 m/s or 30 radians a second; a librarian's leap reaches 30 m/s, a script's jump starts at 60), and so does more than 1 m to the first state after half a second without one. What follows within 0.2 s
+  (`is_cut` in `src/steady.h`: 40 m/s or 30 radians a second; a librarian's leap reaches 30 m/s, a script's jump starts at 60), and so does more than 1 m to the first state after half a second without one. What follows within 0.2 s of the first one
   belongs to the cut, because the host may have sent a picture from the middle of it. The older states are overwritten, and a second call with 0.1 s puts the body there at once (verified: the same two steps and turns in both games, 30 ms apart).
 - What is active but not in the list in `l19` are sleeping templates that scripts clone, and scenery.
 - Hits travel both ways: the host sees the client's shots, and the other way round (2.7).

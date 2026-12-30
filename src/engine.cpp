@@ -3396,9 +3396,17 @@ static void frame_limit() {
     if (next > now) std::this_thread::sleep_until(next);
     next = (std::max)(next, now) + std::chrono::microseconds(1000000 / g_fps_limit);
 }
+// The engine counts 200 ms of a frame at most (RVA 0x694590), so in a longer one our game clock falls behind the other game's: by how much, all in all
+static uint32_t g_clock_lost = 0;
 static void __fastcall netframe_hook(void* nc) {
     ++g_netframes;
     if (g_fps_limit) frame_limit();
+    static std::chrono::steady_clock::time_point then;
+    static uint32_t clock = 0;
+    const auto now = std::chrono::steady_clock::now();
+    const int ran = (int)(game_clock() - std::exchange(clock, game_clock()));
+    const int late = (int)std::chrono::duration_cast<std::chrono::milliseconds>(now - std::exchange(then, now)).count() - ran;
+    if (ran && abs(late) > 50) g_clock_lost += late;  // 0: a pause, for both. The frame may have been long before we got here, then the next one takes some of it back
     // While a level loads the engine looks at the net (RVA 0x6B5D00), at "press any key" the host's does not: the partner heard nothing any more, and after some minutes they were out.
     if (loader_state() == 2 && *(uintptr_t*)nc > 1 && g_mp_flag && !*g_mp_flag) ((void(__fastcall*)(void*))((uint8_t*)GetModuleHandleA(nullptr) + 0x6B5D00))(nc);
     // Network events (spawns) run 66 ms of game time after they were queued: net_core+0x108 { u16 seq; u32 time (+8);
@@ -3905,7 +3913,7 @@ static void __fastcall read_state_hook(void* nc, uint8_t** reader, float* place,
     if (size >= (int)sizeof(s)) memcpy(&s, *(uint8_t* const*)(r + 0x18) + size - sizeof(s), sizeof(s));
     if (s.none == 0xFFFF && s.size == 4 && s.slot < std::size(from)) {
         auto& f = from[s.slot];
-        if (s.clock != f.clock || read <= f.read) f.at = f.steady.stamp(s.clock, game_clock());  // the first body of this packet
+        if (s.clock != f.clock || read <= f.read) f.at = f.steady.stamp(s.clock, game_clock(), g_clock_lost);  // the first body of this packet
         f.clock = s.clock, f.read = read;
         age = game_clock() - f.at;
     }
@@ -9879,7 +9887,10 @@ static uint64_t __fastcall place_creature_hook(uint8_t* e, float dt, float* matr
         Placed p{now, now - 1000};
         bool known;
         { std::lock_guard<std::mutex> lk(mtx); const auto was = placed.find(e); if ((known = was != placed.end())) p = was->second; }
-        if (!(*hands & 2) && is_jump(e, from, known ? &p : nullptr)) p.jumped = now, g_place_creature_orig(e, 0.1f, matrix, ahead, at, flag);  // 0.1 s: it eases no more
+        if (!(*hands & 2) && is_jump(e, from, known ? &p : nullptr)) {
+            if (now - p.jumped >= 200) p.jumped = now;  // counted from the first one, or somebody who runs on would jump again and again
+            g_place_creature_orig(e, 0.1f, matrix, ahead, at, flag);  // 0.1 s: it eases no more
+        }
         p.at = now;
         std::lock_guard<std::mutex> lk(mtx);
         if (placed.size() > 4000) placed.clear();
