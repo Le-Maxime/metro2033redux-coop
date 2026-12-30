@@ -1492,6 +1492,20 @@ static void install_item_probes(void** vt, int from, int to) {
     }
 }
 
+// The game loads the US keyboard layout for the names of the keys (RVA 0x94A710) and never gives it back: after a game Windows lists it as one more language, and
+// Alt+Shift or Win+Space switches to it. So it goes when the game quits, unless the player has it in their own list.
+static void us_layout_back() {
+    HKL loaded[64];
+    const int n = GetKeyboardLayoutList(64, loaded);
+    const HKL us = (HKL)(uintptr_t)0x04090409;
+    if (std::find(loaded, loaded + n, us) == loaded + n) return;
+    for (int i = 1; i < 32; ++i) {
+        char name[16] = {};
+        DWORD size = sizeof(name) - 1;
+        if (RegGetValueA(HKEY_CURRENT_USER, "Keyboard Layout\\Preload", std::to_string(i).c_str(), RRF_RT_REG_SZ, nullptr, name, &size) == ERROR_SUCCESS && !strcmp(name, "00000409")) return;
+    }
+    LOG_INFO(std::string("engine: the game's US keyboard layout ") + (UnloadKeyboardLayout(us) ? "is gone again" : "stays"));
+}
 static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
     static DWORD main_tid = 0;
     if (g_keep_active) {
@@ -2223,7 +2237,9 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
             }
         }
     }
-    return g_peek_orig(m, h, a, b, r);
+    const BOOL got = g_peek_orig(m, h, a, b, r);
+    if (got && m->message == WM_QUIT) us_layout_back();
+    return got;
 }
 
 // net start (RVA 0x6B7EA0) fills two ENetAddress {ip, port=1000}: [rsp+1C0] = local bind (passed to
