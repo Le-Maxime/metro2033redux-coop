@@ -3568,6 +3568,10 @@ static void msg_send_to(std::vector<uint8_t> m, uint32_t to) {
     }
 }
 static void msg_forget_peers() { for (void*& p : g_msg_peers) p = nullptr; }
+static void msg_know_peer(void* peer) {
+    if (std::find(std::begin(g_msg_peers), std::end(g_msg_peers), peer) != std::end(g_msg_peers)) return;
+    if (void** place = std::find(std::begin(g_msg_peers), std::end(g_msg_peers), nullptr); place != std::end(g_msg_peers)) *place = peer;
+}
 
 static std::vector<uint8_t> msg_make(uint8_t type, const void* data, size_t len) {
     std::vector<uint8_t> m(kMsgMagic, kMsgMagic + 4);
@@ -3587,11 +3591,11 @@ static void other_version(uint32_t to) {
     else coop_run("@leave");
 }
 static bool act_goes_on(const uint8_t* act);
-static void msg_handle(int from, uint8_t type, const uint8_t* body, size_t n) {  // from: the slot of the player who sent it, -1 = a guest that is about to come back
+static void msg_handle(int from, uint8_t type, const uint8_t* body, size_t n) {  // from: the slot of the player who sent it
     ++g_msg_rx;
     static int logged = 0;
     const uint32_t back = from > 0 ? 1u << from : kAll;
-    Other& other = g_others[(std::max)(from, 0)];
+    Other& other = g_others[from];
     if (from > 0 && g_guests_here > 1 && engine_hosting() && goes_on(type)) {
         std::vector<uint8_t> on = {(uint8_t)from, type};
         if (type != MSG_ACT) on.insert(on.end(), body, body + n);
@@ -3629,7 +3633,6 @@ static void msg_handle(int from, uint8_t type, const uint8_t* body, size_t n) { 
         LOG_INFO("coopmsg partner died");
         if (from > 0) g_partner_died[from] = n >= 2 ? 0x10000 | *(const uint16_t*)body : 1;
     } else if (type == MSG_STATE && n >= 1 && engine_hosting()) {
-        if (from < 0) return;  // of the last level
         bool anew;
         {
             std::lock_guard<std::mutex> lk(g_msg_mtx);
@@ -3763,8 +3766,7 @@ static void msg_handle(int from, uint8_t type, const uint8_t* body, size_t n) { 
 
 // Called where the engine sends or receives: its lock at net_core+0x188 is taken there. Sends queued messages, plus a ping every 5 s.
 static void msg_flush() {
-    // Nobody to send to. A partner that is connecting gets it all later: its replay is made before the engine's first send.
-    // shortcut: a second guest that connects while the first one plays misses what is queued between its replay and that first send. The engine sends in the same frame.
+    // Nobody to send to
     if (std::none_of(std::begin(g_msg_peers), std::end(g_msg_peers), msg_peer_live)) {
         std::lock_guard<std::mutex> lk(g_msg_mtx);
         if (!g_partner_here) g_msg_out.clear();
@@ -3909,7 +3911,8 @@ static int __fastcall service_hook(void* host, uint8_t* ev, uint32_t timeout) {
             *(uint32_t*)((uint8_t*)peer + 0x8C) = 32;  // packetThrottle
             *(uint32_t*)((uint8_t*)peer + 0xA0) = 0;   // packetThrottleDeceleration
         }
-        if (type == 1 && local_slot() == 0) {
+        if (type == 1 && local_slot() == 0 && !engine_hosting()) g_partner = LOADING, g_partner_here = true;  // the host answers us
+        else if (type == 1 && local_slot() == 0) {
             void* lost = nullptr;
             const int slot = guest_comes(peer, &lost);
             if (slot < 0) {
@@ -3923,8 +3926,9 @@ static int __fastcall service_hook(void* host, uint8_t* ev, uint32_t timeout) {
                 memcpy(later.data(), ev, later.size());
                 *(uint32_t*)ev = 2, *(void**)(ev + 8) = lost, *(uint32_t*)(ev + 20) = 0, *(void**)(ev + 24) = nullptr;
                 for (void*& p : g_msg_peers) if (p == lost) p = nullptr;
-                return 1;
             }
+            msg_know_peer(peer);  // now and not with the engine's first packet to it: another guest's may come before that and take the replay along
+            if (lost) return 1;
         }
         if (type == 2) {
             if (*(uint32_t*)(ev + 20) == kFull) g_refused = true;
@@ -3935,7 +3939,7 @@ static int __fastcall service_hook(void* host, uint8_t* ev, uint32_t timeout) {
             }
             if (guest) guests_count();
             if (guest && g_partner_here) g_expect = g_guests_here.load();  // the others don't wait for who has left
-            if (local_slot() != 0) g_partner_here = false;
+            if (!engine_hosting()) g_partner_here = false;
             if (local_slot() >= 1) {
                 g_host_gone = true;
                 hold(true);  // before the engine takes the event and the next frame runs, see want_hold
@@ -3947,8 +3951,8 @@ static int __fastcall service_hook(void* host, uint8_t* ev, uint32_t timeout) {
         uint8_t* data = len ? *(uint8_t**)(pkt + 16) : nullptr;
         if (data && len >= 5 && memcmp(data, kMsgMagic, 4) == 0) {  // ours: handle, free, service again
             int from = 0;
-            if (local_slot() == 0) { std::lock_guard<std::mutex> lk(g_msg_mtx); from = guest_slot(peer); }
-            msg_handle(from, data[4], data + 5, len - 5);
+            if (engine_hosting()) { std::lock_guard<std::mutex> lk(g_msg_mtx); from = guest_slot(peer); }
+            if (from >= 0) msg_handle(from, data[4], data + 5, len - 5);  // else it is of the level before
             msg_packet_destroy(pkt);
             continue;
         }
@@ -3966,9 +3970,7 @@ static int __fastcall service_hook(void* host, uint8_t* ev, uint32_t timeout) {
 
 static int __fastcall peer_send_hook(void* peer, uint8_t ch, uint8_t* pkt) {
     ++g_sends;
-    bool known = false;
-    for (void* p : g_msg_peers) known |= p == peer;
-    for (void*& p : g_msg_peers) if (!known && !p) { p = peer; known = true; }
+    msg_know_peer(peer);
     size_t len = pkt ? *(size_t*)(pkt + 24) : 0;
     uint8_t first = (len && *(uint8_t**)(pkt + 16)) ? **(uint8_t**)(pkt + 16) : 0;
     if (len > 4096 || g_sends_logged++ < 60)
@@ -6121,7 +6123,7 @@ static void uses_tell() {  // host, every frame
         static uint32_t had = 0;
         uint32_t have = 0;
         for (int s = 1; s < kSlots; ++s) have |= body_of(s) ? 1u << s : 0;
-        if (std::exchange(had, have); !g_partner_here || !have || have & ~had) g_told.clear();  // a new body: that game has not heard yet
+        if (const uint32_t before = std::exchange(had, have); !g_partner_here || !have || have & ~before) g_told.clear();  // a new body: that game has not heard yet
         if (!g_partner_here || !have) return;
     }
     if (GetTickCount64() < next) return;
@@ -9713,7 +9715,7 @@ static bool g_masks = false;
 static uint64_t __fastcall cam_update_hook(uint8_t* mgr) {
     uint64_t r = g_cam_update_orig(mgr);
     partner_hide_update();
-    for (int s = 0; s < kSlots; ++s) name_update(s);
+    for (int s = 0; s < kSlots; ++s) if (s != my_side()) name_update(s);
     if (g_masks) masks_update();
     down_update();
     for (int s = 1; s < kSlots; ++s) guest_handle_follow(s);
@@ -10265,7 +10267,7 @@ CoopStatus coop_status() {
     }
     st.host = engine_hosting();
     // Not the engine's player list: it keeps the slots of players who left. A client has the host as long as it has a slot.
-    const bool guest = local_slot() >= 1 && !g_host_gone;
+    const bool guest = !st.host && (g_partner_here || (local_slot() >= 1 && !g_host_gone));
     st.players = guest ? (std::max)(g_players_told.load(), 2) : 1 + g_guests_here;
     st.places = guest ? g_places_told : g_max_players;
     st.ping_ms = g_ping_ms;

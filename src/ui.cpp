@@ -408,7 +408,7 @@ static const SteamPlayer* partner() {
     for (auto& p : g_lobby.players) if (!p.me) return &p;
     return nullptr;
 }
-static bool all_ready() { return std::all_of(g_lobby.players.begin(), g_lobby.players.end(), [](auto& p) { return p.ready; }); }
+static bool all_ready() { return std::all_of(g_lobby.players.begin(), g_lobby.players.end(), [](auto& p) { return p.me || p.ready; }); }  // for the host to start
 static bool lobby_full() { return (int)g_lobby.players.size() >= g_lobby.places; }
 static std::string dots() { return std::string(1 + GetTickCount64() / 400 % 3, '.'); }
 
@@ -1012,7 +1012,7 @@ static void page_lobby(const CoopStatus& st) {
     text(x, g_detail_y, 17, color(kGrey), "TO PLAY", g_bold);
     text(x, g_detail_y + 21, 19, color(kWhite), fit(g_lobby.pick, 19, kCardW - 76));
     g_detail_y += 54;
-    for (int i = 0; i < (int)std::size(kLevels); ++i)
+    for (int i = 0; g_lobby.places < 3 && i < (int)std::size(kLevels); ++i)  // no room for it below three players
         if (g_lobby.pick == kLevels[i].name || g_lobby.pick.ends_with(std::string(": ") + kLevels[i].name)) { metro_line(i, 140); break; }
     if (const size_t comma = g_lobby.rules.find(", "); comma != std::string::npos)
         fact("DIFFICULTY", g_lobby.rules.substr(0, comma)), fact("PLAY STYLE", g_lobby.rules.substr(comma + 2));
