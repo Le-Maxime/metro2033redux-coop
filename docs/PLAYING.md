@@ -2,7 +2,7 @@ METRO 2033 REDUX CO-OP: HOW TO PLAY
 ===================================
 
 TEST BUILD FOR THREE PLAYERS
-- All of you need exactly this build. It does not play together with v0.5.1 or older.
+- All of you need exactly this build. It does not play together with v0.5.5 or older.
 - Back up your saves. Whoever has the mod already only replaces dinput8.dll. For a new installation see "Install" below.
 - Everything goes as this guide says for two, only with one friend more: the host invites both. Where it says "both", all of you are
   meant, and a few texts in the game still say "partner".
