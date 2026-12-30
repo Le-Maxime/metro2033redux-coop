@@ -54,6 +54,7 @@ void steam_invite_overlay();                  // Steam's own invite window
 constexpr char kSteamHost[] = "240.0.0.1";    // "connect" goes to the lobby's host with this address
 void steam_tick();                            // main loop: hooks Steam as soon as the game has loaded it
 bool steam_in_lobby();
+int steam_ping();                             // the way to the other player and back in ms, as Steam measures it; -1 = not connected
 void steam_drop_packets();                   // a new network host starts: a late "disconnect" of the last session would end its first connect
 bool steam_host_runs();                       // partner: the host's level runs, so join it
 

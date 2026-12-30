@@ -296,6 +296,10 @@ API bool SteamAPI_ISteamNetworkingMessages_AcceptSessionWithUser(void*, const ui
     g_accepted.insert(SteamAPI_SteamNetworkingIdentity_GetSteamID64(who));
     return true;
 }
+API int SteamAPI_ISteamNetworkingMessages_GetSessionConnectionInfo(void*, const uint8_t* who, void*, int* status) {
+    std::lock_guard<std::mutex> lk(g_mtx);
+    return status[1] = 2 * g_delay, status[0] = g_accepted.count(SteamAPI_SteamNetworkingIdentity_GetSteamID64(who)) ? 3 : 0;
+}
 API int SteamAPI_ISteamNetworkingMessages_SendMessageToUser(void*, const uint8_t* who, const void* data, uint32_t n, int, int channel) {
     const uint64_t id = SteamAPI_SteamNetworkingIdentity_GetSteamID64(who);
     {

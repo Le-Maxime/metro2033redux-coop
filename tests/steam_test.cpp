@@ -109,6 +109,7 @@ static void play(bool host) {
         assert(steam_lobby().state == SteamLobby::Starting);
         g_status.host = true;
         talk(s, 0xF0000002);
+        wait("the ping", [] { return steam_ping() == 60; });
         wait("the partner to leave", [] { return steam_lobby().players.size() == 1; });
         SetEvent(g_saw_leave);
         wait("the partner to come back", [] { return steam_lobby().players.size() == 2; });

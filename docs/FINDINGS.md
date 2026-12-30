@@ -134,7 +134,7 @@ after the events they may refer to.
 
 | type | content |
 |---|---|
-| 1, 2 | ping with the sender's game clock and `kCoopProtocol`, pong. Another number, or none, ends the session with a message: a typed address can lead to any version |
+| 1, 2 | ping with the sender's game clock, `kCoopProtocol` and the round trip it has measured itself (below), pong. Another protocol number, or none, ends the session with a message: a typed address can lead to any version |
 | 3 | a script action the host ran (7.2); from either side, what a player's own script does to somebody else (3.5) |
 | 4 | the host's new level is ready (5) |
 | 5 | what this game is doing: running, loading, paused (4.1) |
@@ -164,6 +164,11 @@ after the events they may refer to.
 | 29 | how the people stand whom the story has switched off, once for each joining partner (7.3) |
 | 30 | from the host: who lies on the ground, how much time and help is left, the rule the host chose, difficulty and play style; from the client: it helps the host's player up (3.7) |
 | 31 | this player's name, with every ping: UTF-8, at most 31 bytes. A name with a control character in it is not taken (10.1) |
+
+The time from ping to pong is no measure of the line: both wait for the next send and the next frame of either game. Two games on one PC had 31 to 63 ms,
+47 in the middle (verified in the logs of nine pings). So F7 shows Steam's own number (`GetSessionConnectionInfo`), or how long the host's answer on UDP 2033 takes
+(10.1), which comes from a thread that does not wait for the game: under 1 ms on one PC. The host gets that number with the partner's pings. Where the port does not answer, F7 falls
+back to the time from ping to pong.
 
 ### 1.5 Steam (verified with a stand-in for Steam; the last two points with real accounts)
 - The game loads `steam_api64.dll` itself and takes its functions by name. Its object at RVA 0xFBD768 holds them: +8 type
@@ -662,7 +667,7 @@ for a while; the hook falls back to the single-player answer.
   that field only with the first news of the player's air. Where the memory was 0 by chance, the partner choked at once. The mod sets it to -1.
 - Verified: good and bad deeds. The list is in the player (player+0x1818, 16 bytes each: points, name; count u16 +0x1822). World scripts send `karma_...`
   signals; 234 `points/add` in each player's own script hear them. Both games' own players get the points, whoever did the deed (`l02_exhibition`: the partner's
-  alms gave 4 to both). `points/check` (RVA 0x1ECBD0: sum >= limit) is asked in `l36_ostankino` only. The host's answer counts in both games: with 15 points
+  alms gave 4 to both, and both still had them after a death and in the next level). `points/check` (RVA 0x1ECBD0: sum >= limit) is asked in `l36_ostankino` only. The host's answer counts in both games: with 15 points
   at the partner and none at the host, both got the "evil" branch (signals of 1706 and 2B01).
 - The light and the sound of a deed come right after the points, in the same script (479 blocks: 306 plays the camera effect "good", 307 "bad"), so both players see them. Verified in the logs of two people who played together: both games
   ran 306 and 312 for their own player in the same moment. Read from the files: the script waits for 238 deeds, 84 of them exist in the 27 levels, the others belong to Last Light. 85 blocks send them, all in scripts of the world, which hear

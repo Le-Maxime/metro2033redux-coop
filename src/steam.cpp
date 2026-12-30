@@ -65,6 +65,7 @@ namespace metro_coop {
     X(int, SteamAPI_ISteamNetworkingMessages_SendMessageToUser, (void*, const void*, const void*, uint32_t, int, int)) \
     X(int, SteamAPI_ISteamNetworkingMessages_ReceiveMessagesOnChannel, (void*, int, uint8_t**, int)) \
     X(bool, SteamAPI_ISteamNetworkingMessages_AcceptSessionWithUser, (void*, const void*)) \
+    X(int, SteamAPI_ISteamNetworkingMessages_GetSessionConnectionInfo, (void*, const void*, void*, void*)) \
     X(void, SteamAPI_SteamNetworkingIdentity_SetSteamID64, (void*, uint64_t)) \
     X(uint64_t, SteamAPI_SteamNetworkingIdentity_GetSteamID64, (const void*)) \
     X(void, SteamAPI_SteamNetworkingMessage_t_Release, (void*))
@@ -89,6 +90,7 @@ static std::atomic<int> g_state{0};     // SteamLobby::State, for the session co
 static std::atomic<bool> g_host{false};
 static std::atomic<bool> g_started{false};
 static std::atomic<int> g_leaves{0};    // asked to leave, not done yet
+static std::atomic<int> g_ping{-1};
 
 // Steam thread only
 static SteamLobby g_lobby;
@@ -313,6 +315,15 @@ static void follow_invite() {
     }
 }
 
+static int ping() {
+    for (int i = 1; i < 255 && g_players[i]; ++i) {
+        const uint64_t id = g_players[i];
+        int status[64] = {};  // SteamNetConnectionRealTimeStatus_t: state (3 = connected), ping in ms
+        if (id != g_me && SteamAPI_ISteamNetworkingMessages_GetSessionConnectionInfo(g_net, Identity(id).raw, nullptr, status) == 3) return status[1];
+    }
+    return -1;
+}
+
 static std::vector<SteamFriend> find_friends() {
     std::vector<SteamFriend> out;
     constexpr int kFriends = 4;  // k_EFriendFlagImmediate
@@ -414,6 +425,7 @@ static bool frame() {
         follow_invite();
         refresh_lobby();
         show_all();
+        g_ping = ping();
         std::lock_guard<std::mutex> lk(g_mtx);
         g_problem = SteamAPI_ISteamUser_BLoggedOn(g_user) ? "" : "Steam is offline.";
         g_shown = g_lobby;
@@ -522,6 +534,7 @@ void steam_drop_packets() {
         SteamAPI_SteamNetworkingMessage_t_Release(m);
 }
 bool steam_in_lobby() { return g_state >= SteamLobby::Open; }
+int steam_ping() { return g_ping; }
 bool steam_host_runs() { return g_state == SteamLobby::Running && !g_host && !g_leaves; }
 
 }  // namespace metro_coop
