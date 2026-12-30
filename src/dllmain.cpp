@@ -341,7 +341,7 @@ static DWORD WINAPI main_thread(LPVOID) {
             static bool loading = false;
             const CoopPhase phase = coop_status().phase;
             // a level the player picked in the game's own menu: it waits for the partner like the ones from ours
-            if (phase == CoopPhase::Loading && !loading) engine_exec("@lobby");
+            if (phase == CoopPhase::Loading && !loading) engine_exec("@lobby -1 " + std::to_string((std::max)((int)steam_lobby().players.size() - 1, 1)));
             loading = phase == CoopPhase::Loading;
             if (phase == CoopPhase::Level || phase == CoopPhase::Waiting) {
                 exec.host_next = false;

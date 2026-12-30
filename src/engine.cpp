@@ -4332,6 +4332,7 @@ static const uint8_t kActHold = 4 + std::size(kActFns);  // + 1 = let go, see ho
 static const uint8_t kActKeys = kActHold + 2;            // a trigger is on, + 1 = off, see keys_detour and uses_tell
 static const uint8_t kActSeen = kActKeys + 2;            // the partner looks at what a script waits for, + 1 = no more, see look_told
 static const uint8_t kActAt = 5;                         // the bits of a code from here on: 1 + whose player "the player" of the script is this time, 0 = in each game its own
+static_assert(std::size(kActSlotName) <= 1 << kActAt);
 static uint8_t* g_act_from_host = nullptr;  // game thread: the block act_run_local runs; blocks it starts in turn are not it
 static uint32_t g_act_age_ms = 0;           // ... and how long ago the host ran it (replay for a late joiner)
 static std::unordered_map<uint8_t*, std::pair<uint64_t, int>> g_act_last;      // client: block -> {when, slot} (g_act_mtx)

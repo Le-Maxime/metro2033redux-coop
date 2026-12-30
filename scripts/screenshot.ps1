@@ -1,4 +1,4 @@
-# Screenshot the metro.exe windows (with METRO_HOST_DIR / METRO_CLIENT_DIR set, only of those two installs) into $out dir
+# Screenshot the metro.exe windows (with METRO_HOST_DIR / METRO_CLIENT_DIR set, only of those two installs and METRO_THIRD_DIR) into $out dir
 # (half-size PNG). A game that does not respond is left out, it would block the capture. Restores iconic windows (they have a 0x0 client
 # area) and uses PrintWindow(PW_RENDERFULLCONTENT) so the window doesn't need to be on top.
 param([string]$out = "$env:TEMP")
@@ -14,7 +14,7 @@ public static class W {
 }
 '@
 foreach ($p in Get-Process metro -ErrorAction SilentlyContinue) {
-  if ($env:METRO_HOST_DIR -and (Split-Path $p.Path) -notin $env:METRO_HOST_DIR, $env:METRO_CLIENT_DIR) { continue }
+  if ($env:METRO_HOST_DIR -and (Split-Path $p.Path) -notin $env:METRO_HOST_DIR, $env:METRO_CLIENT_DIR, $env:METRO_THIRD_DIR) { continue }
   if (-not $p.Responding) { "$($p.Path): not responding"; continue }
   $h = $p.MainWindowHandle; if ($h -eq 0) { continue }
   $ic = [W]::IsIconic($h)
