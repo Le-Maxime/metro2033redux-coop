@@ -45,8 +45,9 @@
 - **NEW GAME for two**, with play style and difficulty as in the game's own menu. Or go on from your last checkpoint, or begin any level
   that you have reached. The difficulty holds for both of you.
 - **Co-op has saves of its own.** Your single-player game stays where it is, and keeps its difficulty.
-- **Loading in step**: both games stand still until both have loaded the level, then start within about 0.3 s of each other. When one
-  of you pauses, both games stand still.
+- **Loading together**: when the story goes on in the next level, both games load it at the same time. They stand still until both are ready, then
+  start within about 0.3 s of each other. When one of you pauses, both games stand still.
+- **Text chat**: Enter opens it, Enter sends. Only the two of you see it, and nothing of it is kept.
 - **Joining late**: who comes later gets the scene that is running and the world as the host has it, down to the lamps that are switched off.
 - **Friends see what you play**, with nothing to set up: Discord and Epic Games show the level and how many of two are in. Steam shows
   that only after a right click on your name, under "View game info": its friends list takes such texts from a game's publisher alone.

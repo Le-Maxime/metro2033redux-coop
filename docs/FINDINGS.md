@@ -138,7 +138,7 @@ after the events they may refer to.
 | 3 | a script action the host ran (7.2); from either side, what a player's own script does to somebody else (3.5) |
 | 4 | the host's new level is ready (5) |
 | 5 | what this game is doing: running, loading, paused (4.1) |
-| 6 | from the client: its player died in its own game, with the id of the body; from the host: who died, 1 its own player or 2 the partner, before it goes back to the checkpoint (3.3) |
+| 6 | from the client: its player died in its own game, with the id of the body; from the host: who died, 1 its own player or 2 the partner, before it goes back to the checkpoint (3.3); 0 = nobody, its player chose that in the menu |
 | 7 | script actions for a client that joins late, with their age (7.2) |
 | 8 | goodbye: the player leaves on purpose |
 | 9 | a key that a script waited for (7.7) |
@@ -164,6 +164,8 @@ after the events they may refer to.
 | 29 | how the people stand whom the story has switched off, once for each joining partner (7.3) |
 | 30 | from the host: who lies on the ground, how much time and help is left, the rule the host chose, difficulty and play style; from the client: it helps the host's player up (3.7) |
 | 31 | this player's name, with every ping: UTF-8, at most 31 bytes. A name with a control character in it is not taken (10.1) |
+| 32 | a line of the chat: UTF-8, at most 360 bytes, checked like the name. The log gets its length, never the text |
+| 33 | from the host: the level that it begins to load, so that the partner loads it at the same time (5.1) |
 
 The time from ping to pong is no measure of the line: both wait for the next send and the next frame of either game. Two games on one PC had 31 to 63 ms,
 47 in the middle (verified in the logs of nine pings). So F7 shows Steam's own number (`GetSessionConnectionInfo`), or how long the host's answer on UDP 2033 takes
@@ -300,9 +302,22 @@ argument: gone in the same frame, also in a pause (RVA 0x6A9030 puts it on the l
   and moves to the heap when more come in while the game's clock stands.
 - A game shows what comes from the network 50 ms in the past (0x32, e.g. in RVA 0x1C9A00 for players and 0x1C9F1C), so that a late
   packet does not stop it. The states of one entity are at entity+0x1C0 (up to 10, a new one drops those older than 110 ms), slot 0
-  of that object interpolates between them and keeps its answer (time +0x310, places +0x2A0 and +0x2E0).
-- On top of that another player's copy eases towards the interpolated place at 10 per second (RVA 0x1F61F0, turning 30 per second),
-  so it is about 150 ms late, plus the line. Its legs move by the speed over its last 8 places (RVA 0x2406A0).
+  of that object interpolates between them and keeps its answer (time +0x310, places +0x2A0 and +0x2E0). When the newest state is older than what it wants to show (RVA 0x1C7E10), the body
+  stands on it for 25 ms and then runs on in a straight line, up to 500 ms; a second after the last news it stands on the last known place again.
+- **The time of a state** is the time it came at: RVA 0x6B1990 reads each body of a packet with an age, half the round trip plus the time since the packet arrived (0x6B32F0), and all readers (vtbl+0x188) store it at "our
+  clock - age" (0x1BA128 and its likes). So every packet that came unevenly made an uneven step, and with a round trip above about 34 ms there was, between two packets, no state yet for the time to show: bodies ran on by
+  guess all the time. The mod adds the sender's game clock to the end of each packet, written like one more body with the id FFFF, which older versions and the engine skip. A state gets that time, moved
+  into our clock by as much as nearly all of the last 64 packets need to be there in time (`src/steady.h`).
+- **What that gives** (verified, both players walking to and fro in `l09_dead_city_1`, every step of the copy against the same step of the real body, each way recorded twice from both sides; "wrong" = off by more than 2 cm):
+
+  | line | engine's own times, ease 10 | steady times, ease 10 | steady times, ease 20 |
+  |---|---|---|---|
+  | none (one PC) | 145 to 150 ms behind, 3 cm off, 57 to 131 wrong steps a minute | 165 to 175 ms, 3 cm, 79 to 97 | 120 to 125 ms, 1 to 2 cm, 32 to 105 |
+  | 24 ms round trip, 4 ms jitter, 0.5 % loss | 150 to 155 ms, 3 cm, 105 to 206 | 180 to 185 ms, 3 cm, 119 to 135 | 130 to 145 ms, 1 cm, 16 to 41 |
+  | 70 ms round trip, 25 ms jitter, 2 % loss | 135 to 145 ms, 4 to 7 cm, 528 to 949 | 215 to 230 ms, 3 cm, 80 to 168 | 170 to 180 ms, 1 cm, 48 to 89 |
+
+  Creatures in a fight (`l19_defence`, one PC): 150 to 155 ms behind and 4 to 8 cm off before, 125 ms and 2 to 4 cm now.
+- On top of that the copies of players (RVA 0x1F61F0) and creatures (0x19DEDC) ease towards the interpolated place at 10 per second and turn at 30 per second, which is another 100 ms late. With even places 20 per second is as smooth, so the mod points both `mulss` (0x1F63D2, 0x19E0B9) at the 20.0 of RVA 0xE69380 instead of the 10.0 of 0xE6934C. A player's legs move by the speed over its last 8 places (RVA 0x2406A0).
 - The received places are kept newest first. A jump (brought to the other player, moved by the story) was walked as well: the copy slid through walls and zones, 10 m a picture, and set off what lay
   between. In `l33_d6` an anomaly 30 m beside the lift killed the partner that way. More than 5 m to the newest place now counts as a jump and takes one picture (verified, 93 m in both directions).
 - A creature's copy is placed by RVA 0x19DEDC (players 0x1F61F0). It does not go by the network while it hangs on something (2.2), is dead or in a
@@ -320,7 +335,7 @@ argument: gone in the same frame, also in a pause (RVA 0x6A9030 puts it on the l
 - Rats, bats, manta bats and bugs are not networked. Each game runs its own, and no save holds their motion. Manta bats and bugs
   only get it from a script at the start of the level on the host, so a joiner saw them stand still. The host now tells a
   joiner the last motion a script gave them.
-- The client's message 0, about 15 times a second, has its movement and a byte for its hands: the low 5 bits are the slot of
+- The client's message 0, as often as the host's, has its movement and a byte for its hands: the low 5 bits are the slot of
   the weapon, 0x20 is the gas mask. The host applies it to the partner's body with RVA 0x25DB20, so it sees the right weapon
   (checked with rifle and revolver in `l19_defence`).
 
@@ -816,6 +831,31 @@ level's long effects, but no short sounds and effects. The host sends the action
   the picture stays black. A key press shows "press E to skip", a second one within 5 s skips. Checked with both endings of `l36_ostankino`: the video runs in both
   games, then both are in a working main menu.
 
+### 5.1 Loading together (verified with two games on one PC)
+- What takes the time in a level load is reading its meshes, textures and sounds. They stay in memory: a level that this process has loaded once before is there again after about 1.7 s. So the partner loads the
+  next level by itself while the host loads it, and throws that world away again when the usual join brings the host's own.
+- The engine tells the client about a level change only when its own load is over: the news (type 3, `change_map_cl`, RVA 0x6B8D10) is queued by RVA 0x6B1F80 and handed over by the send job, which waits for the game clock. Our
+  own messages go out in the hook on the receive side, and the loader's loop calls that every 16 ms. So the host sends message 33 before its load begins, and it is there after a fraction of a second.
+- `change_map` (worker RVA 0x540C0) is `disconnect 1`, then `server 1` on a client, then `map`. `disconnect 1` (0x6BAC10) takes the level away and keeps the ENet host, the players and our own number, and `server 1` with a host
+  that exists does nothing. So the worker loads the level on a client with its connection kept.
+- That world has no network and must not run: it is held (4.1), the loading screen stays whatever key is pressed (`loader_finish_hook`), and it writes no save.
+- A `disconnect` while the loader (state at RVA 0xFBDFC0) loads a map (1) or a save (4) destroys a list that the loader's thread uses, and at 2, "press any key", the next map would never load. So the join waits until the own
+  copy is in.
+- In a Steam lobby the host writes the level's name into the lobby's data (`level`) while it loads, for a partner who is not connected yet.
+- Older versions don't know message 33 and change levels as before, so either side may have the older version.
+- That world has no player: level+0x38 holds some other thing, and calling it like a player crashed (RVA 0x21F35C), and the players' list still has the entity numbers of the last level. So our lookups of the own body and the host's
+  answer "none" while it is in.
+- The loading screen is drawn by RVA 0x3DDB10, with "press any key" once its byte +0x21F7 is set (by RVA 0x3DD080, at loader state 2). For a waiting partner the mod takes that away.
+- Times on one PC with everything in Windows' file cache: from the host's key until both play 1.7 s (`l01_hunter`) and 1.8 s (`l02_exhibition`), with v0.5.6 2.4 and 2.5 s. In a session of two PCs with v0.5.5 the partner's own load took
+  12.3 s and 4.6 s after the host's. Now it runs during the host's; how much of it is left there is not measured on two PCs yet.
+- While a level loads (state 1) the engine's loop calls the network service (RVA 0x6B5D00) and the send job (0x6B4D00). At "press any key" (state 2) the service is only called by the frame's network job (RVA 0x6BA6D0), and that needs the multiplayer flag,
+  which a host does not have there: it answered nobody (its count of service calls stood still), and the partner's ENet gave up. Our hook on the network frame calls the service then. Tried with a host who took four minutes: the partner stayed.
+- ENet looks at its time limit only when it sends a lost packet again, and doubles that interval each time. So a limit of 120 s, which a loading game gets, ends a dead connection after 120 to 240 s: 192 s when the host's game was killed in its
+  load. The partner can leave before that, their menu works at the loading screen.
+- A partner who disconnects before the host has said that its level is ready (message 4) has left. One who does after it joins again: only then the host waits.
+- In a Steam lobby the partner's game goes past the title screen when they press READY, because it has to be in the main menu to load a level.
+- Also tried: the partner leaves at the loading screen, presses keys there, has a far slower PC (one core, lowest priority), a new game through a lobby with 40 ms each way, and LAST CHECKPOINT.
+
 ## 6. Saves and checkpoints (verified)
 - `gamesave [name]` and the checkpoints call vtbl+0x110 of the save manager, which only queues the save (RVA 0x672130).
   RVA 0x6756D0 writes it in a later frame, once the network's event queue is empty (net_core+0x112). The file reaches the disk
@@ -927,8 +967,13 @@ after a late join 591 of 591 such objects of `l00_intro` stood at the same point
   says, 1 = yes, 2 = no), speed as a float at +8. Set by RVA 0x4C4090 and 0x4C4450. The graph takes a new `default` only when the
   number changes (0x7EC030).
 - State memory: animator+0x218, size +0x220. The player of a motion (names as the engine saves them, RVA 0x7EE0A0): cur_time in
-  ms at +8, as float +0x10, total_time +0x18, speed +0x30, flags +0x35 (1 = playing, 2 = loops), loop override +0x98. For
-  people the main one is at +0x7A0. Without the loop flag it stands still at the end. The quick save has all of this.
+  ms at +8, as float +0x10, total_time +0x18, speed +0x30, flags +0x35 (1 = playing, 2 = loops), number of the motion +0x96, loop override
+  +0x98. While one motion blends into the next there are two, the outgoing one first (up to 0.5 s and more), so look for the number. For
+  people the main one is at +0x7A0. The quick save has all of this.
+- How a motion ends (its tick, RVA 0x7EE920): without the loop flag +0x10 and +0x14 (the second at the tick before) stop at the length and flag 1 goes away. With the loop flag the second grows past
+  the length, whoever reads it takes it modulo the length, and after four times round it is set back and flag 8 is set. The motion's marks are `*(+0x40)`+0x10, 24 bytes each with the second first, count
+  +0x1A; the player has the number of the next one at +0x36 and its second at +0x38, FLT_MAX behind the last one of a motion that does not loop. Setting the loop flag by hand on such a motion
+  hangs the game: RVA 0x7EF720 takes the length off that number for ever.
 - Motion names: `t = *(motions+0x9B8)`, array +0x28, 16 bytes each, name at +8, count u16 +0x32.
 - A script's `play/motion` ends in vtbl+0xAE8 (RVA 0x233C50), which puts commands into the brain's queue (entity+0x848, count
   +0x852, 0x90 bytes each). Command 0x59 = play this motion. The name of the script's motion is at entity+0x840.
@@ -936,13 +981,18 @@ after a late join 591 of 591 such objects of `l00_intro` stood at the same point
 How it travels:
 - The state message (2.4) has a counter, the command and the number of the motion, but not where the motion is. Each game waits for
   a good frame to change over, so the same motion ran 0.1 to 1.7 s apart, and after a late join up to 21 s. Once a second the host
-  now tells the second of every script motion (message 16). Up to 1 s off the client catches up in steps of 0.1 s, else it
-  jumps. `l11_dry`: the same motion within 0.3 s for 96 % of the time.
+  now tells the second of every script motion (message 16). Up to 1 s off, the client's motion runs a sixth faster or slower until it is right (before that in
+  steps of 0.1 s, which one could see), else it jumps. `l11_dry`: the same motion within 0.3 s for 96 % of the time.
 - For 0.3 to 1 s after a change of motion the player of a motion has the number of the new one, but second and length of the old one, and stands still (flag 1 is
   clear) while the two blend. The host told that old second, and the client's people jumped 5 to 11 s ahead and a second later back again. And where the client had
   to go back to before the start of a loop it began at 0, once a second. Now only a motion that runs counts, and a loop goes on from its end. The same second of
   the same motion in both games: `l04_riga` 100 % of the time (31 people), `l19_defence` 99.6 % (32), `l00_intro` 99.9 % (14), and 97 % over a line with 35 +- 25 ms
   each way and 4 % loss. In a fight in `l21_nazi_outpost` one soldier filmed from the same spot in both games did the same in all pictures.
+- Each order to a person (a script's motion, a body state) counts unit+0xA39 up (RVA 0x2F1060, five bits). The state message tells the host's count, and the client carries the told order out whenever that count is
+  not its own (RVA 0x3B7060). But the script actions that the host passes on give orders in the client's game as well, four counts for one motion. The host's next message was then often still from before the order:
+  the client had 17, was told 13 and the old motion, and began that at its first picture. One frame later it was told 19 and the new motion, which faded in from there. About every third change of
+  motion in a scene jerked by 10 to 90 cm, and Melnik in `l00_intro` once stood 10 m below the floor for three frames, because his first motion begins there. The mod remembers the number that the host told last:
+  a message that still tells it within a second after an order of our own is from before that order and is skipped, and so is the mod's own message with the body states. In 45 s of a scene the partner alone saw 8 jumps of 10 cm or more in `l03_chase` and 14 in `l04_riga`, and with this rule none in either; five starts of the prologue: 15 of 15 changes clean (verified, both games recorded).
 - "Loops" is bit 7 of the message's second dword. For people RVA 0x513850 then uses the same bit for "is shooting" (read in
   0x513930), so on the client every looping motion of a person stopped at its end. The host now sends it in bit 15 as well, which
   is free.
@@ -1544,6 +1594,8 @@ All of this is the game alone, without a session as well. `src/display.cpp` hold
 - **Alt+Tab in full screen** costs 1.6 to 3.5 s every time, because swap chain and all render targets are made anew (from a player's log). Borderless has none of that. Coming back, the engine hears that it is active while its window is still
   at -32000, -32000, and goes to full screen at once: DXGI then took the leftmost screen instead of the one before. The mod puts the window in its place first.
 - A minimized window has an inside of 0 x 0, and a picture of that size crashes the engine: the mod brings the window back before a reset.
+- For the names of the keys the engine loads the US keyboard layout (RVA 0x94A710) and never gives it back. Windows then lists it beside the player's own, and Alt+Shift or Win+Space switches to it, after the game as well. The mod
+  unloads it when the game quits, unless it stands in the player's own list (`HKCU\Keyboard Layout\Preload`). Verified: with only the Hungarian layout in that list, Windows had `040E040E 04090409` loaded while a game ran, and `040E040E` alone after it quit.
 - **The mouse** comes from DirectInput, so Windows' pointer speed and acceleration never counted. 0x9496D0 reads at most 256 changes per frame, and the buffer holds 256: a mouse that reports 8000 times a second lost movement at 60 frames per
   second. 0x275010 (receiver = player+0xE20, x, y, wheel) turns the view. It does 90 % of a movement at once and keeps the rest for the next frame (`mouse_inertion` 0.9 at RVA 0xF2EB90, per player +0x1714 and +0x1718), and above
   `sens_border` (0.5, the middle of the slider) it blends in a curve (`mouse_curve_num` at RVA 0xF2EF20; 4 = none).
@@ -1815,6 +1867,11 @@ Used by `src/ui.cpp` and `src/dllmain.cpp`.
 - Gamepad buttons are polled in RVA 0x948F20, and START is reported before BACK.
 - RVA 0x948CB0 polls the devices once per frame, 0x94B1E0 (input, key, 0 or 0x80, extra) is one key change, 0x94AAD0 gives
   a pressed key to the top receiver (Alt+F4 becomes the command `quit` there).
+- The engine's actions have numbers (table at RVA 0xF2D000: name, number; the action of each key is a dword at input+0x2C+4*key). `chat` 0x39 and `team_chat` 0x3A are left from its multiplayer mode and have no key, `menu_enter` 0x33
+  is Enter and does nothing in play, 0x5B is no action. `bind chat kU` gives the chat a key, and the game keeps that when it writes `user.cfg`.
+- The receiver stack: entries of 16 bytes (receiver, priority) at `*(input+0x5D0)`, count u16 +0x5DA (+0x5D8 is what there is room for, behind the count stand old ones). In play and in scenes the level's own receiver is on top (vtable RVA
+  0xB22F10, key down 0x3D2760): it hands a key on to the player's handler (0x273CA0), but not while a scene blocks the input. The pause menu puts its own on top (vtable 0xE319A8). So the mod opens its chat in 0x94AAD0 when the level's
+  receiver is on top. A key that was held at that moment comes as "held" to the new receiver every frame.
 - Derived: the keyboard hook RVA 0x6629A0 swallows keys in fullscreen, so `GetAsyncKeyState` may miss them there. F7 and F8
   are taken from RVA 0x94B1E0 instead.
 

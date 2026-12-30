@@ -65,8 +65,9 @@ While you play
 - Each of you takes your own: what you pick up disappears for you only, and your friend still finds it there. That goes for things on
   the ground, in boxes and on the dead. What the story hands out, both of you get. What you drop exists once: your friend can take it.
 - When one player opens the pause menu, the game stands still for both.
-- When the host reaches the next level, the friend follows without doing anything. The host presses a key when the loading
-  screen asks for one; until then the friend's game waits.
+- When the host reaches the next level, both games load it at the same time and the friend follows without doing anything. The host
+  presses a key when the loading screen asks for one, and that starts the level for both. The friend's own keys do nothing there.
+- To talk: Enter opens a line at the bottom left, Enter sends it, Esc closes it. The game goes on while you type.
 - When one of you dies, both of you go back to the last checkpoint, as in single player. After about 15 seconds you play again.
 - The host can switch that to REVIVE: IF ONE DIES in the lobby, under LAN / DIRECT IP, or in the co-op menu while you play. Then
   whoever is shot goes down instead. An arrow and the distance show the way. Hold the use key (E, X on a gamepad) beside your
