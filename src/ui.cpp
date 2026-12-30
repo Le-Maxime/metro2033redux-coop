@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "MinHook.h"
+#include "display.h"
 #include "engine.h"
 #include "imgui.h"
 #include "imgui_impl_dx11.h"
@@ -77,7 +78,7 @@ static std::string level_name(const std::string& id) {
 // ---- input (the game's input thread) ------------------------------------------------------------------------------
 
 enum Key : uint32_t {  // the engine's key codes: DirectInput scan codes, then mouse buttons and the gamepad
-    K_ESC = 0x01, K_ERASE = 0x0E, K_ENTER = 0x1C, K_V = 0x2F, K_F1 = 0x3B, K_F11 = 0x57, K_F12 = 0x58, K_NUM_ENTER = 0x9C,
+    K_ESC = 0x01, K_ERASE = 0x0E, K_ENTER = 0x1C, K_V = 0x2F, K_ALT = 0x38, K_ALT_GR = 0xB8, K_F1 = 0x3B, K_F11 = 0x57, K_F12 = 0x58, K_NUM_ENTER = 0x9C,
     K_UP = 0xC8, K_LEFT = 0xCB, K_RIGHT = 0xCD, K_DOWN = 0xD0, K_MOUSE_L = 0xF0, K_MOUSE_R = 0xF1,
     K_PAD_UP = 0x101, K_PAD_DOWN, K_PAD_LEFT, K_PAD_RIGHT, K_PAD_START, K_PAD_BACK, K_PAD_A = 0x10B, K_PAD_B,
 };
@@ -200,6 +201,7 @@ static void __fastcall key_down_hook(uint8_t* input, uint32_t key, uint32_t extr
         g_open = !g_open;
         return;  // the game never sees it
     }
+    if (key == K_ENTER && (held[K_ALT] || held[K_ALT_GR])) return;  // the window's, see wndproc_hook
     if (key == K_F1 + 7 && !g_open && coop_status().phase == CoopPhase::Playing) {  // F8
         LOG_INFO("hotkey F8: to the partner");
         engine_exec("@tohost");
@@ -710,27 +712,50 @@ static const char* phase_text(const CoopStatus& st) {
     }
 }
 
-// What friends see. The ini keeps it.
+// The game's window and mouse, and what friends see. The ini keeps it, and the game's user.cfg the window.
 static void page_settings() {
     begin_page("SETTINGS");
-    note("SHOW FRIENDS WHAT YOU PLAY", true);
-    const bool steam = g_sel == g_row + 1;
+    const bool epic = GetModuleHandleA("EOSSDK-Win64-Shipping.dll");
+    int about = 0;  // which row is selected, for the detail card
+    const auto here = [&](int id) { if (g_row == g_sel) about = id; };
     const auto toggle = [](const char* label, const char* key, std::atomic<bool>& on) {
         if (!row(label, on ? "ON" : "OFF")) return;
         on = !on;
         WritePrivateProfileStringA("coop", key, on ? "true" : "false", g_ini.c_str());
     };
+    note("SCREEN AND MOUSE", true);
+    const Display display = display_mode();
+    here(0);
+    if (row("DISPLAY", display == Display::Fullscreen ? "FULL SCREEN" : display == Display::Borderless ? "BORDERLESS" : "WINDOW")) display_set((Display)(((int)display + 1) % 3));
+    here(1);
+    if (row("RAW MOUSE", raw_mouse() ? "ON" : "OFF")) raw_mouse_set(!raw_mouse());
+    note("SHOW FRIENDS WHAT YOU PLAY", true);
+    here(2);
     toggle("DISCORD", "discord_status", g_show_discord);
-    toggle("STEAM", "steam_status", g_show_steam);
+    here(3);
+    if (epic) toggle("EPIC GAMES", "epic_status", g_show_epic);
+    else toggle("STEAM", "steam_status", g_show_steam);
     if (end_page("CHANGE", "BACK")) go(P_MAIN);
 
-    detail(steam ? "STEAM" : "DISCORD");
-    para(steam ? "Friends who open \"View game info\" see your level, co-op or single player, and how many of two are in. The two of you stand together in the friends list."
-               : "Your profile shows your level, co-op or single player, how many of two are in, and how long you have been playing.");
-    if (!(steam ? g_show_steam : g_show_discord)) para(steam ? "Off: friends only see which game you play." : "Off: the mod tells Discord nothing. Discord may still show the game by itself.");
+    if (about < 2) {
+        detail(about ? "RAW MOUSE" : "DISPLAY");
+        para(about ? "On: the view turns exactly as far as you move the mouse. Off: as the game does it, with a little smoothing, and with acceleration once the sensitivity is above the middle."
+             : display == Display::Fullscreen ? "The game has the screen for itself. Switching to other programs takes a moment."
+             : display == Display::Borderless ? "Looks like full screen, in the size of your screen, and you switch to other programs at once."
+                                              : "A window with a frame. Its size is the resolution in the game's own options.");
+        if (!about) para("Alt+Enter switches to a window and back.");
+        return;
+    }
+    const bool store = about == 3;
+    detail(!store ? "DISCORD" : epic ? "EPIC GAMES" : "STEAM");
+    para(!store ? "Your profile shows your level, co-op or single player, how many of two are in, and how long you have been playing."
+         : epic ? "Your friends on Epic Games see your level, co-op or single player, and how many of two are in."
+                : "Friends who open \"View game info\" see your level, co-op or single player, and how many of two are in. The two of you stand together in the friends list.");
+    if (!(!store ? g_show_discord : epic ? g_show_epic : g_show_steam))
+        para(store ? "Off: friends only see which game you play." : "Off: the mod tells Discord nothing. Discord may still show the game by itself.");
     else if (const std::string now = presence_text(); !now.empty()) para("Now: " + now);
 }
-constexpr char kAboutSettings[] = "Choose whether Discord and Steam show your friends what you play.";
+constexpr char kAboutSettings[] = "Full screen, borderless or a window, raw mouse, and whether Discord and Steam or Epic Games show your friends what you play.";
 
 // What happens when one of the two dies is the host's choice. The ini keeps it.
 static const char* rule_name(bool revive) { return revive ? "REVIVE" : "CHECKPOINT"; }
@@ -1518,7 +1543,7 @@ void ui_init(const std::string& ini) {
         g_menu_key = n <= 9 ? K_F1 + n - 1 : n == 11 ? K_F11 : K_F12;
         g_menu_key_name = "F" + std::to_string(n);
     }
-    for (auto [name, on] : {std::pair{"discord_status", &g_show_discord}, std::pair{"steam_status", &g_show_steam}}) {
+    for (auto [name, on] : {std::pair{"discord_status", &g_show_discord}, std::pair{"steam_status", &g_show_steam}, std::pair{"epic_status", &g_show_epic}}) {
         char v[8] = {};
         GetPrivateProfileStringA("coop", name, "true", v, sizeof(v), ini.c_str());
         *on = _stricmp(v, "false") != 0;

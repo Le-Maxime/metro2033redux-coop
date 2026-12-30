@@ -22,7 +22,7 @@ target_compile_definitions(imgui PUBLIC IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE
     IMGUI_DISABLE_WIN32_DEFAULT_CLIPBOARD_FUNCTIONS IMGUI_DISABLE_WIN32_DEFAULT_IME_FUNCTIONS IMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS)
 
 # The mod: players install it as dinput8.dll, the launcher loads it by its own name
-add_library(metro_coop SHARED src/dllmain.cpp src/engine.cpp src/lan.cpp src/logger.cpp src/presence.cpp src/steam.cpp src/ui.cpp)
+add_library(metro_coop SHARED src/dllmain.cpp src/display.cpp src/engine.cpp src/lan.cpp src/logger.cpp src/presence.cpp src/steam.cpp src/ui.cpp)
 target_link_libraries(metro_coop PRIVATE minhook imgui user32 ws2_32)
 target_compile_definitions(metro_coop PRIVATE COOP_VERSION="${PROJECT_VERSION}-3players-test1")  # before this goes to main, PROJECT_VERSION alone
 
@@ -36,7 +36,7 @@ target_link_libraries(steam_mock PRIVATE ws2_32)
 add_executable(steam_test EXCLUDE_FROM_ALL tests/steam_test.cpp src/logger.cpp)
 target_link_libraries(steam_test PRIVATE minhook ws2_32)
 
-# Self-check of what Discord gets: build it, then run build\Release\presence_test.exe
+# Self-check of what Discord and Epic Games get: build it, then run build\Release\presence_test.exe
 add_executable(presence_test EXCLUDE_FROM_ALL tests/presence_test.cpp src/logger.cpp)
 
 # Self-check of the pose that the other player's hands get: build it, then run build\Release\limbs_test.exe

@@ -19,6 +19,7 @@
 #include <thread>
 #include <utility>
 
+#include "display.h"
 #include "engine.h"
 #include "lan.h"
 #include "logger.h"
@@ -56,7 +57,7 @@ static Config load_config(const std::string& path) {
         // [coop] lets the launcher use Get/WritePrivateProfileString; load_config skips the section line (no '=')
         out << "[coop]\n; Metro 2033 Redux co-op - docs/DEVELOPING.md in the repository explains the settings\n"
                "exec_on_start = \nexec_delay_s = 5\nkeep_active = true\nengine_bind_port = 0\n"
-               "join_address = \nmode = \nmenu_key = F7\nplayer_name = \ndiscord_status = true\nsteam_status = true\nrevive = false\n";
+               "join_address = \nmode = \nmenu_key = F7\nplayer_name = \ndiscord_status = true\nsteam_status = true\nepic_status = true\nrevive = false\nraw_mouse = true\n";
         return c;
     }
     for (std::string line; std::getline(in, line);) {
@@ -290,6 +291,7 @@ static DWORD WINAPI main_thread(LPVOID) {
     }
     engine_set_bind_port(cfg.engine_bind_port);
     if (cfg.keep_active) engine_keep_active(!g_installed);
+    display_init(dir + "metro_coop.ini");  // the launcher's test copies: the game had started before us
     engine_set_fps_limit(cfg.fps_limit);
     engine_set_max_players(cfg.max_players);
     lan_init(cfg.player_name, cfg.engine_bind_port ? cfg.engine_bind_port : 1000);
@@ -465,6 +467,8 @@ extern "C" __declspec(dllexport) HRESULT WINAPI DirectInput8Create(HINSTANCE ins
     static const auto real = [] {
         char path[MAX_PATH] = {};
         GetSystemDirectoryA(path, MAX_PATH);
+        // Main thread, between the game's window and its first picture: just the time for the hooks around them
+        if (metro_coop::supported_exe()) metro_coop::display_init(metro_coop::instance_dir() + "metro_coop.ini");
         return (decltype(&DirectInput8Create))export_of(LoadLibraryA((std::string(path) + "\\dinput8.dll").c_str()), "DirectInput8Create");
     }();
     return real ? real(inst, version, iid, out, outer) : E_FAIL;

@@ -20,7 +20,7 @@ struct Body {  // bone numbers of one skeleton
     Arm arm[2] = {};
     Leg leg[2] = {};
 };
-struct Hold { XMFLOAT3 hand, elbow; XMFLOAT4 turn; XMFLOAT4 finger[15]; };  // finger: its turn in the axes of the joint before it
+struct Hold { XMFLOAT3 hand, elbow; XMFLOAT4 turn; XMFLOAT4 finger[15]; bool seen = true; };  // elbow: far out on the side it is on; finger: its turn in the axes of the joint before it
 struct Pose {  // in the axes of the body (x right, y up, z ahead) and from its origin
     bool place = false;  // the hands are on a thing: the body goes to where its player's eyes are. Else it stays, and all places count from its neck
     XMFLOAT3 neck = {};
@@ -64,26 +64,32 @@ inline float length(const Local& l) { return XMVectorGetX(XMVector3Length(XMLoad
 
 struct Foot { XMFLOAT3 at = {}, from = {}; float step = 1; };  // how far it stands from where the animation has it; step 1 = it stands
 struct State {  // of one body, from frame to frame
-    float arms = 0, place = 0, climb = 0;  // 0..1: how far they are in the pose
+    float arm[2] = {}, place = 0, climb = 0;  // 0..1: how far they are in the pose
     XMFLOAT3 neck = {}, base = {};  // base: where the feet belong. Follows the hips slowly, so that they stand while the body sways
     XMFLOAT4 view = {0, 0, 0, 1};
+    // A scene puts its player behind the door while the hands are still at it. From the body's axes at the last apply() to those of now, and from those when the hands came on
+    XMFLOAT4X4 moved = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}, since = moved;
     Foot foot[2] = {};
+    float nod = 0, down = 0;  // nod 0..1: how far the head follows its player's look; down: that look
 };
 inline float smooth(float x) { return x * x * (3 - 2 * x); }
 inline float size(FXMVECTOR v) { return XMVectorGetX(XMVector3Length(v)); }
+// The motions of the first-person hands begin and end with the arms straight out to the sides, where their player does not see them. hand: from the neck, in the axes of the view
+inline bool in_view(const XMFLOAT3& hand) { return fabsf(hand.x) < (std::max)(0.4f, 1.2f * hand.z) || fabsf(hand.y) > 0.35f; }
 // One frame on. False: nothing left of the pose
-inline bool tick(State& s, bool hold, bool place, float dt) {
-    s.arms = (std::clamp)(s.arms + (hold ? dt : -dt) * 4, 0.f, 1.f);
-    s.place = (std::clamp)(s.place + (hold && place ? dt : -dt) * 3, 0.f, 1.f);
+inline bool tick(State& s, bool hold, const Pose& p, float dt) {
+    for (int i = 0; i < 2; ++i) s.arm[i] = (std::clamp)(s.arm[i] + dt * (hold && p.arm[i].seen ? 3.f : -1.7f), 0.f, 1.f);
+    s.place = (std::clamp)(s.place + dt * (hold && p.place ? 2.5f : -1.5f), 0.f, 1.f);
+    if (!hold || !p.place) XMStoreFloat4x4(&s.since, XMMatrixIdentity());
     const auto back = [](const Foot& f) { return f.step >= 1 && size(XMLoadFloat3(&f.at)) < 1e-3f; };
-    return s.arms > 0 || s.place > 0 || !back(s.foot[0]) || !back(s.foot[1]);
+    return s.arm[0] + s.arm[1] > 0 || s.place > 0 || !back(s.foot[0]) || !back(s.foot[1]);
 }
 
 inline void apply(Local* l, const Body& b, const Pose& p, State& s, float dt) {
     Spot now[256];
     tree(l, b, now);
     const XMVECTOR up = g_XMIdentityR1;
-    const float arms = smooth(s.arms), place = smooth(s.place);
+    const float arm[2] = {smooth(s.arm[0]), smooth(s.arm[1])}, place = smooth(s.place);
     const auto put_root = [&](const Spot& r) {
         const float w = l[b.root].at.w;
         set_turn(l[b.root], r.turn, XMQuaternionIdentity());
@@ -98,10 +104,15 @@ inline void apply(Local* l, const Body& b, const Pose& p, State& s, float dt) {
         XMStoreFloat3(&to, XMVector3Rotate(g_XMIdentityR2, view));
         if (to.x * to.x + to.z * to.z < 0.1f) XMStoreFloat3(&to, XMVectorScale(XMVector3Rotate(up, view), to.y > 0 ? -1.f : 1.f));  // straight up or down
         const float ahead = atan2f(to.x, to.z);
-        const XMVECTOR turn = XMQuaternionRotationNormal(up, (ahead - (std::clamp)(ahead, -0.4f, 0.4f)) * place);
+        const XMMATRIX moved = XMLoadFloat4x4(&s.moved), since = XMMatrixMultiply(XMLoadFloat4x4(&s.since), moved);
+        XMStoreFloat4x4(&s.since, since);
+        const XMVECTOR turn = XMQuaternionRotationNormal(up, (ahead - (std::clamp)(ahead, -0.4f, 0.4f)) * place + atan2f(s.since._31, s.since._33) * (1 - place));
         const auto turned = [&](const Spot& x) { return Spot{XMQuaternionMultiply(x.turn, turn), XMVectorAdd(pivot, XMVector3Rotate(XMVectorSubtract(x.at, pivot), turn))}; };
         const Spot stood[2] = {now[b.leg[0].foot], now[b.leg[1].foot]};
         Spot foot[2] = {turned(stood[0]), turned(stood[1])};
+        const auto stay = [&](XMFLOAT3& v, FXMVECTOR from) { XMStoreFloat3(&v, XMVectorSetY(XMVectorSubtract(XMVector3Transform(XMVectorAdd(from, XMLoadFloat3(&v)), moved), from), 0)); };
+        stay(s.base, pivot);
+        for (int i = 0; i < 2; ++i) stay(s.foot[i].at, stood[i].at), stay(s.foot[i].from, stood[i].at);
         put_root(turned(now[b.root]));
         // With a gun one shoulder is ahead. The chest turns until both are as far from the work
         XMFLOAT3 line;
@@ -115,13 +126,13 @@ inline void apply(Local* l, const Body& b, const Pose& p, State& s, float dt) {
         }
         tree(l, b, now);
         // The neck goes over the place where its player's is, and down as far. Up only if the hands do not reach
-        XMVECTOR way = XMVectorScale(XMVectorSubtract(XMLoadFloat3(&s.neck), now[b.neck].at), place), more = XMVectorZero();
+        XMVECTOR way = XMVectorSubtract(XMVectorLerp(XMVector3Transform(now[b.neck].at, since), XMLoadFloat3(&s.neck), place), now[b.neck].at), more = XMVectorZero();
         way = XMVectorSetY(way, (std::clamp)(XMVectorGetY(way), -0.8f, 0.f));
         for (int i = 0; p.place && i < 16; ++i) {
             const Arm& a = b.arm[i & 1];
             const XMVECTOR lack = XMVectorSubtract(XMLoadFloat3(&p.arm[i & 1].hand), XMVectorAdd(XMVectorAdd(now[a.upper].at, way), more));
-            const float reach = (length(l[a.fore]) + length(l[a.hand])) * 0.985f, far1 = size(lack);
-            if (far1 > reach) more = XMVectorAdd(more, XMVectorScale(lack, 1 - reach / far1));
+            const float reach = (length(l[a.fore]) + length(l[a.hand])) * 0.95f, far1 = size(lack);
+            if (far1 > reach) more = XMVectorAdd(more, XMVectorScale(lack, (1 - reach / far1) * arm[i & 1]));
         }
         way = XMVectorAdd(way, XMVectorScale(XMVectorClamp(more, XMVectorReplicate(-0.4f), XMVectorReplicate(0.4f)), place));
         // A foot stands until it is too far from under the body, then it makes a step, one after the other
@@ -144,7 +155,7 @@ inline void apply(Local* l, const Body& b, const Pose& p, State& s, float dt) {
             const float full = (length(l[g.calf]) + length(l[g.foot])) * 0.99f;
             room = (std::min)(room, sqrtf((std::max)(0.f, full * full - hip.x * hip.x - hip.z * hip.z)) - hip.y);
         }
-        way = XMVectorAdd(way, XMVectorSet(0, (std::min)(room, 0.f), 0, 0));
+        way = XMVectorAdd(way, XMVectorSet(0, (std::clamp)(room, -0.4f, 0.f), 0, 0));  // a foot that is far behind must not pull it to the floor
         put_root({now[b.root].turn, XMVectorAdd(now[b.root].at, way)});
         // Head: its x is up, y left, z ahead
         const XMVECTOR look = axes(XMVector3Rotate(up, view), XMVectorNegate(XMVector3Rotate(g_XMIdentityR0, view)));
@@ -159,14 +170,28 @@ inline void apply(Local* l, const Body& b, const Pose& p, State& s, float dt) {
             set_turn(l[g.foot], foot[i].turn, t2);
         }
     }
+    XMStoreFloat4x4(&s.moved, XMMatrixIdentity());
     const XMVECTOR origin = p.place ? XMVectorZero() : now[b.neck].at;
-    for (int i = 0; i < 2 && arms > 0; ++i) {
+    for (int i = 0; i < 2; ++i) {
         const Arm& a = b.arm[i];
         const Hold& h = p.arm[i];
+        const float arms = arm[i];
+        if (arms <= 0) continue;
         XMVECTOR t1, t2;
-        const XMVECTOR hand = XMVectorLerp(now[a.hand].at, XMVectorAdd(origin, XMLoadFloat3(&h.hand)), arms),
-                       elbow = XMVectorLerp(now[a.fore].at, XMVectorAdd(origin, XMLoadFloat3(&h.elbow)), arms);
-        bend(now[a.upper].at, hand, elbow, length(l[a.fore]), length(l[a.hand]), &t1, &t2);
+        const XMVECTOR hand = XMVectorLerp(now[a.hand].at, XMVectorAdd(origin, XMLoadFloat3(&h.hand)), arms);
+        // The shoulder goes along when the arm gets long: a straight one looks stiff
+        const int c = b.parent[a.upper];
+        const XMVECTOR lack = XMVectorSubtract(hand, now[a.upper].at), bone = XMVectorSubtract(now[a.upper].at, now[c].at);
+        if (const float far1 = size(lack), go = (std::clamp)(far1 - 0.85f * (length(l[a.fore]) + length(l[a.hand])), 0.f, 0.1f) * arms; go > 0) {
+            const XMVECTOR x = XMVector3Normalize(bone), y = XMVector3Normalize(XMVectorAdd(bone, XMVectorScale(lack, go / far1)));
+            now[c].turn = XMQuaternionMultiply(now[c].turn, XMQuaternionNormalize(XMVectorSetW(XMVector3Cross(x, y), 1 + XMVectorGetX(XMVector3Dot(x, y)))));
+            set_turn(l[c], now[c].turn, now[b.parent[c]].turn);
+            now[a.upper] = child(now[c], l[a.upper]);
+        }
+        const XMVECTOR from = now[a.upper].at;
+        const auto side = [&](FXMVECTOR to) { return XMVector3Normalize(XMVectorSubtract(to, from)); };
+        const XMVECTOR elbow = XMVectorAdd(from, XMVectorLerp(side(now[a.fore].at), side(XMVectorAdd(origin, XMLoadFloat3(&h.elbow))), arms));
+        bend(from, hand, elbow, length(l[a.fore]), length(l[a.hand]), &t1, &t2);
         set_turn(l[a.upper], t1, now[b.parent[a.upper]].turn);
         set_turn(l[a.fore], t2, t1);
         set_turn(l[a.hand], XMQuaternionSlerp(now[a.hand].turn, XMLoadFloat4(&h.turn), arms), t2);
@@ -175,6 +200,42 @@ inline void apply(Local* l, const Body& b, const Pose& p, State& s, float dt) {
             XMStoreFloat4(&f.turn, XMQuaternionConjugate(XMQuaternionSlerp(XMQuaternionConjugate(XMLoadFloat4(&f.turn)), XMLoadFloat4(&h.finger[k]), arms)));
         }
     }
+}
+
+inline float head_down(FXMVECTOR turn) { return -asinf((std::clamp)(XMVectorGetY(XMVector3Rotate(g_XMIdentityR2, turn)), -1.f, 1.f)); }
+// The head looks as far down (radians) as its player does. The neck takes half of what the animation lacks. Gives back how far down the animation has it
+inline float nod(Local* l, const Body& b, State& s, float down, float dt) {
+    Spot now[256];
+    tree(l, b, now);
+    s.down += ((std::clamp)(down, -0.8f, 0.9f) - s.down) * (1 - expf(-12 * dt));
+    const float is = head_down(now[b.head].turn), more = (s.down - is) * smooth(s.nod) * (1 - smooth(s.place));
+    const XMVECTOR right = XMVector3Cross(g_XMIdentityR1, XMVector3Rotate(g_XMIdentityR2, now[b.head].turn));
+    if (size(right) < 0.1f) return is;  // it looks straight up or down
+    const XMVECTOR axis = XMVector3Normalize(right), neck = XMQuaternionMultiply(now[b.neck].turn, XMQuaternionRotationNormal(axis, more / 2));
+    set_turn(l[b.neck], neck, now[b.parent[b.neck]].turn);
+    set_turn(l[b.head], XMQuaternionMultiply(now[b.head].turn, XMQuaternionRotationNormal(axis, more)), neck);
+    return is;
+}
+
+// Hands on the thighs, for a body that crouches without a gun. For apply(), with the bones as the animation has them
+inline Pose rest(const Local* l, const Body& b) {
+    Spot now[256];
+    tree(l, b, now);
+    Pose r;
+    const XMVECTOR up = g_XMIdentityR1, neck = now[b.neck].at, ahead = XMVector3Normalize(XMVectorSetY(XMVector3Rotate(g_XMIdentityR0, now[b.root].turn), 0)), right = XMVector3Cross(up, ahead);
+    for (int i = 0; i < 2; ++i) {
+        const XMVECTOR hip = now[b.leg[i].thigh].at, knee = now[b.leg[i].calf].at, along = XMVector3Normalize(XMVectorSubtract(knee, hip)), out = XMVectorAdd(ahead, up);
+        const XMVECTOR top = XMVector3Normalize(XMVectorSubtract(out, XMVectorMultiply(along, XMVector3Dot(out, along))));  // the side of the thigh that a hand lies on
+        XMVECTOR hand = XMVectorAdd(XMVectorLerp(hip, knee, 0.6f), XMVectorScale(top, 0.1f));
+        const float over = size(XMVectorSubtract(hand, now[b.arm[i].upper].at)) - 0.9f * (length(l[b.arm[i].fore]) + length(l[b.arm[i].hand]));
+        hand = XMVectorSubtract(hand, XMVectorScale(along, (std::max)(0.f, over)));  // a thigh that points down is too long for the arm
+        XMStoreFloat3(&r.arm[i].hand, XMVectorSubtract(hand, neck));
+        const XMVECTOR elbow = XMVectorAdd(XMVectorScale(right, i ? 1.5f : -1.5f), XMVectorAdd(XMVectorScale(up, -0.8f), XMVectorScale(ahead, -1)));
+        XMStoreFloat3(&r.arm[i].elbow, XMVectorAdd(XMVectorSubtract(now[b.arm[i].upper].at, neck), elbow));
+        XMStoreFloat4(&r.arm[i].turn, axes(along, XMVector3Cross(along, top)));  // the palm is on the side of the hand's z
+        for (int k = 0; k < 15; ++k) XMStoreFloat4(&r.arm[i].finger[k], k < 3 ? XMQuaternionConjugate(XMLoadFloat4(&l[b.arm[i].finger[k]].turn)) : XMQuaternionRotationNormal(up, -0.25f));
+    }
+    return r;
 }
 
 // On a ladder: hands and feet hold the rungs and go up 0.9 m at a time, the left hand with the right foot. Where they are follows from the height alone, so up, down

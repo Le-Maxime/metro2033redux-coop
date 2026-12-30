@@ -1,4 +1,4 @@
-// Self-check for what Discord gets (src/presence.cpp), with a stand-in for its app on a pipe of our own. Exit code 0 = fine.
+// Self-check for what Discord and Epic Games get (src/presence.cpp), with stand-ins: a pipe of our own for Discord's app, functions of our own for Epic's library. Exit code 0 = fine.
 #undef NDEBUG
 #include <cassert>
 #include <cstdio>
@@ -35,6 +35,49 @@ static std::string step(int times = 2) {  // as if enough time had passed
     return heard(MESSAGE);
 }
 static bool has(const std::string& json, const char* part) { return json.find(part) != std::string::npos; }
+
+static std::string g_epic;  // the text at Epic's end, "!" before one that was refused
+static int g_epic_says = 0, g_epic_open = 0;
+static void check_epic() {
+    static const char* text;
+    EOS_Platform_GetPresenceInterface = [](void* platform) { return platform == (void*)1 ? (void*)2 : nullptr; };
+    EOS_Presence_CreatePresenceModification = [](void* presence, const EpicOptions* o, void** change) {
+        assert(presence == (void*)2 && o->version == 1 && o->first == (void*)3);
+        *change = (void*)4;
+        return ++g_epic_open, 0;
+    };
+    EOS_PresenceModification_SetRawRichText = [](void* change, const EpicOptions* o) {
+        assert(change == (void*)4 && o->version == 1 && strlen(text = (const char*)o->first) < 256);
+        return 0;
+    };
+    EOS_Presence_SetPresence = [](void* presence, const EpicOptions* o, void*, void (*done)(const int*)) {
+        assert(presence == (void*)2 && o->version == 1 && o->first == (void*)3 && o->second == (void*)4);
+        g_epic = (g_epic_says ? "!" : "") + std::string(text);
+        done(&g_epic_says);
+    };
+    EOS_PresenceModification_Release = [](void* change) { assert(change == (void*)4), --g_epic_open; };
+    EOS_EResult_ToString = [](int) { return "EOS_InvalidAuth"; };
+    const auto step = [](int times = 2) {
+        g_epic = "-";
+        while (times--) epic_step((void*)1, (void*)3);
+        assert(!g_epic_open);
+        return g_epic;
+    };
+    assert(step(1) == "-" && step(1) == "In the menu" && step() == "-");  // only what lasts, and only once
+    g_status.phase = CoopPhase::Loading;
+    assert(step() == "-");  // the old one stays while a level loads
+    g_status.phase = CoopPhase::Playing;
+    g_status.level = "l01_hunter";
+    g_status.players = 2;
+    g_epic_says = 3;
+    assert(step() == "!8 Days Earlier, Co-op (2 of 2)");
+    g_epic_says = 0;
+    g_show_epic = false;  // F7, SETTINGS
+    assert(step() == "" && step() == "-");
+    g_show_epic = true;
+    assert(step() == "8 Days Earlier, Co-op (2 of 2)");
+    g_status = {};
+}
 
 static void check() {
     g_next_try = 0;
@@ -88,4 +131,4 @@ static void check() {
 }
 }  // namespace metro_coop
 
-int main() { metro_coop::check(); }
+int main() { metro_coop::check_epic(), metro_coop::check(); }

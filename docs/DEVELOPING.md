@@ -51,9 +51,10 @@ controls, `p` its parent, `h` its health.
 |---|---|---|
 | `player_name` | empty | your name above your head in the other game and in the list of games on the local network; empty = your name in Steam or Epic Games |
 | `menu_key` | F7 | F1 to F12, not F10 (the game uses it) |
-| `discord_status`, `steam_status` | true | whether Discord and Steam show friends what you play; the same as F7, SETTINGS |
+| `discord_status`, `steam_status`, `epic_status` | true | whether Discord, Steam and Epic Games show friends what you play; the same as F7, SETTINGS |
 | `revive` | false | the host's rule: who is shot goes down and can be helped up; the same as IF ONE DIES in the menu |
 | `difficulty`, `survival` | 1, false | what NEW GAME was started with last (1 normal, 2 hardcore, 4 ranger, 5 ranger hardcore; the play style) |
+| `raw_mouse` | true | the view turns exactly as far as the mouse moves; false = with the game's smoothing and acceleration; the same as F7, SETTINGS |
 | `keep_active` | true | a co-op session goes on while the window is in the background |
 | `fps_limit` | 0 | frames per second at most, 0 = no limit |
 | `max_players` | 3 | experiment: for how many a game is that this one hosts, the host included (2 to 4) |
@@ -104,6 +105,7 @@ Whatever does not start with `@` goes to the game's console: `map 2033\l01_hunte
 |---|---|
 | `src/dllmain.cpp` | start, settings, command queue, what brings a session back after a death or a lost host |
 | `src/engine.cpp` | engine hooks and commands, with the addresses they rely on |
+| `src/display.cpp` | full screen, borderless and window, Alt+Enter, the mouse; without a session as well |
 | `src/limbs.h` | puts the arms of the other player's body where that player's hands are |
 | `src/steam.cpp` | Steam lobbies, invites, and the engine's packets over Steam |
 | `src/lan.cpp` | games on the local network (UDP 2033) |

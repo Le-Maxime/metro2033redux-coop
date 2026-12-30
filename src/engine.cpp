@@ -1382,18 +1382,12 @@ static void hold_cursor() {
     GetClipCursor(&got);  // smaller than wanted when the window hangs over the edge of the screen
 }
 
-// Alt pressed alone (half an Alt-Tab, push-to-talk) opens the window's own menu, and the game stood still until it was closed (verified).
-static WNDPROC g_wndproc_orig = nullptr;  // RVA 0x753890
-static LRESULT CALLBACK wndproc_hook(HWND h, UINT msg, WPARAM w, LPARAM l) {
-    return msg == WM_SYSCOMMAND && (w & 0xFFF0) == SC_KEYMENU ? 0 : g_wndproc_orig(h, msg, w, l);
-}
 
 void engine_keep_active(bool alone) {
     g_keep_active = true, g_keep_alone = alone;
     uint8_t* base = (uint8_t*)GetModuleHandleA(nullptr);
-    if (MH_CreateHook(base + 0x676CF0, (LPVOID)&focus_pause_hook, (LPVOID*)&g_focus_pause_orig) != MH_OK || MH_EnableHook(base + 0x676CF0) != MH_OK ||
-        MH_CreateHook(base + 0x753890, (LPVOID)&wndproc_hook, (LPVOID*)&g_wndproc_orig) != MH_OK || MH_EnableHook(base + 0x753890) != MH_OK)
-        LOG_ERROR("engine: window hooks failed");
+    if (MH_CreateHook(base + 0x676CF0, (LPVOID)&focus_pause_hook, (LPVOID*)&g_focus_pause_orig) != MH_OK || MH_EnableHook(base + 0x676CF0) != MH_OK)
+        LOG_ERROR("engine: window hook failed");
 }
 
 // What an entity hangs on: the target of its parent handle (+0x118) is parent entity + 0xA0, so that target's +0x68 is the parent's id +0x108.
@@ -1623,6 +1617,9 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                 if (!base[0xFBDF54]) (*(void (**)(uint8_t*))(*(uint8_t**)app + 0x30))(app);
             }
             hold_cursor();
+            // The game's Windows-wide keyboard hook (RVA 0x6629A0) swallows every key while it is in front in full screen: Alt+Tab, Alt+Enter, the volume
+            // keys, the talk key of a voice chat. In a window it lets them all through. The game itself reads the keyboard with DirectInput.
+            if (HHOOK& keys = *(HHOOK*)(base + 0xFBD710)) UnhookWindowsHookEx(std::exchange(keys, nullptr));
         }
     }
     if (g_players) {
@@ -2535,8 +2532,10 @@ static void guns_sync() {
     if (!me || !together || !g_level_running) lists.clear();
     if (!me || !together || !g_level_running || g_partner != RUNNING) { sent.clear(); return; }
     std::vector<uint8_t> now(me + 0x108, me + 0x10A);
-    if (const uint8_t* mind = *(uint8_t**)(me + 0xA38)) now.insert(now.end(), {mind[0x170A], mind[0x170B], mind[0x87A]});
-    else now.insert(now.end(), {0xFF, 0xFF, 0});
+    if (const uint8_t* mind = *(uint8_t**)(me + 0xA38)) {
+        if (!mind[0x170B] && *(uint32_t*)(me + 0x1348) & 0x10) now.insert(now.end(), 3, 1);  // at ease a body has no crouch: the other game saw it stand
+        else now.insert(now.end(), {mind[0x170A], mind[0x170B], mind[0x87A]});
+    } else now.insert(now.end(), {0xFF, 0xFF, 0});
     auto id = [](const std::vector<uint8_t>& v, size_t i) { return *(const uint16_t*)&v[i]; };
     if (sent.empty() || memcmp(&sent[0], &now[0], 2)) deal_slots(me);  // first look at this body
     slots_back(me);
@@ -3544,6 +3543,7 @@ struct Other {                                       // another player, by slot
     uint64_t ride_ms = 0;
     std::vector<Hands> hands;                        // MSG_HANDS, not looked at yet (g_msg_mtx)
     std::string name;                                // MSG_NAME, with every ping (g_msg_mtx)
+    std::atomic<uint32_t> hands_off{0};              // the short one, with nothing but the clock: from then on the hands do nothing any more
     std::atomic<uint16_t> climb_on{0xFFFF};          // MSG_CLIMB: the ladder this one is on, 10 times a second
     std::atomic<uint64_t> climb_at{0};
 };
@@ -3735,6 +3735,8 @@ static void msg_handle(int from, uint8_t type, const uint8_t* body, size_t n) { 
         stills_begin({body, body + n});
     } else if (type == MSG_CLIMB && n >= 2) {
         other.climb_on = *(const uint16_t*)body, other.climb_at = GetTickCount64();
+    } else if (type == MSG_HANDS && n == 4) {
+        other.hands_off = *(const uint32_t*)body;
     } else if (type == MSG_HANDS && n >= sizeof(Hands)) {
         std::lock_guard<std::mutex> lk(g_msg_mtx);
         Hands h;
@@ -7537,18 +7539,45 @@ static void go_along(const std::string& name, uint8_t* a) {
     const float *p = (float*)(me + 0xF0), *q = (float*)(o + 0xF0);
     if (hypotf(p[0] - q[0], p[2] - q[2]) > 10 || fabsf(p[1] - q[1]) > 10) go_to(side);
 }
+// Does "Enter" of this zone switch that block on, however late? Through logic, the ends of actions and signals.
+static bool zone_leads(uint8_t* zone, uint8_t* to) {  // g_act_mtx held
+    std::vector<uint8_t*> all = {zone};
+    const auto add = [&](uint8_t* b) { if (std::find(all.begin(), all.end(), b) == all.end()) all.push_back(b); };
+    for (size_t i = 0; i < all.size(); ++i) {
+        if (block_name(all[i]) == kSignal)
+            if (auto it = g_listen.find(block_text(all[i], 0x38)); it != g_listen.end()) for (auto& l : it->second) add(l.second);
+        for (auto& [c, name] : block_outputs(all[i])) {
+            if (!i && c != zone + 0x20) continue;
+            int n;
+            uint8_t*** pins = pins_of(c, &n);
+            for (int j = 0; j < n; ++j) {
+                uint8_t* next = pins[j] && !pin_is_ref(pins[j]) ? pins[j][0] : nullptr;
+                if (next == to && pin_does(pins[j], 1)) return true;
+                if (next && block_name(next).rfind("triggers/", 0) != 0) add(next);
+            }
+        }
+    }
+    return false;
+}
 // A wall that closes behind whoever set off a zone stays open in the others' games until they have come into that zone as well. It is a flag on each
 // game's own copy of the wall (+0x200, bit 16) and stops the player of that game.
 static int wall_waits(uint8_t* a, bool on, const ActKey& k) {  // host: in whose games, a bit for each player
-    Fired f;
+    uint8_t* zone = nullptr;
+    int came = 0;
     {
         std::lock_guard<std::mutex> lk(g_act_mtx);
         std::erase_if(g_walls, [&](Wall& w) { return w.block == a; });
-        f = g_fired;
+        if (!on || !engine_hosting() || !g_partner_here || !partner_entity()) return 0;
+        uint64_t at = 0;  // the last zone that leads there. It may have been a while: the hospital door of l01 also waits for its guard
+        for (auto& [t, v] : g_visits) if (v.at > at && class_of(t) == 0xBBB090 && zone_leads(t, a)) zone = t, came = v.came, at = v.at;
+        if (!zone && g_fired.trigger && GetTickCount64() - g_fired.at <= 300) zone = g_fired.trigger, came = 1 << g_fired.by;
     }
-    const int open = on && engine_hosting() && g_partner_here && partner_entity() && f.trigger && GetTickCount64() - f.at <= 300 ? away(f.trigger, f.by, nullptr) : 0;
+    if (!zone) return 0;
+    int here = 0, all = 0;
+    for (int s = 0; s < kSlots; ++s) if (uint8_t* e = body_of(s)) all |= 1 << s, here |= (there(zone, e, nullptr) ? 1 : 0) << s;
+    const int open = all & ~(here ? here : came);
     std::lock_guard<std::mutex> lk(g_act_mtx);
-    for (int s = 0; s < kSlots; ++s) if (open >> s & 1) g_walls.push_back({a, f.trigger, s, k, GetTickCount64() + 5000});
+    for (int s = 0; s < kSlots; ++s) if (open >> s & 1) g_walls.push_back({a, zone, s, k, came >> s & 1 ? 0 : GetTickCount64() + 5000});  // who was in there already is further on by now, or knows the way
     return open;
 }
 static void walls_in_save(bool open) {  // the save holds no word about the one who is not through yet, and both may begin in front of the wall: it keeps it open
@@ -8566,6 +8595,7 @@ static void hands_tell() {  // every frame, game thread
     using namespace DirectX;
     using namespace DirectX::PackedVector;
     static uint64_t next = 0;
+    static int off = 0;  // so many times left to say that the hands are off
     static uint8_t* motions = nullptr;
     static int count = 0;
     static limbs::Body body;
@@ -8590,7 +8620,12 @@ static void hands_tell() {  // every frame, game thread
         const float* cam = (const float*)((uint8_t*)GetModuleHandleA(nullptr) + 0xFC1170);  // position, ahead, up: 4 floats each
         const XMVECTOR ahead = XMVectorSet(cam[4], cam[5], cam[6], 0), up = XMVectorSet(cam[8], cam[9], cam[10], 0);
         world.r[0] = XMVector3Cross(up, ahead), world.r[1] = up, world.r[2] = ahead, world.r[3] = XMVectorSet(cam[0], cam[1], cam[2], 1);
-    } else return;
+    } else {
+        const uint32_t clock = game_clock();
+        if (off) --off, next = GetTickCount64() + 30, engine_msg_send(MSG_HANDS, &clock, sizeof(clock));
+        return;
+    }
+    off = 3;  // one can get lost
     next = GetTickCount64() + 30;
     if (b.motions != motions || b.count != count) motions = b.motions, count = b.count, known = bone_numbers(b, false, &body);
     if (!known) return;
@@ -8606,14 +8641,22 @@ static void hands_tell() {  // every frame, game thread
     const auto pack = [](int16_t* out, FXMVECTOR q) { XMSHORTN4 v; XMStoreShortN4(&v, q); memcpy(out, &v, 8); };
     const auto mm = [](int16_t* out, FXMVECTOR v) { for (int i = 0; i < 3; ++i) out[i] = (int16_t)lrintf((std::clamp)(XMVectorGetByIndex(v, i), -32.f, 32.f) * 1000); };
     Hands h = {game_clock(), on ? *(uint16_t*)(on + 0x108) : what};
-    const At neck = bone(body.neck);
-    XMStoreFloat3((XMFLOAT3*)h.neck, neck.at);
+    XMVECTOR neck = bone(body.neck).at;
+    if (on) {  // the first-person shoulders are 9 cm ahead of the neck, a body's are beside it: it stands so that the shoulders are where they should be
+        const XMVECTOR up = XMVector3Normalize(XMVector3TransformNormal(g_XMIdentityR1, to));
+        const XMVECTOR way = XMVectorSubtract(XMVectorScale(XMVectorAdd(bone(body.arm[0].upper).at, bone(body.arm[1].upper).at), 0.5f), neck);
+        neck = XMVectorAdd(neck, XMVectorSubtract(way, XMVectorScale(up, XMVectorGetX(XMVector3Dot(way, up)))));
+    }
+    XMStoreFloat3((XMFLOAT3*)h.neck, neck);
     pack(h.view, turn);
     for (int i = 0; i < 2; ++i) {
         const limbs::Arm& a = body.arm[i];
-        const At hand = bone(a.hand);
-        mm(h.arm[i].hand, XMVectorSubtract(hand.at, neck.at));
-        mm(h.arm[i].elbow, XMVectorSubtract(bone(a.fore).at, neck.at));
+        const At hand = bone(a.hand), fore = bone(a.fore);
+        mm(h.arm[i].hand, XMVectorSubtract(hand.at, neck));
+        // The side the elbow is on, from the axis it bends around. Its place does not tell it when the arm is nearly straight, and the other body's shoulders are not
+        // quite where these are: the forearm rolled by up to 170 degrees against the hand. So the point is 2 m out
+        const XMVECTOR side = XMVector3Normalize(XMVector3Cross(XMVectorSubtract(hand.at, bone(a.upper).at), XMVector3Rotate(g_XMIdentityR1, fore.turn)));
+        mm(h.arm[i].elbow, XMVectorSubtract(XMVectorAdd(fore.at, XMVectorScale(side, 2)), neck));
         pack(h.arm[i].turn, hand.turn);
         XMVECTOR before = hand.turn;
         for (int k = 0; k < 15; ++k) {
@@ -8639,6 +8682,9 @@ static Held held_from(const Hands& h) {
     for (int i = 0; i < 2; ++i) {
         limbs::Hold& a = r.pose.arm[i];
         a.hand = at(h.arm[i].hand), a.elbow = at(h.arm[i].elbow), a.turn = turn(h.arm[i].turn);
+        XMFLOAT3 seen;
+        XMStoreFloat3(&seen, XMVector3InverseRotate(XMVectorSet(h.arm[i].hand[0] / 1000.f, h.arm[i].hand[1] / 1000.f, h.arm[i].hand[2] / 1000.f, 0), XMLoadFloat4(&r.pose.view)));
+        a.seen = limbs::in_view(seen);
         for (int k = 0; k < 15; ++k) {
             const float x = h.arm[i].finger[k][0] / 127.f, y = h.arm[i].finger[k][1] / 127.f, z = h.arm[i].finger[k][2] / 127.f;
             XMStoreFloat4(&a.finger[k], XMQuaternionNormalize(XMVectorSet(x, y, z, sqrtf((std::max)(0.f, 1 - x * x - y * y - z * z)))));
@@ -8648,10 +8694,19 @@ static Held held_from(const Hands& h) {
 }
 static std::mutex g_hands_mtx;  // the bones are worked out on worker threads
 struct Shown {                  // the hands of another player's body
-    uint8_t* bones = nullptr; bool hold = false, climb = false; uint32_t clock = 0; limbs::Body body; limbs::Pose pose; limbs::Ladder ladder; limbs::State state;  // g_hands_mtx
+    uint8_t* bones = nullptr;   // g_hands_mtx, down to the state
+    bool hold = false, climb = false, rest = false, nod = false;
+    float down = 0, is = 0;     // how far down its player looks, and how far down the motion has the head
+    uint32_t clock = 0;
+    limbs::Body body;
+    limbs::Pose pose;
+    limbs::Ladder ladder;
+    limbs::State state;
+    DirectX::XMFLOAT4X4 stood = {};        // its axes a frame ago
     std::atomic<uint8_t*> posed{nullptr};  // its bones, while it is in such a pose
     uint8_t* pumps = nullptr;   // its inventory, while it has the charger out
     uint8_t in_hand = 22;       // the state it got meanwhile
+    uint64_t hangs = 0, said = 0;  // since when its head hangs, and when the log heard of it
 };
 static Shown g_shown[kSlots];   // by slot
 // RVA 0x25DB20 (inventory of the other player's body, state): the lowest 5 bits are the slot in hand, 22 = none. The other game tells the charger's slot only for
@@ -8687,6 +8742,23 @@ static void show_charger(Shown& o, uint8_t* body, bool on, const limbs::Body& bo
     for (int i = 0; i < *(uint16_t*)(body + 0x15A); ++i)
         if (uint8_t* thing = entity_child(body, i); thing && class_of(thing) == kChargerClass) charger_on(thing, on ? bones.arm[1].hand : 0xFFFF);
 }
+// shortcut: a friend saw a head hang on the chest though its player looked ahead, and the reason is not known. This line goes when a log has shown it
+static void head_hangs(Shown& o, const Bones& b, const uint8_t* mind) {
+    const float down = o.down, is = o.is;
+    uint64_t &since = o.hangs, &said = o.said;
+    const uint64_t now = GetTickCount64();
+    if (is < 0.55f + 0.3f * down) { since = 0; return; }
+    if (!since) since = now;
+    if (now - since < 1000 || (said && now - said < 60000)) return;
+    said = now;
+    char t[160];
+    snprintf(t, sizeof(t), "engine: partner's head hangs %.0f degrees, its player looks %.0f down: look %02X %02X %02X, inputs", is * 57.3f, down * 57.3f, mind[0x170A], mind[0x170B], mind[0x87A]);
+    std::string s = t;
+    const uint8_t* in = *(uint8_t**)(*(uint8_t**)(b.animator + 0x30) + 0x100);
+    for (int i = 0; i < *(uint16_t*)(b.motions + 0x9B2); ++i, in += 0x20)
+        if (in[0x18] == 4 && *(float*)in != 0) snprintf(t, sizeof(t), " %d=%.2f", i, *(float*)in), s += t;
+    LOG_WARN(s);
+}
 static void hands_show(int side) {  // every frame, game thread
     using namespace DirectX;
     struct Told { std::vector<Held> got; uint64_t came = 0; int lead = kNoLead; uint8_t* motions = nullptr; int count = 0; limbs::Body body; bool known = false; };
@@ -8705,19 +8777,28 @@ static void hands_show(int side) {  // every frame, game thread
         if (got.empty() || (int)(h.clock - got.back().clock) > 0) got.push_back(held_from(h));
         if (got.size() > 12) got.erase(got.begin());
     }
-    const bool climb = now - other.climb_at < 400, hold = !climb && now - came < 300 && !got.empty();
-    if (!hold && !climb && !shown.posed && !shown.pumps) return;
+    const int at = (int)(game_clock() + lead - 60);  // 60 ms behind, between two messages
+    const uint32_t off = other.hands_off;
+    const bool climb = now - other.climb_at < 400, hold = !climb && now - came < 300 && !got.empty() && !(off && (int)(off - got.back().clock) > 0 && at - (int)off >= 0);
     uint8_t* e = body_of(side);
+    const bool stands = !climb && is_player(e) && *(float*)(e + 0x308) > 0 && !parent_of(e) && g_down.load().who != side;
+    // Crouched with nothing in hand: the motions hold a gun that is not there
+    const uint8_t *inv = stands && !hold && *(uint32_t*)(e + 0x1348) & 0x10 ? *(uint8_t**)(e + 0xB70) : nullptr, *mind = stands ? *(uint8_t**)(e + 0xA38) : nullptr;
+    const bool rest = inv && (inv[8] & 31) == 22 && !shown.pumps, nod = mind && (!mind[0x170B] || rest);  // the motions at ease bend the head by a third of its player's look
+    if (!hold && !climb && !rest && !nod && !shown.posed && !shown.pumps) return;
     if (const bool pumps = known && hold && got.back().on == kCharger; is_player(e) && (pumps || shown.pumps)) show_charger(shown, e, pumps, body);
     Bones b;
-    if (!e || (now - came > 2000 && now - other.climb_at > 2000) || !bones_of(e, &b) || !b.animator || *(uint8_t**)b.animator != (uint8_t*)GetModuleHandleA(nullptr) + 0xE4FF00) {
+    if (!e || (!rest && !nod && !shown.rest && !shown.nod && now - came > 2000 && now - other.climb_at > 2000) || !bones_of(e, &b) || !b.animator ||
+        *(uint8_t**)b.animator != (uint8_t*)GetModuleHandleA(nullptr) + 0xE4FF00) {
         shown.posed = nullptr;
         return;
     }
     if (b.motions != motions || b.count != count) motions = b.motions, count = b.count, known = bone_numbers(b, true, &body);
     const auto begin = [&](limbs::Ladder* on) {  // g_hands_mtx is held
         if (shown.bones != b.animator + 0x2880 || !shown.posed) shown.state = {}, shown.clock = game_clock();
-        shown.bones = b.animator + 0x2880, shown.hold = !on, shown.climb = on, shown.body = body;
+        shown.bones = b.animator + 0x2880, shown.hold = hold || rest, shown.climb = on, shown.nod = nod, shown.body = body;
+        if (hold || rest) shown.rest = rest;  // else it goes on until the hands are off
+        if (nod) shown.down = *(float*)(e + 0x650);
         if (on) shown.ladder = *on;
         shown.posed = shown.bones;
     };
@@ -8733,13 +8814,13 @@ static void hands_show(int side) {  // every frame, game thread
         return;
     }
     if (!known || !hold) {
-        if (!known) shown.posed = nullptr;
         std::lock_guard<std::mutex> lk(g_hands_mtx);
-        shown.hold = shown.climb = false;
+        if (!known) shown.posed = nullptr;
+        else if (rest || nod) begin(nullptr);
+        else shown.hold = shown.climb = shown.nod = false;
+        if (known && nod && !rest && shown.state.nod >= 1) head_hangs(shown, b, mind);
         return;
     }
-    // 60 ms behind, between two messages
-    const int at = (int)(game_clock() + lead - 60);
     size_t i = 0;
     while (i + 1 < got.size() && (int)(got[i + 1].clock - at) <= 0) ++i;
     limbs::Pose p = got[i].pose;
@@ -8762,6 +8843,10 @@ static void hands_show(int side) {  // every frame, game thread
     }
     std::lock_guard<std::mutex> lk(g_hands_mtx);
     begin(nullptr);
+    if (limbs::State& s = shown.state; p.place && s.place > 0)
+        XMStoreFloat4x4(&s.moved, XMMatrixMultiply(XMLoadFloat4x4(&s.moved), XMMatrixMultiply(XMLoadFloat4x4(&shown.stood), XMMatrixInverse(nullptr, place_of(e)))));
+    XMStoreFloat4x4(&shown.stood, place_of(e));
+    for (int i = 0; i < 2; ++i) if (!p.arm[i].seen) p.arm[i] = shown.pose.arm[i], p.arm[i].seen = false;  // it lets go where it was seen last
     shown.pose = p;
 }
 // RVA 0x7F8EF0 (.., bones in their parents' axes, 0x30 bytes each, u32 how many, ..): the last step of a body's pose (feet on the ground) before the tree is worked out.
@@ -8777,8 +8862,11 @@ static uint64_t __fastcall pose_end_hook(void* a, uint8_t* bones, uint32_t each,
     const float dt = (std::clamp)((int)(game_clock() - h.clock), 0, 100) / 1000.f;
     h.clock = game_clock();
     h.state.climb = (std::clamp)(h.state.climb + (h.climb ? dt : -dt) * 4, 0.f, 1.f);
-    if (limbs::tick(h.state, h.hold, h.pose.place, dt)) limbs::apply((limbs::Local*)bones, h.body, h.pose, h.state, dt);
-    else if (!h.hold && !h.climb && h.state.climb <= 0) h.posed = nullptr;
+    h.state.nod = (std::clamp)(h.state.nod + (h.nod ? dt : -dt) * 3, 0.f, 1.f);
+    if (h.state.nod > 0) h.is = limbs::nod((limbs::Local*)bones, h.body, h.state, h.down, dt);
+    if (h.rest) h.pose = limbs::rest((limbs::Local*)bones, h.body);
+    if (limbs::tick(h.state, h.hold, h.pose, dt)) limbs::apply((limbs::Local*)bones, h.body, h.pose, h.state, dt);
+    else if (!h.hold && !h.climb && !h.nod && h.state.climb <= 0 && h.state.nod <= 0) h.posed = nullptr;
     if (h.state.climb > 0) limbs::climb((limbs::Local*)bones, h.body, h.ladder, limbs::smooth(h.state.climb));
     return r;
 }

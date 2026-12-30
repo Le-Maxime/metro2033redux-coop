@@ -48,8 +48,8 @@
 - **Loading in step**: both games stand still until both have loaded the level, then start within about 0.3 s of each other. When one
   of you pauses, both games stand still.
 - **Joining late**: who comes later gets the scene that is running and the world as the host has it, down to the lamps that are switched off.
-- **Friends see what you play**, with nothing to set up: Discord and Steam show the level and how many of two are in. F7, SETTINGS
-  switches each of the two off.
+- **Friends see what you play**, with nothing to set up: Discord and Steam or Epic Games show the level and how many of two are in.
+  F7, SETTINGS switches each of them off.
 
 **One story, two players in it**
 
@@ -80,6 +80,14 @@
 - **Handcar, railcar, trolley, trains and lifts** move in step, with both of you on them. Where the story has one seat for its player, as on the handcar, each of
   you has it in your own game and does not see the other one there.
 - **The surroundings react to both**: tin cans, glass, insects, bats, lianas, rope traps, falling floors and webs that want a lighter.
+
+**The game itself, also when you play alone**
+
+- **Borderless**, a window or full screen: F7, SETTINGS switches while the game runs, and Alt+Enter goes to a window and back. The game has no borderless
+  mode of its own, and it shrinks a window as big as the screen.
+- **Raw mouse**: the view turns exactly as far as you move the mouse, also with one that reports 8000 times a second. It can be switched off.
+- **Hotkeys work**: Alt+Tab, the volume keys, the talk key of a voice chat and other programs' hotkeys. The game swallows them.
+- Full screen keeps the refresh rate of your screen with vertical sync on, instead of 60 Hz.
 
 ## When one of you dies
 
@@ -160,11 +168,11 @@ Steam's DRM alone: the game starts from Steam as always, and the mod begins once
 ## How it is tested
 
 With two copies of the game on one PC and a stand-in for Steam that follows Steam's documentation. Scripts start both copies, steer both
-players and compare the two games: who stands where, what everybody does, carries and hears. Two people on two PCs have played it once,
-for a few minutes: invite, join and loading over Steam worked, and what they saw wrong is fixed since.
+players and compare the two games: who stands where, what everybody does, carries and hears. Two people on two PCs have played it over
+Steam twice, 21 minutes the last time, from the prologue to the exhibition: no error, no lost connection, and what they saw wrong is fixed since.
 
-v0.5.1 went through the whole round, all 27 levels included. Epic Games' version was tried as host and as guest, with the program from Epic's store
-in a copy of the game and without its launcher.
+v0.5.5 went through the whole round, all 27 levels included. Epic Games' version was tried as host and as guest, with the program from Epic's store
+in a copy of the game, and started once from its launcher.
 
 **Something went wrong?** Open an [issue](https://github.com/realblastex/metro2033redux-coop/issues/new/choose): the level, who hosted, what
 happened, and the logs of both players from the folder `metro_coop`. Look through the logs first: they hold folder names of your PC and your

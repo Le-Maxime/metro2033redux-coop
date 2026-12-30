@@ -1,6 +1,6 @@
-// What friends see in Discord and Steam: the level, alone or co-op, how many of two. Discord's app listens on a pipe inside
-// this PC and takes JSON (github.com/discord/discord-rpc, documentation/hard-mode.md), so there is no library to ship and
-// nothing for a player to set up.
+// What friends see in Discord, Steam and Epic Games: the level, alone or co-op, how many of two. Discord's app listens on a pipe
+// inside this PC and takes JSON (github.com/discord/discord-rpc, documentation/hard-mode.md), so there is no library to ship and
+// nothing for a player to set up. Epic's version of the game brings Epic's library along and logs the player in by itself.
 #include "presence.h"
 
 #include <windows.h>
@@ -119,8 +119,70 @@ static void discord_step(const std::string& pipe) {  // once a second
     LOG_INFO("discord: gone");
 }
 
+// The C functions of the EOSSDK-Win64-Shipping.dll that comes with Epic's version.
+struct EpicOptions { int version; const void *first, *second; };
+#define EPIC_API(X) \
+    X(void*, EOS_Platform_GetPresenceInterface, (void* platform)) \
+    X(int, EOS_Presence_CreatePresenceModification, (void* presence, const EpicOptions* account, void** change)) \
+    X(int, EOS_PresenceModification_SetRawRichText, (void* change, const EpicOptions* text)) \
+    X(void, EOS_Presence_SetPresence, (void* presence, const EpicOptions* account_change, void* data, void (*done)(const int* result))) \
+    X(void, EOS_PresenceModification_Release, (void* change)) \
+    X(const char*, EOS_EResult_ToString, (int result))
+#define X(ret, name, args) static ret(*name) args;
+EPIC_API(X)
+#undef X
+
+static void epic_result(const int* result) {  // the callback's struct begins with it
+    if (*result) LOG_WARN("epic: friends can't see it: " + std::string(EOS_EResult_ToString(*result)));
+    else LOG_INFO("epic: friends see it");
+}
+static void epic_step(void* platform, void* account) {  // once a second
+    static std::string shown, last;
+    const std::string text = g_show_epic ? presence_text() : "";  // twice the same: a reload goes through the menu for a moment
+    if (text != std::exchange(last, text) || text == shown || (g_show_epic && text.empty())) return;
+    shown = text;
+    LOG_INFO("epic: " + (text.empty() ? "no text" : text));
+    void *presence = EOS_Platform_GetPresenceInterface(platform), *change = nullptr;
+    const EpicOptions who = {1, account}, rich = {1, text.c_str()};
+    int result = EOS_Presence_CreatePresenceModification(presence, &who, &change);
+    if (!result) result = EOS_PresenceModification_SetRawRichText(change, &rich);
+    const EpicOptions set = {1, account, change};
+    if (result) epic_result(&result);
+    else EOS_Presence_SetPresence(presence, &set, nullptr, epic_result);
+    if (change) EOS_PresenceModification_Release(change);
+}
+
+// Epic's library belongs to the thread that runs its tick, once per frame. The game calls that through the store's object, *0xFBD768: +8 which store (2 = Epic), +0x18 the tick.
+// The login is *0xFBD868: +0 = 4 when it is done, +0x10 the account.
+static void (*g_epic_tick)(void* platform);
+static void epic_tick(void* platform) {
+    static uint64_t next = 0;
+    g_epic_tick(platform);
+    const uint8_t* login = *(uint8_t**)((uint8_t*)GetModuleHandleA(nullptr) + 0xFBD868);
+    if (!login || *login != 4 || GetTickCount64() < next) return;
+    next = GetTickCount64() + 1000;
+    epic_step(platform, *(void**)(login + 0x10));
+}
+static bool epic_init() {  // false: too early
+    uint8_t* store = *(uint8_t**)((uint8_t*)GetModuleHandleA(nullptr) + 0xFBD768);
+    if (!store || store[8] != 2) return store;
+    HMODULE dll = GetModuleHandleA("EOSSDK-Win64-Shipping.dll");
+#define X(ret, name, args) if (!(name = (ret(*) args)GetProcAddress(dll, #name))) return LOG_WARN("epic: no " #name), true;
+    EPIC_API(X)
+#undef X
+    g_epic_tick = *(void (**)(void*))(store + 0x18);
+    InterlockedExchangePointer((void**)(store + 0x18), (void*)epic_tick);
+    LOG_INFO("epic: ready");
+    return true;
+}
+
 void presence_init() {
-    std::thread([] { for (;; Sleep(1000)) discord_step("\\\\.\\pipe\\discord-ipc-"); }).detach();
+    std::thread([] {
+        for (bool epic = false;; Sleep(1000)) {
+            if (!epic) epic = epic_init();
+            discord_step("\\\\.\\pipe\\discord-ipc-");
+        }
+    }).detach();
 }
 
 }  // namespace metro_coop
