@@ -792,6 +792,9 @@ static void send_rate_rule(uint8_t* exe) {
     if (!code_patch(exe + 0x6B4D61, "\x48\x83\xC0\x42", "\x48\x83\xC0\x21", 4) ||                    // add rax,66
         !code_patch(exe + 0x6B5929, "\x41\x81\xF8\x80\x00\x00", "\x41\x81\xF8\x00\x04\x00", 6))     // cmp r8d,128
         LOG_ERROR("engine: send rate: bytes differ");
+    // ENet has no more than 32 KB on the way to a player before an answer has to come: throttle * window >> 5. Since its version 1.3.10 it is 64 KB, and the partner has the
+    // host's world of up to 710 KB in about half the time
+    if (!code_patch(exe + 0x93E657, "\x41\xC1\xE8\x05", "\x41\xC1\xE8\x04", 4)) LOG_ERROR("engine: ENet's window: bytes differ");
 }
 
 // A lamp's saved state (RVA 0x31E240) says whether it shines at this moment. One that is asked to but can't yet, like the side
