@@ -1672,6 +1672,10 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                     LOG_INFO("engine: level ready sent");
                     continue;
                 }
+                if (c.rfind("@say ", 0) == 0) {
+                    coop_say(c.substr(5));
+                    continue;
+                }
                 if (c == "@awake") {  // no picture and no level without the focus (FINDINGS 10.3): tell the engine that its window is in front, until it really is
                     uint8_t* base = (uint8_t*)GetModuleHandleA(nullptr);
                     if (!base[0xFBDF54] && base[0xFBDF55] && g_game_hwnd && !IsIconic(g_game_hwnd)) {
@@ -3425,7 +3429,7 @@ static const uint8_t kMsgMagic[4] = {0xFE, 'M', 'C', '1'};
 struct ActKey { uint16_t owner, count, index, pad; uint32_t cls; };  // a script block; cls = vtable RVA
 enum : uint8_t { MSG_PING = 1, MSG_PONG = 2, MSG_ACT = 3, MSG_LEVEL = 4, MSG_STATE = 5, MSG_DIED = 6, MSG_REPLAY = 7, MSG_BYE = 8, MSG_KEY = 9, MSG_GUNS = 10,
                  MSG_OWN = 11, MSG_LINK = 12, MSG_WAIT = 13, MSG_GIVE = 14, MSG_SHOT = 15, MSG_MOTION = 16, MSG_POSE = 17, MSG_FALL = 18, MSG_ROUNDS = 19,
-                 MSG_RIDE = 20, MSG_DIE = 21, MSG_BURN = 22, MSG_PUT = 23, MSG_TAKE = 24, MSG_RAIL = 25, MSG_HANDS = 26, MSG_LOOT = 27, MSG_CLIMB = 28, MSG_STILL = 29, MSG_DOWN = 30, MSG_NAME = 31, MSG_NEXT = 33 };
+                 MSG_RIDE = 20, MSG_DIE = 21, MSG_BURN = 22, MSG_PUT = 23, MSG_TAKE = 24, MSG_RAIL = 25, MSG_HANDS = 26, MSG_LOOT = 27, MSG_CLIMB = 28, MSG_STILL = 29, MSG_DOWN = 30, MSG_NAME = 31, MSG_CHAT = 32, MSG_NEXT = 33 };
 #pragma pack(push, 1)
 struct Give { uint16_t what, times; uint8_t flag; uint64_t item; };  // MSG_GIVE, see give_hook; 0 times: a gun is sold
 struct Shot { uint16_t gun, left; float at[3], dir[3], spread; };  // MSG_SHOT, see bullet_hook; at, dir: in the axes of what the gun stands on (gun_base); left = rounds
@@ -3464,6 +3468,7 @@ static uint64_t g_ride_ms = 0;
 static std::vector<Hands> g_hands_in;                // MSG_HANDS, not looked at yet (g_msg_mtx)
 static std::atomic<uint32_t> g_hands_off{0};         // the short one, with nothing but the clock: from then on the hands do nothing any more
 static std::string g_partner_name;                   // MSG_NAME, with every ping (g_msg_mtx)
+static std::vector<ChatLine> g_chat;                 // for the UI (g_msg_mtx)
 static std::atomic<uint16_t> g_climb_on{0xFFFF};     // MSG_CLIMB: the ladder the other player is on, 10 times a second
 static std::atomic<uint64_t> g_climb_at{0};
 static bool in_the_air() { return g_other_falls || GetTickCount64() - g_climb_at < 400; }  // the other player falls, or hangs on a ladder
@@ -3560,6 +3565,11 @@ static void msg_handle(void* peer, const uint8_t* p, size_t len) {
     } else if (type == MSG_NEXT && local_slot() >= 1) {
         const std::string level((const char*)body, n);
         if (level.rfind("2033\\", 0) == 0 && ui_level_known(level.substr(5))) engine_exec("@ahead " + level);
+    } else if (type == MSG_CHAT) {
+        const std::string line((const char*)body, n);
+        LOG_INFO("chat: a line of " + std::to_string(n) + " bytes from the partner");  // not what it says: players send their logs around
+        std::lock_guard<std::mutex> lk(g_msg_mtx);
+        if (n && lan_text_ok(line, kChatBytes) && g_chat.size() < 32) g_chat.push_back({false, line});
     } else if (type == MSG_BYE) {
         if (ui_end_video().empty()) coop_notice("The host ended the session.");  // else the story is over for both
         coop_run("@leave");
@@ -10171,6 +10181,16 @@ void coop_notice(const std::string& text) {
     LOG_INFO("notice: " + text);
     if (g_notices.size() < 16) g_notices.push_back(text);
 }
+void coop_say(const std::string& text) {
+    engine_msg_send(MSG_CHAT, text.data(), text.size());
+    std::lock_guard<std::mutex> lk(g_msg_mtx);
+    g_chat.push_back({true, text});
+}
+std::vector<ChatLine> coop_take_chat() {
+    std::lock_guard<std::mutex> lk(g_msg_mtx);
+    return std::exchange(g_chat, {});
+}
+
 std::vector<std::string> coop_take_notices() {
     std::lock_guard<std::mutex> lk(g_status_mtx);
     return std::exchange(g_notices, {});

@@ -53,6 +53,7 @@ static void check() {
     // the name above the partner's head comes from the other game
     assert(lan_name_ok("") && lan_name_ok("Artyom") && lan_name_ok(std::string(31, 'a')) && lan_name_ok("\xC3\x89va"));
     for (const std::string& bad : {std::string(32, 'a'), std::string("a\nb"), std::string("\xE9"), std::string("a\0b", 3)}) assert(!lan_name_ok(bad));
+    assert(lan_text_ok(std::string(kChatBytes, 'a'), kChatBytes) && !lan_text_ok(std::string(kChatBytes + 1, 'a'), kChatBytes));  // the chat's too
 
     assert(epic_name(L"\"E:\\Epic Games\\metro.exe\" -AUTH_TYPE=exchangecode -epicusername=\"Artyom \u00C9va\" -epicuserid=1") == "Artyom \xC3\x89va");
     assert(epic_name(L"metro.exe -epicusername=Artyom -epiclocale=en") == "Artyom" && epic_name(L"metro.exe -epicusername=").empty() && epic_name(L"metro.exe").empty());

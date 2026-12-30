@@ -108,7 +108,8 @@ std::string lan_player_name() {
     set_text(name, player_name());
     return name;
 }
-bool lan_name_ok(const std::string& name) { return name.size() < 32 && strlen(name.c_str()) == name.size() && text_ok(name.c_str(), name.size() + 1); }
+bool lan_text_ok(const std::string& text, size_t bytes) { return text.size() <= bytes && strlen(text.c_str()) == text.size() && text_ok(text.c_str(), text.size() + 1); }
+bool lan_name_ok(const std::string& name) { return lan_text_ok(name, 31); }
 
 static SOCKET open_socket(uint16_t port) {
     SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
