@@ -55,7 +55,7 @@ static Config load_config(const std::string& path) {
         // [coop] lets the launcher use Get/WritePrivateProfileString; load_config skips the section line (no '=')
         out << "[coop]\n; Metro 2033 Redux co-op - docs/DEVELOPING.md in the repository explains the settings\n"
                "exec_on_start = \nexec_delay_s = 5\nkeep_active = true\nengine_bind_port = 0\n"
-               "join_address = \nmode = \nmenu_key = F7\nplayer_name = \ndiscord_status = true\nsteam_status = true\nrevive = false\n";
+               "join_address = \nmode = \nmenu_key = F7\nplayer_name = \ndiscord_status = true\nsteam_status = true\nepic_status = true\nrevive = false\n";
         return c;
     }
     for (std::string line; std::getline(in, line);) {

@@ -81,7 +81,8 @@ What your friends see
 - Discord shows the level, co-op or single player, and how many of two are in, while it runs on your PC. There is nothing to
   set up.
 - Steam shows the same when a friend looks at "View game info". The two of you stand together in the friends list.
-- You don't want that? F7, SETTINGS switches each of the two off. Discord may still show the game by itself; that is a matter of
+- Epic Games shows the same to your friends there, if you have the game from Epic.
+- You don't want that? F7, SETTINGS switches each of them off. Discord may still show the game by itself; that is a matter of
   Discord's own settings.
 
 Saves
@@ -108,7 +109,7 @@ Settings (metro_coop.ini in the metro_coop folder)
 - menu_key: F1 to F12 (not F10), if F7 does not suit you.
 - player_name: the name above your head in your partner's game, and in the list of games on the local network. Empty = your name
   in Steam or Epic Games.
-- discord_status, steam_status: true or false, the same as F7, SETTINGS.
+- discord_status, steam_status, epic_status: true or false, the same as F7, SETTINGS.
 - revive: true or false, the same as IF ONE DIES in the menu. Only the host's counts.
 - fps_limit: frames per second at most, for example 60. 0 = no limit. Try it when the graphics card gets too hot or the driver
   resets: in a window the game's own vertical sync does nothing.

@@ -36,7 +36,7 @@ target_link_libraries(steam_mock PRIVATE ws2_32)
 add_executable(steam_test EXCLUDE_FROM_ALL tests/steam_test.cpp src/logger.cpp)
 target_link_libraries(steam_test PRIVATE minhook ws2_32)
 
-# Self-check of what Discord gets: build it, then run build\Release\presence_test.exe
+# Self-check of what Discord and Epic Games get: build it, then run build\Release\presence_test.exe
 add_executable(presence_test EXCLUDE_FROM_ALL tests/presence_test.cpp src/logger.cpp)
 
 # Self-check of the pose that the other player's hands get: build it, then run build\Release\limbs_test.exe

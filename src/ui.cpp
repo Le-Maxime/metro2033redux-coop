@@ -712,23 +712,26 @@ static const char* phase_text(const CoopStatus& st) {
 static void page_settings() {
     begin_page("SETTINGS");
     note("SHOW FRIENDS WHAT YOU PLAY", true);
-    const bool steam = g_sel == g_row + 1;
+    const bool store = g_sel == g_row + 1, epic = GetModuleHandleA("EOSSDK-Win64-Shipping.dll");
     const auto toggle = [](const char* label, const char* key, std::atomic<bool>& on) {
         if (!row(label, on ? "ON" : "OFF")) return;
         on = !on;
         WritePrivateProfileStringA("coop", key, on ? "true" : "false", g_ini.c_str());
     };
     toggle("DISCORD", "discord_status", g_show_discord);
-    toggle("STEAM", "steam_status", g_show_steam);
+    if (epic) toggle("EPIC GAMES", "epic_status", g_show_epic);
+    else toggle("STEAM", "steam_status", g_show_steam);
     if (end_page("CHANGE", "BACK")) go(P_MAIN);
 
-    detail(steam ? "STEAM" : "DISCORD");
-    para(steam ? "Friends who open \"View game info\" see your level, co-op or single player, and how many of two are in. The two of you stand together in the friends list."
-               : "Your profile shows your level, co-op or single player, how many of two are in, and how long you have been playing.");
-    if (!(steam ? g_show_steam : g_show_discord)) para(steam ? "Off: friends only see which game you play." : "Off: the mod tells Discord nothing. Discord may still show the game by itself.");
+    detail(!store ? "DISCORD" : epic ? "EPIC GAMES" : "STEAM");
+    para(!store ? "Your profile shows your level, co-op or single player, how many of two are in, and how long you have been playing."
+         : epic ? "Your friends on Epic Games see your level, co-op or single player, and how many of two are in."
+                : "Friends who open \"View game info\" see your level, co-op or single player, and how many of two are in. The two of you stand together in the friends list.");
+    if (!(!store ? g_show_discord : epic ? g_show_epic : g_show_steam))
+        para(store ? "Off: friends only see which game you play." : "Off: the mod tells Discord nothing. Discord may still show the game by itself.");
     else if (const std::string now = presence_text(); !now.empty()) para("Now: " + now);
 }
-constexpr char kAboutSettings[] = "Choose whether Discord and Steam show your friends what you play.";
+constexpr char kAboutSettings[] = "Choose whether Discord and Steam or Epic Games show your friends what you play.";
 
 // What happens when one of the two dies is the host's choice. The ini keeps it.
 static const char* rule_name(bool revive) { return revive ? "REVIVE" : "CHECKPOINT"; }
@@ -1515,7 +1518,7 @@ void ui_init(const std::string& ini) {
         g_menu_key = n <= 9 ? K_F1 + n - 1 : n == 11 ? K_F11 : K_F12;
         g_menu_key_name = "F" + std::to_string(n);
     }
-    for (auto [name, on] : {std::pair{"discord_status", &g_show_discord}, std::pair{"steam_status", &g_show_steam}}) {
+    for (auto [name, on] : {std::pair{"discord_status", &g_show_discord}, std::pair{"steam_status", &g_show_steam}, std::pair{"epic_status", &g_show_epic}}) {
         char v[8] = {};
         GetPrivateProfileStringA("coop", name, "true", v, sizeof(v), ini.c_str());
         *on = _stricmp(v, "false") != 0;
