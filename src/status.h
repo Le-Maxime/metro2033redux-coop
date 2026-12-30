@@ -48,5 +48,6 @@ std::vector<std::string> coop_take_notices();
 // "@lobby" (before the level load: phase Waiting with players = 1 from the level's start until the partner is in),
 // "@nowait" (end Waiting: go on without the other player), "@tohost", "gameload <save>", "disconnect;server;map 2033\\l04_riga" (dllmain.cpp).
 void coop_run(const std::string& commands);
+bool coop_passing_title();  // "@pass_title" presses keys for the game right now, an open menu has to let them through
 
 }  // namespace metro_coop

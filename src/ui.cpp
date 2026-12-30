@@ -177,9 +177,6 @@ static struct MenuInput {
     virtual uint32_t wants_repeat(uint32_t, uint32_t) { return 0; }
 } g_receiver;
 
-// Joining from the title screen: "@pass_title" presses keys for the game, an open menu must let them through.
-static bool passing_title() { return (g_joining || g_lobby_joins) && !engine_level_starts(); }
-
 struct Press { uint32_t key, ms; uint64_t from, until; };  // until: 0 = not pressed yet
 static std::vector<Press> g_presses;
 void ui_press_key(uint32_t key, uint32_t ms, uint32_t delay_ms) {
@@ -227,7 +224,7 @@ static uint64_t __fastcall update_hook(uint8_t* input, uint8_t* idle) {
             else if (now >= p.until) { changes.push_back({p.key, 0}); p.key = 0; }
         }
         std::erase_if(g_presses, [](const Press& p) { return !p.key; });
-        menu = g_open && !passing_title();
+        menu = g_open && !coop_passing_title();
     }
     for (auto [key, down] : changes) ((void(__fastcall*)(uint8_t*, uint32_t, uint32_t, uint32_t))(g_exe + kKeyEvent))(input, key, down, 0);
 
@@ -614,6 +611,7 @@ static const Save& checkpoint() {
 
 std::string ui_newest_save() { return newest_save().name; }
 std::string ui_level_name(const std::string& id) { return level_name(id); }
+bool ui_level_known(const std::string& id) { return std::any_of(std::begin(kLevels), std::end(kLevels), [&](auto& l) { return id == l.id; }); }
 
 // The levels a host can start: those the story has reached, looked up every two seconds. When a level ends, the game writes the
 // player's belongings to "2033_<next level>.player" (a co-op game: "2033_coop_<next level>.player"), and its own CHAPTERS menu goes by
@@ -1023,7 +1021,10 @@ static void page_lobby(const CoopStatus& st) {
         if (row("SETTINGS")) go(P_SETTINGS);
         out = row("LEAVE LOBBY");
     } else {
-        if (row(ready ? "I AM NOT READY" : "I AM READY", "", state != SteamLobby::Running)) steam_set_ready(!ready);
+        if (row(ready ? "I AM NOT READY" : "I AM READY", "", state != SteamLobby::Running)) {
+            steam_set_ready(!ready);
+            if (!ready) coop_run("@pass_title");  // so that this game can load the level at the same time as the host's
+        }
         if (row("SETTINGS")) go(P_SETTINGS);
         out = row("LEAVE LOBBY");
     }
@@ -1197,7 +1198,8 @@ static std::string waiting_line(const CoopStatus& st) {
     switch (st.phase) {
         case CoopPhase::Connecting: return "CONNECTING TO " + (!name.empty() ? other : g_join_name.empty() ? "THE HOST" : fit(g_join_name, 24, 260));
         case CoopPhase::Loading:  // the game has its own loading screen; ours is only for players who share the level
-            return (g_session || g_hosting || g_joining) && at<int>(g_exe, kState) != 2 ? "LOADING " + level_name(st.level) : "";
+            if (at<int>(g_exe, kState) == 2) return engine_level_following() ? "WAITING FOR " + other : "";
+            return g_session || g_hosting || g_joining ? "LOADING " + level_name(st.level) : "";
         case CoopPhase::Waiting: return st.partner_paused ? other + " PAUSED THE GAME" : "WAITING FOR " + other;
         case CoopPhase::Menu: return g_hosting && g_pick_level ? "START YOUR LEVEL TO HOST IT" : "";
         default: return "";
@@ -1298,6 +1300,8 @@ static void track_lobby(const CoopStatus& st) {
     if (g_page == P_INVITE && (partner() || (!has_lobby() && last.state != SteamLobby::None))) go(P_MAIN);
     g_lobby_joins = g_lobby.state == SteamLobby::Running && !g_lobby.host;
     if (g_lobby_joins && last.state != SteamLobby::Running && !session()) g_open = false;
+    static bool ahead = false;
+    if (engine_level_following() != ahead && (ahead = !ahead) && !session()) g_open = false;  // the loading screen instead of the lobby
 
     static bool was_ready = false;
     const bool ready = g_lobby.host && partner() && partner()->ready;
@@ -1349,11 +1353,13 @@ static void track(const CoopStatus& st) {
         if (g_page == P_MAIN) g_open = false;
     }
     static int players = 1;
-    if (st.phase == CoopPhase::Hosting || st.phase == CoopPhase::Playing) {
+    static uint64_t loaded = 0;  // at a level change the partner goes and comes back, that is no news
+    if (st.phase == CoopPhase::Loading || (st.phase == CoopPhase::Waiting && players > 1)) loaded = now;
+    if ((st.phase == CoopPhase::Hosting || st.phase == CoopPhase::Playing) && (st.players == players || now - loaded > 5000)) {
         if (st.host && st.players != players && (st.players > players || partner() || !has_lobby()))  // else "... left the lobby" was there already
             g_toasts.push_back({(partner() ? partner()->name : "Player 2") + (st.players > players ? " joined." : " left."), now + 6000});
         players = st.players;
-    } else if (st.phase != CoopPhase::Loading && st.phase != CoopPhase::Waiting) players = 1;
+    } else if (st.phase == CoopPhase::Menu || st.phase == CoopPhase::Level || st.phase == CoopPhase::Connecting) players = 1;
     if (g_hosting) {
         if (st.phase != CoopPhase::Level && st.phase != CoopPhase::Waiting) g_started = now;  // still loading, or the player picks a level in the game's menu
         if (st.host && st.phase != CoopPhase::Waiting) g_toasts.push_back({"You are hosting. Your partner can join now.", now + 8000});
@@ -1398,7 +1404,7 @@ static void draw(const CoopStatus& st, float width, float height) {
         if (address_ok(last)) g_address = last;
     }
     g_ev = EV_NONE;
-    if (passing_title()) g_events.clear();
+    if (coop_passing_title()) g_events.clear();
     if (!g_events.empty()) { g_ev = g_events.front(); g_events.pop_front(); }
     g_x = (g_wide - 2 * kCardW - 22) / 2;
     g_alpha = (std::min)(1.f, (now - opened) / 150.f);

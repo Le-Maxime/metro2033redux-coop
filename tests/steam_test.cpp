@@ -103,6 +103,7 @@ static void play(bool host) {
         wait("nothing to see", [] { return seen("status").empty() && seen("steam_player_group").empty() && seen("steam_player_group_size").empty(); });
         g_show_steam = true;
         g_status.phase = CoopPhase::Loading;
+        g_status.level = "l04_riga";
         wait("Starting", [] { return steam_lobby().state == SteamLobby::Starting; });
         g_status.phase = CoopPhase::Level;  // between the end of the load and hosting
         for (int i = 0; i < 40; ++i) { frame(); Sleep(10); }
@@ -123,7 +124,9 @@ static void play(bool host) {
         assert(!steam_lobby().host && steam_lobby().players.size() == 2 && steam_lobby().players[0].host && !steam_lobby().players[1].ready);
         assert(steam_lobby().pick == "Riga" && steam_lobby().rules == "HARDCORE, SURVIVAL");
         steam_set_ready(true);
+        wait("the level that the host loads", [] { return steam_lobby().level == "l04_riga"; });
         wait("the host's level", [] { return steam_host_runs(); });
+        assert(steam_lobby().level.empty());
         talk(s, 0xF0000001);
         // the host's next invite comes while we play, so the session ends first
         g_status.phase = CoopPhase::Playing;

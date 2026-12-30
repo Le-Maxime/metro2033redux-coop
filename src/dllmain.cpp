@@ -83,6 +83,9 @@ static std::string instance_dir();
 // engine log line contains <text>, default 120 s) and "@skip_video [timeout_s]" (pad A every second until the engine
 // logs "^skip_video") and "@pass_title" (past the intro video and the title screen, if we are not already). Everything
 // else goes to engine_exec (console commands and the other @-commands).
+static std::atomic<bool> g_passing_title{false};  // "@pass_title" is at work
+bool coop_passing_title() { return g_passing_title; }
+
 class ExecRunner {
 public:
     bool host_next = false;  // "@host_next": run "@host" as soon as a story level runs (main loop)
@@ -102,10 +105,10 @@ public:
             }
             return;
         }
-        if (pass_title_) {
+        if (g_passing_title) {
             // The first key at the title screen loads the player's profile (settings, key bindings, saves) and counts as the
             // first level start. "Use" (E) also skips the intro video before it.
-            if (engine_level_starts()) { pass_title_ = false; next_ms_ = now + 1000; }
+            if (engine_level_starts()) { g_passing_title = false; next_ms_ = now + 1000; }
             else if (now >= next_ms_) { engine_exec("@awake"); ui_press_key(0x12, 100); next_ms_ = now + 1500; }
             return;
         }
@@ -174,7 +177,7 @@ public:
             char* end = nullptr;
             if (c == "@host_next") host_next = true;
             else if (c == "@pass_title") {
-                pass_title_ = !engine_level_starts(); next_ms_ = now + 500; if (pass_title_) return;
+                g_passing_title = !engine_level_starts(); next_ms_ = now + 500; if (g_passing_title) return;
                 engine_exec("skip_video");  // the main menu's idle video would cover the loading screen
             }
             else if (c == "@hb") { LOG_INFO("heartbeat: " + engine_stats()); engine_log_acts_again(); }  // tests: state now, not at the next 10 s beat
@@ -193,7 +196,7 @@ public:
         }
     }
 
-    bool idle() const { return pos_ >= cmds_.size() && !wait_deadline_ && !pass_title_; }
+    bool idle() const { return pos_ >= cmds_.size() && !wait_deadline_ && !g_passing_title; }
 
     // runs right after the command in progress (a running @wait / @wait_log finishes first)
     void insert_next(const std::string& c) {
@@ -214,7 +217,7 @@ public:
         pos_ = 0;
         next_ms_ = wait_deadline_ = next_press_ = 0;
         engine_wait_log("");
-        host_next = pass_title_ = false;
+        host_next = g_passing_title = false;
     }
 
 private:
@@ -222,7 +225,6 @@ private:
     std::string cmds_;
     size_t pos_ = 0;
     uint64_t next_ms_, wait_deadline_ = 0, next_press_ = 0;
-    bool pass_title_ = false;
 };
 
 static std::mutex g_run_mtx;
@@ -311,6 +313,7 @@ static DWORD WINAPI main_thread(LPVOID) {
     uint64_t asked = 0;         // client: when it asked last
     bool answered = false;      // client: the host answered that and its level loads
     uint64_t follow_since = 0;  // client: waits for the host's next level
+    uint64_t ahead = 0;         // partner in a Steam lobby: when the host was last seen loading its level
     bool leaving = false;       // "@leave" or "@reload" runs, the session it ends is still there
     // What the player, the menu or a test asks for. What ends the session also drops all that is queued or would bring it back.
     auto run = [&](std::string c) {
@@ -385,13 +388,22 @@ static DWORD WINAPI main_thread(LPVOID) {
             join_until = now + 180000;
             asked = died ? now - 5000 : now;  // it is back within seconds, and one "connect" keeps knocking for 6.4 s
         }
-        // partner in a Steam lobby: the host's level runs, so join it once nothing else is going on here
-        if (steam_host_runs() && !join_until && !in_session && !engine_client_in_session() && !engine_level_following() &&
-            exec.idle() && coop_status().phase != CoopPhase::Loading) {
-            LOG_INFO("the lobby's host plays: joining");
-            cfg.join_address = kSteamHost;
-            join_until = now + 180000;
-            asked = 0;
+        // partner in a Steam lobby: while the host's level loads, load it here as well. Once it runs, join it. Both only when nothing else is going on here
+        if (steam_in_lobby() && !join_until && !in_session && !engine_client_in_session() && exec.idle()) {
+            const SteamLobby lobby = steam_lobby();
+            const bool busy = engine_level_following() || coop_status().phase == CoopPhase::Loading;
+            if (!lobby.host && ui_level_known(lobby.level)) {
+                if (!ahead && !busy) exec.push("@pass_title;@own_saves;@ahead 2033\\" + lobby.level), cfg.join_address = kSteamHost;
+                ahead = now;
+            } else if (steam_host_runs() && (!busy || engine_loaded_ahead())) {
+                LOG_INFO("the lobby's host plays: joining");
+                cfg.join_address = kSteamHost;
+                join_until = now + 180000;
+                asked = ahead = 0;
+            } else if (ahead && !steam_host_runs() && now - ahead > 15000) {
+                if (engine_level_following()) coop_notice("The host did not start the game."), run("@leave");
+                ahead = 0;
+            }
         }
         if (engine_refused()) {
             coop_notice("That game already has two players.");

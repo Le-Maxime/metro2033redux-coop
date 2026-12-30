@@ -50,6 +50,7 @@ bool engine_client_in_session();
 bool engine_refused();
 // Client: the host changed the level and we wait for it (engine traffic paused, process kept).
 bool engine_level_following();
+bool engine_loaded_ahead();  // the level that the host still loads is in, and waits at the loading screen
 // Client: the host's new level is ready (consumes the signal). dllmain then runs "disconnect;@follow_done;@join".
 bool engine_level_ready();
 // This game runs the network server (it hosted; the ENet host survives story level changes).
