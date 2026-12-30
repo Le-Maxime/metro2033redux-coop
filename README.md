@@ -155,7 +155,7 @@ Steam's DRM alone: the game starts from Steam as always, and the mod begins once
 - No slow motion. The other player's night vision goggles, map and lighter are not drawn.
 - The test script has played every level for up to 10 minutes and eight of them to their end. Expect scripts in the middle of a level that treat
   the partner badly.
-- v0.5.0 and v0.5.1 do not play together with older versions.
+- v0.5.0 and later versions do not play together with older ones.
 
 ## How it is tested
 
