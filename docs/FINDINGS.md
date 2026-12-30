@@ -85,7 +85,10 @@ document replaces is in the git history (`git show f528773:docs/FINDINGS.md`).
   0x93EA90: the counter at peer+0x94 goes up by 7 modulo 32 and has to stay at or below the throttle). At the connect event
   the mod opens the throttle and sets its step (peer+0xA0) to 0, on both sides. Verified over the stand-in for Steam: the
   world (440 KB) took 21 to 25 s at a round trip of 120 ms and 2 % loss, now 2 s, and 5.6 s at 240 ms and 5 %. The window for
-  reliable data is 32 KB per round trip (peer+0xC4).
+  reliable data is 32 KB per round trip (peer+0xC4). It counts in one place only: throttle * window >> 5 at RVA 0x93E657.
+  ENet has had 64 KB since 1.3.10. Tried by changing that 5 to a 4, with worlds of 540 to 580 KB over the stand-in for Steam: without a limit to the speed (60 ms each way, 1 % loss) the world took 1.2 instead of 2.4 s, at
+  256 KB per second (40 ms, 1 %) 2.5 instead of 2.3 s, at 125 KB per second 5.7 instead of 4.5 s with a round trip of up to 0.5 s. With the throttle open the window is all that slows ENet down, and it takes the time in a
+  queue for loss: up to 27 % of the packets went out twice. Valve's open-source library sends at most 256 KB per second to one player unless told otherwise (their documentation says no limit; not measured). So 32 KB stay.
 - ENet drops a peer that has not answered for 5 to 20 s (constants at RVA 0x93E96E and 0x93E949), and a game that loads a
   level does not answer. `peer_timeouts` raises both limits.
 - The client gives up a `connect` without an answer after 6.4 s and says nothing.
@@ -522,6 +525,8 @@ argument: gone in the same frame, also in a pause (RVA 0x6A9030 puts it on the l
 - If the host has a gas mask and the partner has none, the partner gets one: whole levels can't be survived without.
 - The copy stands exactly on the host's spot. `go_to_host` moves it to one of the host's last footsteps, which is free
   floor; if the host has not walked yet, or sits or rides, it stays on the spot.
+- It stood upright even where the host crouches. At the checkpoint in the low tunnel of `l21_nazi_outpost` the partner's head was in the ceiling, and they could not move. A new body now gets
+  the host's crouch (bit 0x10 of +0x1348 or +0x134C, 8.1).
 - The partner's body is not drawn when it is closer than 0.4 m to our camera or 0.3 m to our own body, or while a script holds the
   camera (2.1).
 
@@ -769,6 +774,9 @@ level's long effects, but no short sounds and effects. The host sends the action
   its connection through the load and hosts the new level (`@host`).
 - The client gets `change_map_cl`, whose worker would load the level without the network. The hook skips it, keeps only our
   own messages alive, waits for message 4 and then joins again in the same process (`disconnect; @join`).
+- When the packet with `change_map_cl` is lost, or a reliable one shortly before it, the host repeats it only after its load, because the net stands still while a level loads. Then it comes along with message 4,
+  which the mod reads at once and the engine's own a frame later. Up to v0.5.1 the client dropped message 4 in that case and waited 4 minutes for one that had come already. At 8 % loss 7 of 23 changes went that
+  way, with two players and with three. So a message 4 that is less than a second old counts when the change arrives: 4 of 9 changes needed it, and the client was back at once.
 - Every level's end also runs `save_player <next level>` (RVA 0x2082F0), NEW GAME does it for the prologue (0x6843A0), and the
   game's list of chapters is made from these files (0x678C40).
 - A level's end first sets level+0x140. With it, `save_player` (0x3C9DB0) gives the player back what a scene has taken away

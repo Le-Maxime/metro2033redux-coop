@@ -69,6 +69,7 @@ static std::atomic<bool> g_host_gone{false};  // client: the host left (ENet dis
 // level's state. Then dllmain runs "disconnect; @join" in this process (FINDINGS 5).
 static std::atomic<bool> g_level_follow{false};
 static std::atomic<bool> g_level_ready{false};
+static std::atomic<uint64_t> g_level_told{0};  // when MSG_LEVEL came last
 // net_core global (RVA 0xFD5020): +0 ENetHost* host (1 = local-only marker), +8 local player index, +0x18 players.
 struct PlayersVec { void* array; uint16_t capacity; uint16_t size; };
 static PlayersVec* g_players = nullptr;
@@ -220,7 +221,8 @@ static void __fastcall change_map_hook(const char* level) {
     if (g_level_follow || (g_mp_flag && local_slot() >= 1 && g_players && g_players->size >= 2)) {
         LOG_INFO(std::string("engine: host changes level to ") + (level ? level : "?") + ", following (mp was " +
                  std::to_string(g_mp_flag ? *g_mp_flag : -1) + ")");
-        g_level_follow = true;
+        // When this news is lost and repeated, "level ready" comes along with it, and our messages are read a frame before the engine's. The guest then waited for one that had already come
+        if (!g_level_follow.exchange(true) && GetTickCount64() - g_level_told < 1000) g_level_ready = true;
         if (g_mp_flag) *g_mp_flag = 1;
         return;
     }
@@ -2586,6 +2588,9 @@ static void game_tick() {  // every frame on the game thread: what walks or chan
         if (last_ctl && entity_by_id(last_id) == last_ctl && is_player(last_ctl)) old_body_lets_go(last_ctl, ctl);
         engine_exec("@tohost");
         hud_new_player(ctl);
+        // It is where the host is, and that may be too low to stand: the partner was stuck in the tunnel at a checkpoint of l21. The script that has the host crouch
+        // there (`actions/player/crouch`, RVA 0x1E5A50) ran before this body came, and it takes the key away.
+        if (uint8_t* host = host_body(); host && (host[0x1348] | host[0x134C]) & 0x10) ctl[0x134C] |= 0x10;
     }
     if (ctl) last_ctl = ctl, last_id = *(uint16_t*)(ctl + 0x108);
     left_behind(ctl);
@@ -3497,7 +3502,8 @@ static void msg_handle(void* peer, const uint8_t* p, size_t len) {
         g_partner_camera = n >= 2 ? body[1] >> 1 : 0;
         if (const bool c = n >= 2 && body[1] & 1; g_partner_chokes.exchange(c) != c) LOG_INFO(c ? "engine: no checkpoint for now, the partner runs out of air" : "engine: the partner has air again");
     } else if (type == MSG_LEVEL) {  // host: its new level is up and hosted
-        LOG_INFO(std::string("coopmsg level ready") + (g_level_follow ? "" : " (not following, ignored)"));
+        LOG_INFO(std::string("coopmsg level ready") + (g_level_follow ? "" : " (not following)"));
+        g_level_told = GetTickCount64();
         if (g_level_follow) g_level_ready = true;
     } else if (type == MSG_MOTION && n % sizeof(Motion) == 0) {
         std::lock_guard<std::mutex> lk(g_msg_mtx);
