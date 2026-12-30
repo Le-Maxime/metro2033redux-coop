@@ -96,25 +96,34 @@ static bool g_hosting = false, g_joining = false;  // the player picked it here 
 static bool g_lobby_joins = false;                 // the lobby's host plays: our game joins by itself, see dllmain.cpp
 static uint32_t g_menu_key = K_F1 + 6;
 static std::string g_menu_key_name = "F7";
+static std::atomic<bool> g_typing{false};          // the chat is open: our receiver is on top, the keys go to it
 
-// The character a key types in the player's own keyboard layout.
+// The character a key types in the player's own keyboard layout, 0 = none (yet).
 static uint32_t typed_character(uint32_t key, uint32_t mods) {
     if (key >= 0x47 && key <= 0x53) return "789-456+1230."[key - 0x47];  // number pad
-    if (mods & 6) return 0;  // Alt, Ctrl
+    const bool gr = g_input && at<uint8_t>(g_input, kKeyTable + K_ALT_GR);
+    if (mods & 6 && !gr) return 0;  // Alt, Ctrl
+    struct Stroke { UINT vk = 0, scan = 0; BYTE state[256] = {}; } now;
     HKL layout = GetKeyboardLayout(0);
-    UINT scan = (key & 0x7F) | (key & 0x80 ? 0xE000 : 0), vk = MapVirtualKeyExW(scan, MAPVK_VSC_TO_VK_EX, layout);
-    BYTE state[256] = {};
-    if (mods & 1) state[VK_SHIFT] = 0x80;
-    WCHAR out[4] = {};
-    return vk && ToUnicodeEx(vk, scan, state, out, 4, 4 /* keep Windows' own keyboard state */, layout) == 1 ? out[0] : 0;
+    now.scan = (key & 0x7F) | (key & 0x80 ? 0xE000 : 0), now.vk = MapVirtualKeyExW(now.scan, MAPVK_VSC_TO_VK_EX, layout);
+    if (mods & 1) now.state[VK_SHIFT] = 0x80;
+    if (gr) now.state[VK_CONTROL] = now.state[VK_MENU] = 0x80;
+    now.state[VK_CAPITAL] = GetKeyState(VK_CAPITAL) & 1;
+    WCHAR out[8] = {};
+    const auto types = [&](const Stroke& s, UINT flags) { return s.vk ? ToUnicodeEx(s.vk, s.scan, s.state, out, 8, flags, layout) : 0; };
+    static Stroke accent;  // a dead key waits for its letter
+    int n = types(now, 4);  // 4: keep Windows' own keyboard state
+    if (n < 0) return accent = now, 0;
+    if (n > 0 && accent.vk) types(accent, 0), n = types(now, 0), accent = {};
+    return n > 0 ? out[n - 1] : 0;
 }
 
 static void paste() {
     if (!OpenClipboard(nullptr)) return;
-    HANDLE h = GetClipboardData(CF_TEXT);
-    if (const char* s = h ? (const char*)GlobalLock(h) : nullptr) {
-        for (size_t i = 0, n = strnlen(s, (std::min)(GlobalSize(h), (SIZE_T)64)); i < n; ++i)
-            if ((uint8_t)s[i] > 0x20) g_events.push_back((uint8_t)s[i]);
+    HANDLE h = GetClipboardData(CF_UNICODETEXT);
+    if (const wchar_t* s = h ? (const wchar_t*)GlobalLock(h) : nullptr) {
+        for (size_t i = 0, n = wcsnlen(s, (std::min)(GlobalSize(h) / 2, (SIZE_T)kChatLetters)); i < n; ++i)
+            if (s[i] >= 0x20) g_events.push_back(s[i]);
         GlobalUnlock(h);
     }
     CloseClipboard();
@@ -127,7 +136,8 @@ static uint32_t event_for(uint32_t key, uint32_t mods) {
         case K_LEFT: case K_PAD_LEFT: return EV_LEFT;
         case K_RIGHT: case K_PAD_RIGHT: return EV_RIGHT;
         case K_ENTER: case K_NUM_ENTER: case K_PAD_A: return EV_OK;
-        case K_ESC: case K_PAD_B: case K_MOUSE_R: return EV_BACK;
+        case K_MOUSE_R: if (g_typing) return EV_NONE;  // else a click would throw the line away
+        case K_ESC: case K_PAD_B: return EV_BACK;
         case K_ERASE: return EV_ERASE;
         case K_MOUSE_L: return EV_CLICK;
     }
@@ -137,18 +147,20 @@ static uint32_t event_for(uint32_t key, uint32_t mods) {
 // The engine's interface for whoever receives input: exactly these eight virtual functions, in this order.
 static struct MenuInput {
     uint64_t repeat_at = 0, stick_at = 0;
+    uint32_t last = 0;  // the key that went down last, and here: a key that was held when the chat opened types nothing
 
     virtual void key_down(uint32_t /*action*/, uint32_t key, uint32_t mods, uint32_t) {
         std::lock_guard<std::mutex> lk(g_mtx);
         g_device = key >= K_PAD_UP ? PAD : key >= K_MOUSE_L ? MOUSE : KEYBOARD;
         repeat_at = GetTickCount64() + 400;
+        last = key;
         if (key == K_V && (mods & 4)) paste();
         else if (uint32_t ev = event_for(key, mods)) g_events.push_back(ev);
     }
     virtual void key_up(uint32_t, uint32_t, uint32_t, uint32_t) {}
     virtual void key_hold(uint32_t, uint32_t key, uint32_t mods) {  // every frame while a key is held
         const uint64_t now = GetTickCount64();
-        uint32_t ev = now >= repeat_at ? event_for(key, mods) : EV_NONE;
+        uint32_t ev = key == last && now >= repeat_at ? event_for(key, mods) : EV_NONE;
         if (!ev || (ev >= EV_OK && ev <= EV_CLICK)) return;
         repeat_at = now + 70;
         std::lock_guard<std::mutex> lk(g_mtx);
@@ -177,9 +189,6 @@ static struct MenuInput {
     virtual uint32_t wants_repeat(uint32_t, uint32_t) { return 0; }
 } g_receiver;
 
-// Joining from the title screen: "@pass_title" presses keys for the game, an open menu must let them through.
-static bool passing_title() { return (g_joining || g_lobby_joins) && !engine_level_starts(); }
-
 struct Press { uint32_t key, ms; uint64_t from, until; };  // until: 0 = not pressed yet
 static std::vector<Press> g_presses;
 void ui_press_key(uint32_t key, uint32_t ms, uint32_t delay_ms) {
@@ -188,6 +197,7 @@ void ui_press_key(uint32_t key, uint32_t ms, uint32_t delay_ms) {
     g_presses.push_back({key, ms, GetTickCount64() + delay_ms, 0});
 }
 void ui_move_mouse(float x, float y) { g_receiver.mouse_move((x - g_mx) / (std::max)(1.f, g_view_h / 1080), (y - g_my) / (std::max)(1.f, g_view_h / 1080), 0, 0); }
+
 
 using key_down_t = void(__fastcall*)(uint8_t*, uint32_t, uint32_t);
 static key_down_t g_key_down_orig = nullptr;
@@ -198,10 +208,19 @@ static void __fastcall key_down_hook(uint8_t* input, uint32_t key, uint32_t extr
     if (key == g_menu_key || key == K_PAD_START || (key == K_PAD_BACK && held[K_PAD_START])) {
         g_start = false;
         g_device = key == g_menu_key ? KEYBOARD : PAD;
+        g_typing = false;
         g_open = !g_open;
         return;  // the game never sees it
     }
     if (key == K_ENTER && (held[K_ALT] || held[K_ALT_GR])) return;  // the window's, see wndproc_hook
+    // The chat, in play and in scenes, not over a menu, a shop or a note: those have a receiver of their own on top. "chat" is left from the engine's multiplayer mode, no
+    // key has it until the player writes "bind chat kU" into user.cfg. Enter does nothing here (0x33: menu_enter, 0x5B: nothing).
+    const uint32_t action = at<uint32_t>(input, 0x2C + 4 * key);
+    const uint8_t* top = at<uint8_t*>(at<uint8_t*>(input, 0x5D0), 16 * (at<uint16_t>(input, 0x5DA) - 1));
+    if ((action == 0x39 || (key == K_ENTER && (action == 0x33 || action == 0x5B))) && *(uint8_t* const*)top == g_exe + 0xB22F10 && coop_status().players > 1) {
+        g_typing = true;
+        return;
+    }
     if (key == K_F1 + 7 && !g_open && coop_status().phase == CoopPhase::Playing) {  // F8
         LOG_INFO("hotkey F8: to the partner");
         engine_exec("@tohost");
@@ -227,7 +246,7 @@ static uint64_t __fastcall update_hook(uint8_t* input, uint8_t* idle) {
             else if (now >= p.until) { changes.push_back({p.key, 0}); p.key = 0; }
         }
         std::erase_if(g_presses, [](const Press& p) { return !p.key; });
-        menu = g_open && !passing_title();
+        menu = (g_open || g_typing) && !coop_passing_title();
     }
     for (auto [key, down] : changes) ((void(__fastcall*)(uint8_t*, uint32_t, uint32_t, uint32_t))(g_exe + kKeyEvent))(input, key, down, 0);
 
@@ -235,6 +254,7 @@ static uint64_t __fastcall update_hook(uint8_t* input, uint8_t* idle) {
     void** vtable = at<void**>(input, 0);
     if (menu && !on_top) {
         on_top = true;
+        g_receiver.last = 0;
         ((void(__fastcall*)(void*, void*, uint32_t))vtable[0x40 / 8])(input, &g_receiver, 1000);  // the game uses 0, 1 and 100
     } else if (!menu && on_top) {
         // the button that closed the menu has to be released first, or the game would react to it
@@ -616,6 +636,7 @@ static const Save& checkpoint() {
 
 std::string ui_newest_save() { return newest_save().name; }
 std::string ui_level_name(const std::string& id) { return level_name(id); }
+bool ui_level_known(const std::string& id) { return std::any_of(std::begin(kLevels), std::end(kLevels), [&](auto& l) { return id == l.id; }); }
 
 // The levels a host can start: those the story has reached, looked up every two seconds. When a level ends, the game writes the
 // player's belongings to "2033_<next level>.player" (a co-op game: "2033_coop_<next level>.player"), and its own CHAPTERS menu goes by
@@ -801,6 +822,7 @@ static void page_session(const CoopStatus& st) {
     if (!st.level.empty()) fact("LEVEL", level_name(st.level));
     fact("PLAYERS", std::to_string(st.players) + " OF " + std::to_string(st.places));
     if (st.players > 1 && st.ping_ms >= 0) fact(st.players > 2 ? "HIGHEST PING" : "PARTNER PING", std::to_string(st.ping_ms) + " MS");
+    if (st.players > 1) fact("CHAT", "ENTER");
     if (st.difficulty >= 0) fact("DIFFICULTY", difficulty_name(st.difficulty)), fact("PLAY STYLE", style_name(st.survival));
     if (st.host || st.players > 1) fact("IF ONE DIES", rule_name(st.revive));
     static std::string own;
@@ -1025,7 +1047,10 @@ static void page_lobby(const CoopStatus& st) {
         if (row("SETTINGS")) go(P_SETTINGS);
         out = row("LEAVE LOBBY");
     } else {
-        if (row(ready ? "I AM NOT READY" : "I AM READY", "", state != SteamLobby::Running)) steam_set_ready(!ready);
+        if (row(ready ? "I AM NOT READY" : "I AM READY", "", state != SteamLobby::Running)) {
+            steam_set_ready(!ready);
+            if (!ready) coop_run("@pass_title");  // so that this game can load the level at the same time as the host's
+        }
         if (row("SETTINGS")) go(P_SETTINGS);
         out = row("LEAVE LOBBY");
     }
@@ -1199,7 +1224,8 @@ static std::string waiting_line(const CoopStatus& st) {
     switch (st.phase) {
         case CoopPhase::Connecting: return "CONNECTING TO " + (!name.empty() ? other : g_join_name.empty() ? "THE HOST" : fit(g_join_name, 24, 260));
         case CoopPhase::Loading:  // the game has its own loading screen; ours is only for players who share the level
-            return (g_session || g_hosting || g_joining) && at<int>(g_exe, kState) != 2 ? "LOADING " + level_name(st.level) : "";
+            if (at<int>(g_exe, kState) == 2) return engine_level_following() ? "WAITING FOR " + other : "";
+            return g_session || g_hosting || g_joining ? "LOADING " + level_name(st.level) : "";
         case CoopPhase::Waiting: return st.partner_paused ? other + " PAUSED THE GAME" : "WAITING FOR " + other;
         case CoopPhase::Menu: return g_hosting && g_pick_level ? "START YOUR LEVEL TO HOST IT" : "";
         default: return "";
@@ -1279,6 +1305,65 @@ static void draw_messages(const CoopStatus& st) {
     g_alpha = 1;
 }
 
+// ---- the chat (render thread, g_mtx held) ------------------------------------------------------------------------------
+
+struct Said { ChatLine line; std::string who; uint64_t at; };
+static std::vector<Said> g_said;  // the last ones, oldest first
+static std::wstring g_line;       // what the player is typing
+constexpr int kSaidFor = 10000;   // ms on the screen
+static int said_left(const Said& s) { return (int)(s.at + kSaidFor - GetTickCount64()); }
+static std::string utf8(const std::wstring& s) {
+    std::string t(3 * s.size(), 0);
+    t.resize(WideCharToMultiByte(CP_UTF8, 0, s.data(), (int)s.size(), t.data(), (int)t.size(), nullptr, nullptr));
+    return t;
+}
+
+static void track_chat(const CoopStatus& st) {
+    const std::string own = lan_player_name(), partner = partner_name(st);
+    for (auto& l : coop_take_chat())
+        g_said.push_back({l, l.own ? own.empty() ? "YOU" : own : !l.name.empty() ? l.name : only_two(st) && !partner.empty() ? partner : l.from ? "PLAYER " + std::to_string(l.from + 1) : "THE HOST", GetTickCount64()});
+    if (g_said.size() > 8) g_said.erase(g_said.begin(), g_said.end() - 8);
+    if (g_open || at<int>(g_exe, kState) == 1)  // nobody sees them now
+        for (auto& s : g_said) if (said_left(s) > 0) s.at = GetTickCount64();
+    if (st.players < 2) g_typing = false;
+}
+
+static void type_chat() {
+    for (const uint32_t ev : g_events) {
+        if (ev >= 0x20 && g_line.size() < kChatLetters) g_line += (wchar_t)ev;
+        if (ev == EV_ERASE && !g_line.empty()) g_line.resize(g_line.size() - (g_line.size() > 1 && IS_LOW_SURROGATE(g_line.back()) ? 2 : 1));
+        if (ev == EV_OK && g_line.find_first_not_of(L' ') != std::wstring::npos) coop_say(utf8(g_line));
+        if (ev == EV_OK || ev == EV_BACK) { g_typing = false; break; }
+    }
+}
+
+static void draw_chat() {  // bottom left, the last line at the bottom
+    constexpr float kLeft = 60, kWidth = 440, kSize = 21;
+    const auto height = [&](const std::string& t, float width) { return g_medium->CalcTextSizeA(roundf(kSize * g_scale), FLT_MAX, width * g_scale, t.c_str()).y / g_scale; };
+    float y = 640;
+    if (g_typing) {
+        const std::string typed = g_line.empty() ? "ENTER SENDS,  ESC CLOSES" : utf8(g_line);
+        const float h = height(typed + "_", kWidth) + 20;
+        y -= h;
+        box(kLeft - 22, y, kWidth + 44, h, color(kBlack, .82f), 6);
+        box(kLeft - 22, y, 5, h, color(kRed));
+        text(kLeft, y + 10, kSize, color(g_line.empty() ? kGrey : kWhite), typed + (GetTickCount64() / 500 % 2 ? "_" : ""), g_medium, kWidth);
+        y -= 6;
+    }
+    for (auto s = g_said.rbegin(); s != g_said.rend(); ++s) {
+        g_alpha = g_typing ? 1 : std::clamp(said_left(*s) / 600.f, 0.f, 1.f);
+        if (g_alpha <= 0) break;
+        const std::string who = fit(s->who, kSize, 160) + ":";
+        const float in = text_width(kSize, who, g_bold) + 7;
+        y -= height(s->line.text, kWidth - in) + 3;
+        for (const float shade : {1.5f, 0.f}) {
+            text(kLeft + shade, y + shade, kSize, color(shade ? 0 : s->line.own ? kGrey : kOrange, shade ? .8f : 1), who, g_bold);
+            text(kLeft + in + shade, y + shade, kSize, color(shade ? 0 : kWhite, shade ? .8f : 1), s->line.text, g_medium, kWidth - in);
+        }
+    }
+    g_alpha = 1;
+}
+
 // ---- one frame ----------------------------------------------------------------------------------------------------
 
 static bool session() { return g_session || g_joining || g_hosting; }
@@ -1301,6 +1386,8 @@ static void track_lobby(const CoopStatus& st) {
     if (g_page == P_INVITE && ((has_lobby() && lobby_full()) || (!has_lobby() && last.state != SteamLobby::None))) go(P_MAIN);
     g_lobby_joins = g_lobby.state == SteamLobby::Running && !g_lobby.host;
     if (g_lobby_joins && last.state != SteamLobby::Running && !session()) g_open = false;
+    static bool ahead = false;
+    if (engine_level_following() != ahead && (ahead = !ahead) && !session()) g_open = false;  // the loading screen instead of the lobby
 
     static bool was_ready = false;
     const bool ready = g_lobby.host && partner() && all_ready();
@@ -1352,11 +1439,15 @@ static void track(const CoopStatus& st) {
         if (g_page == P_MAIN) g_open = false;
     }
     static int players = 1;
-    if (st.phase == CoopPhase::Hosting || st.phase == CoopPhase::Playing) {
+    static uint64_t loaded = 0;  // at a level change the partner goes and comes back, that is no news
+    if (st.phase == CoopPhase::Loading || (st.phase == CoopPhase::Waiting && players > 1)) loaded = now;
+    if ((st.phase == CoopPhase::Hosting || st.phase == CoopPhase::Playing) && (st.players == players || now - loaded > 5000)) {
         if (st.host && st.players != players && (st.players > players || partner() || !has_lobby()))  // else "... left the lobby" was there already
             g_toasts.push_back({((std::max)(st.players, players) > 2 || !only_two(st) ? "A player" : partner() ? partner()->name : "Player 2") + (st.players > players ? " joined." : " left."), now + 6000});
         players = st.players;
-    } else if (st.phase != CoopPhase::Loading && st.phase != CoopPhase::Waiting) players = 1;
+        static bool told = false;
+        if (players > 1 && !std::exchange(told, true)) g_toasts.push_back({"Enter opens the chat.", now + 8000});
+    } else if (st.phase == CoopPhase::Menu || st.phase == CoopPhase::Level || st.phase == CoopPhase::Connecting) players = 1;
     if (g_hosting) {
         if (st.phase != CoopPhase::Level && st.phase != CoopPhase::Waiting) g_started = now;  // still loading, or the player picks a level in the game's menu
         if (st.host && st.phase != CoopPhase::Waiting) g_toasts.push_back({"You are hosting. Your partner can join now.", now + 8000});
@@ -1385,8 +1476,11 @@ static void draw(const CoopStatus& st, float width, float height) {
     if (!g_open) {
         was_open = false;
         go(P_MAIN);
+        if (g_typing) type_chat();
+        if (!g_typing) g_line.clear();
         g_events.clear();
         draw_messages(st);
+        draw_chat();
         return;
     }
     if (!was_open) {
@@ -1401,7 +1495,7 @@ static void draw(const CoopStatus& st, float width, float height) {
         if (address_ok(last)) g_address = last;
     }
     g_ev = EV_NONE;
-    if (passing_title()) g_events.clear();
+    if (coop_passing_title()) g_events.clear();
     if (!g_events.empty()) { g_ev = g_events.front(); g_events.pop_front(); }
     g_x = (g_wide - 2 * kCardW - 22) / 2;
     g_alpha = (std::min)(1.f, (now - opened) / 150.f);
@@ -1469,9 +1563,11 @@ static uint64_t __fastcall present_hook(uint8_t* renderer) {
     std::unique_lock<std::mutex> lk(g_mtx);
     const CoopStatus st = coop_status();
     track(st);
+    track_chat(st);
     ID3D11Texture2D* back = nullptr;
     static bool was_open = false;  // one frame more after closing: draw() sets the menu back to its first page then
-    const bool visible = g_open || was_open || !g_toasts.empty() || st.phase == CoopPhase::Menu || !waiting_line(st).empty() || no_level() || st.down >= 0 || !st.mates.empty();
+    const bool visible = g_open || was_open || !g_toasts.empty() || st.phase == CoopPhase::Menu || !waiting_line(st).empty() || no_level() || st.down >= 0 || !st.mates.empty() ||
+                         g_typing || (!g_said.empty() && said_left(g_said.back()) > 0);
     was_open = g_open;
     // the back buffer is asked for every frame, so nothing of ours is in the way when the game resizes its window
     if (visible && SUCCEEDED(chain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&back))) {

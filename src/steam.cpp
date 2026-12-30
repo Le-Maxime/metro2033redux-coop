@@ -274,6 +274,7 @@ static void refresh_lobby() {
         g_lobby.rules = SteamAPI_ISteamMatchmaking_GetLobbyData(g_match, g_id, "rules");
         g_lobby.revive = *SteamAPI_ISteamMatchmaking_GetLobbyData(g_match, g_id, "revive") == '1';
         g_lobby.places = places_of(g_id);
+        g_lobby.level = g_lobby.state == SteamLobby::Starting ? SteamAPI_ISteamMatchmaking_GetLobbyData(g_match, g_id, "level") : "";
         return;
     }
     static uint64_t loading = 0;
@@ -283,6 +284,7 @@ static void refresh_lobby() {
     // Hosting begins a few seconds after the load. A level that runs longer without it is one the host plays alone.
     const bool starting = s.phase == CoopPhase::Loading || (s.phase == CoopPhase::Level && now - loading < 10000);
     g_lobby.state = s.host ? SteamLobby::Running : starting ? SteamLobby::Starting : SteamLobby::Open;
+    publish("level", g_lobby.level = g_lobby.state == SteamLobby::Starting ? s.level : "");
     publish("state", std::to_string(g_lobby.state));
     publish("pick", g_lobby.pick);
     publish("rules", g_lobby.rules);

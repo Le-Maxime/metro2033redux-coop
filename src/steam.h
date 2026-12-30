@@ -23,6 +23,7 @@ struct SteamLobby {
     std::string pick;                  // what the host is going to play, for display ("Riga", "Last checkpoint: Riga")
     std::string rules;                 // and how hard ("HARDCORE, SURVIVAL"), "" = not known yet
     bool revive = false;               // the host's rule, see CoopStatus
+    std::string level;                 // Starting: the one that the host loads ("l04_riga"), so that the partner's game loads it at the same time
     std::vector<SteamPlayer> players;  // the host first
     int places = 2;                    // for so many
 };

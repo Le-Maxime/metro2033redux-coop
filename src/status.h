@@ -6,7 +6,7 @@
 
 namespace metro_coop {
 
-constexpr unsigned short kCoopProtocol = 10;  // raise it when two builds of the mod can't play together any more
+constexpr unsigned short kCoopProtocol = 11;  // raise it when two builds of the mod can't play together any more
 
 constexpr int kDownSeconds = 30;  // so long a player lies on the ground until it is over
 
@@ -51,9 +51,17 @@ CoopStatus coop_status();
 void coop_notice(const std::string& text);
 std::vector<std::string> coop_take_notices();
 
+// The chat of a session. coop_say() sends a line to the partner and shows it here, coop_take_chat() gives the UI both players' lines,
+// oldest first. UTF-8.
+constexpr int kChatLetters = 120, kChatBytes = 3 * kChatLetters;  // as UTF-16, as UTF-8
+struct ChatLine { bool own; std::string text; int from = 0; std::string name = {}; };  // from: the slot of who wrote it, and their name if known
+void coop_say(const std::string& text);
+std::vector<ChatLine> coop_take_chat();
+
 // Runs ';'-separated commands like exec_on_start does, after whatever is still queued: "@host", "@join <ip>",
 // "@lobby" (before the level load: phase Waiting with players = 1 from the level's start until the partner is in),
 // "@nowait" (end Waiting: go on without the other player), "@tohost", "gameload <save>", "disconnect;server;map 2033\\l04_riga" (dllmain.cpp).
 void coop_run(const std::string& commands);
+bool coop_passing_title();  // "@pass_title" presses keys for the game right now, an open menu has to let them through
 
 }  // namespace metro_coop

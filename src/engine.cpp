@@ -7,6 +7,7 @@
 #include "limbs.h"
 #include "logger.h"
 #include "status.h"
+#include "steady.h"
 #include "steam.h"
 #include "ui.h"
 #include "MinHook.h"
@@ -78,6 +79,9 @@ static std::atomic<bool> g_host_gone{false};  // client: the host left (ENet dis
 static std::atomic<bool> g_level_follow{false};
 static std::atomic<bool> g_level_ready{false};
 static std::atomic<uint64_t> g_level_told{0};  // when MSG_LEVEL came last
+// Client: it loads the next level at the same time as the host ("@ahead"). 1 = it loads or waits at the loading screen, 2 = on to the host's own copy
+static std::atomic<int> g_preload{0};
+static int loader_state() { return *(int*)((uint8_t*)GetModuleHandleA(nullptr) + 0xFBDFC0); }  // 1 loads a map, 4 a save, 2 "press any key"
 // net_core global (RVA 0xFD5020): +0 ENetHost* host (1 = local-only marker), +8 local player index, +0x18 players.
 struct PlayersVec { void* array; uint16_t capacity; uint16_t size; };
 static PlayersVec* g_players = nullptr;
@@ -243,7 +247,10 @@ static void __fastcall change_map_hook(const char* level) {
     }
     LOG_INFO(std::string("engine: change level to ") + (level ? level : "?"));
     down_up("the next level");
-    if (engine_hosting()) g_kit_next = kits_now();
+    if (engine_hosting()) {
+        g_kit_next = kits_now();
+        engine_msg_send(33 /* MSG_NEXT */, level, level ? strlen(level) : 0);
+    }
     stills_begin({});
     g_change_map_orig(level);
 }
@@ -465,7 +472,7 @@ static bool kit_unpack(int side) {  // true: made just now
     // Every game copies the new body from its own entities (0x6B2490). Guests who have the host's world already would not know these: a third player had no guns there.
     uint32_t to = 0;
     for (int s = 1; s < kSlots; ++s) if (const int st = slot_state(s); st >= 3 && st <= 5) to |= 1u << s;
-    if (to) engine_msg_send(33 /* MSG_KIT */, tell.data(), tell.size(), to);
+    if (to) engine_msg_send(35 /* MSG_KIT */, tell.data(), tell.size(), to);
     LOG_INFO("engine: made " + std::to_string(loose.size()) + " things of the partner again");
     return !loose.empty();
 }
@@ -709,7 +716,7 @@ static uintptr_t __fastcall save_hook(void* mgr, const char* name) {
     uint8_t mp = g_mp_flag ? *g_mp_flag : 0;
     // A joiner's game is a copy of the host's world: its saves would replace the player's own progress with an
     // unloadable or meaningless save, so a client in a session writes none.
-    if (mp && *(int32_t*)((uint8_t*)GetModuleHandleA(nullptr) + 0xFD5028) > 0) {  // net_core local index
+    if (g_preload || (mp && *(int32_t*)((uint8_t*)GetModuleHandleA(nullptr) + 0xFD5028) > 0)) {  // net_core local index
         LOG_INFO(std::string("engine: save '") + (name ? name : "?") + "' skipped (client)");
         return 0;
     }
@@ -784,6 +791,11 @@ static bool code_patch(uint8_t* at, const void* was, const void* now, size_t n) 
     memcpy(at, now, n);
     VirtualProtect(at, n, old, &old);
     return true;
+}
+static void ease_rule(uint8_t* exe) {  // the copies of players and creatures run after their place at 10 per second, 100 ms late. Now that the places come evenly (steady.h), 20 does
+    if (!code_patch(exe + 0x1F63D2, "\xF3\x0F\x59\x05\x72\x2F\xC7\x00", "\xF3\x0F\x59\x05\xA6\x2F\xC7\x00", 8) ||  // mulss xmm0,[0xE6934C] -> [0xE69380]
+        !code_patch(exe + 0x19E0B9, "\xF3\x0F\x59\x05\x8B\xB2\xCC\x00", "\xF3\x0F\x59\x05\xBF\xB2\xCC\x00", 8))
+        LOG_ERROR("engine: ease of the other game's bodies: bytes differ");
 }
 // RVA 0x6B4D00 sends the world: one packet every 66 ms, filled with the most urgent creatures until it has 128 bytes, about seven
 // of them. In a fight with 40 the partner saw running monsters 1.7 m, at worst 14 m, from where the host had them. Now every
@@ -872,6 +884,7 @@ static void install_save_hook() {
     story_rules(exe);
     reader_lock_rule(exe);
     send_rate_rule(exe);
+    ease_rule(exe);
     lamp_save_rule(exe);
     hit_things_rule(exe);
     // A player who died threw out the two best guns, as soldiers do (RVA 0x1E2CB0, players only). The partner comes back and keeps its things.
@@ -917,8 +930,8 @@ static std::atomic<int> g_expect{1};                          // host: for so ma
 static std::atomic<int> g_players_told{2}, g_places_told{2};  // client: how many play, us included, and how many can
 static std::atomic<bool> g_state_anew{false};                 // host: each guest has to hear of the others' states
 static std::mutex g_msg_mtx;
-struct Guest { void* peer; uint32_t ip; uint16_t port; uint8_t state, camera; bool chokes; int ping = -1; };  // ping: what their lan_ping() says, with every ping of theirs
-static Guest g_guests[kSlots] = {};                           // host, by slot (g_msg_mtx). No peer: not here; the address stays for when they come back
+struct Guest { void *peer, *was; uint32_t ip; uint16_t port; uint8_t state, camera; bool chokes; int ping = -1; };  // ping: what their lan_ping() says, with every ping of theirs
+static Guest g_guests[kSlots] = {};                           // host, by slot (g_msg_mtx). No peer: not here; the address stays for when they come back; was: their connection to the level before
 static uint8_t slower(uint8_t a, uint8_t b) { return a == LOADING || b == LOADING ? LOADING : a | b; }
 static void guests_count() {
     std::lock_guard<std::mutex> lk(g_msg_mtx);
@@ -1041,26 +1054,39 @@ static bool in_lobby() { return local_slot() < 1 && g_guests_here < g_lobby_n &&
 static bool want_hold() {
     if (!g_mp_flag || !g_players) return false;
     // The host died or left: the world stands still until we join again or leave. Without the host our own scripts and
-    // creatures would run, and they killed the player in a world that is about to be thrown away.
-    if (g_host_gone) return true;
+    // creatures would run, and they killed the player in a world that is about to be thrown away. The same goes for the level loaded ahead.
+    if (g_host_gone || g_preload) return true;
     if (g_hold_off) return false;
     if (g_net_time && (int32_t)(*g_net_time - g_hold_from) < 0) return false;
     if (in_lobby()) return true;
     if (local_slot() >= 1) return *g_mp_flag && !g_level_follow && (lacks_body() || g_partner != RUNNING);
     return engine_hosting() && ((g_partner_here && g_partner != RUNNING) || (g_guests_here < g_expect && GetTickCount64() < g_expect_until));
 }
+// RVA 0x3DDB10 draws the loading screen, and "press any key" on it once byte +0x21F7 is set. A partner who has loaded ahead waits for the host, their keys do nothing.
+using draw_loading_t = uint64_t(__fastcall*)(uint8_t*);
+static draw_loading_t g_draw_loading_orig = nullptr;
+static uint64_t __fastcall draw_loading_hook(uint8_t* screen) {
+    const uint8_t ask = screen[0x21F7];
+    if (g_preload) screen[0x21F7] = 0;
+    const uint64_t r = g_draw_loading_orig(screen);
+    screen[0x21F7] = ask;
+    return r;
+}
 // RVA 0x69E4C0: a loaded level starts to run. Hold it if the other player isn't there yet: the client from its first frame,
 // the host after 200 ms. The level's scripts set the scene in the first frames, and a car has no position before the game
 // ran: held from the first frame, l33_d6 attached the players to a car at (0, 0, 0) and they fell to their death.
 static loader_finish_t g_loader_finish_orig = nullptr;
 static std::atomic<bool> g_report_loaded{false};  // client: see engine_tick
+static std::atomic<bool> g_called_back{false};    // host: this level's "level ready" is out. A partner who disconnects after it joins again, one who does before it has left
 static uint8_t* g_seen_actors[4] = {};   // actors seen by aim_hook
 static void __fastcall loader_finish_hook(void* engine) {
+    if (g_preload == 1) return;  // the host isn't there yet: the loading screen stays, whatever key the player presses
     if (g_partner_here && engine_hosting()) {  // the clients drop their connections and come back with the new level
         g_expect = g_guests_here.load();
-        { std::lock_guard<std::mutex> lk(g_msg_mtx); for (Guest& g : g_guests) g.peer = nullptr; }
+        { std::lock_guard<std::mutex> lk(g_msg_mtx); for (Guest& g : g_guests) g.was = std::exchange(g.peer, nullptr); }
         guests_count();
         g_expect_until = GetTickCount64() + kLoadLimitMs;
+        g_called_back = false;
     }
     g_hold_off = false;
     g_body_seen = 0;
@@ -1195,7 +1221,7 @@ static void share_creatures() {
 }
 static uint8_t* controlled() {
     uint8_t* lvl = *(uint8_t**)((uint8_t*)GetModuleHandleA(nullptr) + 0xFBD820);  // shortcut: fixed RVA (as @goto)
-    return lvl ? *(uint8_t**)(lvl + 0x38) : nullptr;
+    return lvl && !g_preload ? *(uint8_t**)(lvl + 0x38) : nullptr;  // in a level loaded ahead no player is there, but some other thing
 }
 // Our player uses a thing. RVA 0x6B0F90 (net_core, user, target, operation, 0): a client sends it to the host, the host queues it for both.
 // Handles: entity+0xA0. Operations: 0 = take, 2 = begin and end.
@@ -1309,6 +1335,9 @@ bool engine_init(const std::string& engine_log_path) {
         LOG_ERROR("engine: slog hook failed");
         return false;
     }
+    if (uint8_t* draw = (uint8_t*)GetModuleHandleA(nullptr) + 0x3DDB10; memcmp(draw, "\x48\x8B\xC4\x55\x53\x57\x41\x56\x48\x8D\xA8\x78\xFB\xFF\xFF\x48", 16) != 0 ||
+        MH_CreateHook(draw, (LPVOID)&draw_loading_hook, (LPVOID*)&g_draw_loading_orig) != MH_OK || MH_EnableHook(draw) != MH_OK)
+        LOG_ERROR("engine: loading screen hook failed: it asks a waiting partner for a key as well");
     if (g_loader_finish && (MH_CreateHook((LPVOID)g_loader_finish, (LPVOID)&loader_finish_hook, (LPVOID*)&g_loader_finish_orig) != MH_OK ||
                             MH_EnableHook((LPVOID)g_loader_finish) != MH_OK))
         LOG_ERROR("engine: loader_finish hook failed");
@@ -1436,7 +1465,7 @@ static uint8_t* platform_now() {
 }
 // Client: the host's body, else null.
 static uint8_t* host_body() {
-    if (local_slot() < 1 || g_players->size < 2) return nullptr;
+    if (local_slot() < 1 || g_players->size < 2 || g_preload) return nullptr;  // loaded ahead: the numbers in the list are still those of the last level
     return entity_by_id(*(uint16_t*)((uint8_t*)g_players->array + 0x64));
 }
 // Client: our old body goes in 2 s with all that hangs on it. What was not copied for it (flag 0x10000) belongs to the level: the host's
@@ -1605,6 +1634,20 @@ static void install_item_probes(void** vt, int from, int to) {
     }
 }
 
+// The game loads the US keyboard layout for the names of the keys (RVA 0x94A710) and never gives it back: after a game Windows lists it as one more language, and
+// Alt+Shift or Win+Space switches to it. So it goes when the game quits, unless the player has it in their own list.
+static void us_layout_back() {
+    HKL loaded[64];
+    const int n = GetKeyboardLayoutList(64, loaded);
+    const HKL us = (HKL)(uintptr_t)0x04090409;
+    if (std::find(loaded, loaded + n, us) == loaded + n) return;
+    for (int i = 1; i < 32; ++i) {
+        char name[16] = {};
+        DWORD size = sizeof(name) - 1;
+        if (RegGetValueA(HKEY_CURRENT_USER, "Keyboard Layout\\Preload", std::to_string(i).c_str(), RRF_RT_REG_SZ, nullptr, name, &size) == ERROR_SUCCESS && !strcmp(name, "00000409")) return;
+    }
+    LOG_INFO(std::string("engine: the game's US keyboard layout ") + (UnloadKeyboardLayout(us) ? "is gone again" : "stays"));
+}
 static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
     static DWORD main_tid = 0;
     if (g_keep_active) {
@@ -1630,8 +1673,8 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
         if (!main_tid) main_tid = game_window_thread();
         if (GetCurrentThreadId() == main_tid) {
             // A client that has no body yet gets the host's level change in a single call, and the engine clears the flag
-            // after it (see change_map_hook): "level ready" would never arrive.
-            if (g_level_follow && g_mp_flag) *g_mp_flag = 1;
+            // after it (see change_map_hook): "level ready" would never arrive. Not while a level loads: that has to happen without the flag
+            if (g_level_follow && g_mp_flag && loader_state() != 1) *g_mp_flag = 1;
             for (int s = 0; s < kSlots; ++s) if (s != my_side()) track_other(s);
             ride_follow(), own_wagon(controlled(), false), ride_tell();
         }
@@ -1646,8 +1689,9 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                 // A "disconnect" while the loader thread works (RVA 0xFBDFC0: 1 = a map, 4 = a save) frees what that thread
                 // uses: heap crash at RVA 0x65856A. At 2 = "press any key" the next map would never load. So it waits here,
                 // with everything behind it, until the level that loads is in and running.
-                const int loader = *(int*)((uint8_t*)GetModuleHandleA(nullptr) + 0xFBDFC0);  // shortcut: fixed RVA
+                const int loader = loader_state();
                 if (c == "disconnect" && (loader == 1 || loader == 4 || loader == 2)) {
+                    if (g_preload) g_preload = 2;
                     if (loader == 2 && g_loader_finish) g_loader_finish(g_loader);
                     std::lock_guard<std::mutex> lock(g_cmd_mutex);
                     g_cmd_queue.insert(g_cmd_queue.begin(), std::make_move_iterator(&c), std::make_move_iterator(cmds.data() + cmds.size()));
@@ -1738,7 +1782,12 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                 }
                 if (c == "@level_ready") {  // host, after re-hosting a new level: tell clients to rejoin now
                     engine_msg_send(4 /* MSG_LEVEL */, "", 0);
+                    g_called_back = true;
                     LOG_INFO("engine: level ready sent");
+                    continue;
+                }
+                if (c.rfind("@say ", 0) == 0) {
+                    coop_say(c.substr(5));
                     continue;
                 }
                 if (c == "@awake") {  // no picture and no level without the focus (FINDINGS 10.3): tell the engine that its window is in front, until it really is
@@ -1753,8 +1802,20 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                     if (engine_hosting()) engine_msg_send(8 /* MSG_BYE */, "", 0);
                     continue;
                 }
+                // The host has begun to load this level, so load it here as well: in a session or in a Steam lobby. What takes the time stays in memory, and when the
+                // host is ready, the usual join has its own copy of the level within a second. The engine's own worker does it: it keeps a connection.
+                if (c.rfind("@ahead ", 0) == 0) {
+                    if (engine_hosting() || g_preload || loader == 1 || loader == 4 || loader == 2) continue;  // then as before: the level after the host's
+                    LOG_INFO("engine: loading " + c.substr(7) + " together with the host");
+                    g_level_follow = true;
+                    g_preload = 1;
+                    if (g_mp_flag) *g_mp_flag = 0;
+                    g_change_map_orig(c.c_str() + 7);
+                    continue;
+                }
                 if (c == "@follow_done") {  // client, right after its "disconnect": engine traffic flows again
                     g_level_follow = false;
+                    g_preload = 0;
                     g_host_gone = false;  // our own disconnect may have looked like the host leaving
                     hold(false);
                     { std::lock_guard<std::mutex> lk(g_msg_mtx); for (Guest& g : g_guests) g.peer = nullptr; }
@@ -2340,7 +2401,9 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
             }
         }
     }
-    return g_peek_orig(m, h, a, b, r);
+    const BOOL got = g_peek_orig(m, h, a, b, r);
+    if (got && m->message == WM_QUIT) us_layout_back();
+    return got;
 }
 
 // net start (RVA 0x6B7EA0) fills two ENetAddress {ip, port=1000}: [rsp+1C0] = local bind (passed to
@@ -2724,8 +2787,7 @@ static void game_tick() {  // every frame on the game thread: what walks or chan
     // Client: a new body, the first one or after a death, appears on the host's spot.
     static uint8_t* last_ctl = nullptr;
     static uint16_t last_id = 0;
-    uint8_t* lvl = *(uint8_t**)((uint8_t*)GetModuleHandleA(nullptr) + 0xFBD820);  // shortcut: fixed RVA
-    uint8_t* ctl = lvl ? *(uint8_t**)(lvl + 0x38) : nullptr;
+    uint8_t* ctl = controlled();
     int local = *(int32_t*)((uint8_t*)GetModuleHandleA(nullptr) + 0xFD5028);  // net_core local slot index
     const bool new_body = ctl && ctl != last_ctl && local > 0 && engine_client_in_session();
     if (ctl && local > 0 && engine_client_in_session()) wear_mask_like_host(ctl, new_body);
@@ -3469,6 +3531,8 @@ static void frame_limit() {
 static void __fastcall netframe_hook(void* nc) {
     ++g_netframes;
     if (g_fps_limit) frame_limit();
+    // While a level loads the engine looks at the net (RVA 0x6B5D00), at "press any key" the host's does not: the partner heard nothing any more, and after some minutes they were out.
+    if (loader_state() == 2 && *(uintptr_t*)nc > 1 && g_mp_flag && !*g_mp_flag) ((void(__fastcall*)(void*))((uint8_t*)GetModuleHandleA(nullptr) + 0x6B5D00))(nc);
     // Network events (spawns) run 66 ms of game time after they were queued: net_core+0x108 { u16 seq; u32 time (+8);
     // void* data (+0x10) } x u16 count (+0x112), RVA 0x6B2490. A held game's clock stands still, so make them due now.
     for (int i = 0; g_held && g_net_time && i < *(uint16_t*)((uint8_t*)nc + 0x112); ++i) {
@@ -3501,13 +3565,13 @@ static const uint8_t kMsgMagic[4] = {0xFE, 'M', 'C', '1'};
 struct ActKey { uint16_t owner, count, index, pad; uint32_t cls; };  // a script block; cls = vtable RVA
 enum : uint8_t { MSG_PING = 1, MSG_PONG = 2, MSG_ACT = 3, MSG_LEVEL = 4, MSG_STATE = 5, MSG_DIED = 6, MSG_REPLAY = 7, MSG_BYE = 8, MSG_KEY = 9, MSG_GUNS = 10,
                  MSG_OWN = 11, MSG_LINK = 12, MSG_WAIT = 13, MSG_GIVE = 14, MSG_SHOT = 15, MSG_MOTION = 16, MSG_POSE = 17, MSG_FALL = 18, MSG_ROUNDS = 19,
-                 MSG_RIDE = 20, MSG_DIE = 21, MSG_BURN = 22, MSG_PUT = 23, MSG_TAKE = 24, MSG_RAIL = 25, MSG_HANDS = 26, MSG_LOOT = 27, MSG_CLIMB = 28, MSG_STILL = 29, MSG_DOWN = 30, MSG_NAME = 31,
-                 MSG_FROM = 32,  // the host passes on what a guest told: u8 its slot, u8 the type, then that message
-                 MSG_KIT = 33 };
+                 MSG_RIDE = 20, MSG_DIE = 21, MSG_BURN = 22, MSG_PUT = 23, MSG_TAKE = 24, MSG_RAIL = 25, MSG_HANDS = 26, MSG_LOOT = 27, MSG_CLIMB = 28, MSG_STILL = 29, MSG_DOWN = 30, MSG_NAME = 31, MSG_CHAT = 32, MSG_NEXT = 33,
+                 MSG_FROM = 34,  // the host passes on what a guest told: u8 its slot, u8 the type, then that message
+                 MSG_KIT = 35 };
 // A guest is connected to the host only. What it tells about its own body and what it does goes on to the other guests: this at once, a key when the host
 // has said what it does (key_run_remote), and what falls as the host's own (falls_update).
 static bool goes_on(uint8_t type) {
-    for (uint8_t t : {MSG_ACT, MSG_GUNS, MSG_SHOT, MSG_ROUNDS, MSG_RIDE, MSG_BURN, MSG_PUT, MSG_TAKE, MSG_HANDS, MSG_CLIMB, MSG_NAME}) if (t == type) return true;
+    for (uint8_t t : {MSG_ACT, MSG_GUNS, MSG_SHOT, MSG_ROUNDS, MSG_RIDE, MSG_BURN, MSG_PUT, MSG_TAKE, MSG_HANDS, MSG_CLIMB, MSG_NAME, MSG_CHAT}) if (t == type) return true;
     return false;
 }
 #pragma pack(push, 1)
@@ -3556,6 +3620,7 @@ struct Other {                                       // another player, by slot
     std::atomic<uint64_t> climb_at{0};
 };
 static Other g_others[kSlots];
+static std::vector<ChatLine> g_chat;                 // for the UI (g_msg_mtx)
 static bool in_the_air(int side) { return g_steps[side].falls || GetTickCount64() - g_others[side].climb_at < 400; }  // falls, or hangs on a ladder
 static std::atomic<uint64_t> g_helped_at{0};         // host: when MSG_DOWN came, sent as long as a guest helps somebody up
 static std::vector<Mine> g_loot_in;                  // MSG_LOOT, the same
@@ -3675,6 +3740,14 @@ static void msg_handle(int from, uint8_t type, const uint8_t* body, size_t n) { 
         const std::string name((const char*)body, n);
         std::lock_guard<std::mutex> lk(g_msg_mtx);
         if (lan_name_ok(name)) other.name = name;
+    } else if (type == MSG_NEXT && local_slot() >= 1) {
+        const std::string level((const char*)body, n);
+        if (level.rfind("2033\\", 0) == 0 && ui_level_known(level.substr(5))) engine_exec("@ahead " + level);
+    } else if (type == MSG_CHAT) {
+        const std::string line((const char*)body, n);
+        LOG_INFO("chat: a line of " + std::to_string(n) + " bytes from player " + std::to_string(from + 1));  // not what it says: players send their logs around
+        std::lock_guard<std::mutex> lk(g_msg_mtx);
+        if (n && lan_text_ok(line, kChatBytes) && g_chat.size() < 32) g_chat.push_back({false, line, from, other.name});
     } else if (type == MSG_BYE) {
         if (ui_end_video().empty()) coop_notice("The host ended the session.");  // else the story is over for both
         coop_run("@leave");
@@ -3684,8 +3757,8 @@ static void msg_handle(int from, uint8_t type, const uint8_t* body, size_t n) { 
     } else if (type == MSG_WAIT) {  // {which, 1 = to the very spot, to whom}
         if (n > 2 && body[0] == NOTICE_BROUGHT) engine_exec((body[1] ? "@come spot " : "@come ") + std::to_string(body[2]));
         else coop_notice(kNotices[n && body[0] < std::size(kNotices) ? body[0] : 0]);
-    } else if (type == MSG_DIED && !engine_hosting()) {  // from the host: who died, 1 + the slot
-        if (n >= 1) g_host_reloads = GetTickCount64(), coop_notice(kDiedText[body[0] == 1 + local_slot()]);
+    } else if (type == MSG_DIED && !engine_hosting()) {  // from the host: who died, 1 + the slot; 0 nobody, its player goes back
+        if (n >= 1) g_host_reloads = GetTickCount64(), coop_notice(body[0] ? kDiedText[body[0] == 1 + local_slot()] : "The host goes back to the last checkpoint.");
     } else if (type == MSG_DIED) {  // from the client
         LOG_INFO("coopmsg partner died");
         if (from > 0) g_partner_died[from] = n >= 2 ? 0x10000 | *(const uint16_t*)body : 1;
@@ -3926,7 +3999,7 @@ static int guest_comes(void* peer, void** lost) {
     }
     if (slot < 0) return -1;
     *lost = g_guests[slot].peer;
-    g_guests[slot] = {peer, ip, port, LOADING};
+    g_guests[slot] = {.peer = peer, .ip = ip, .port = port, .state = LOADING};
     return slot;
 }
 // RVA 0x6B4866, host: the engine gives a new peer the first free slot. Ours says which one, see guest_comes.
@@ -4011,6 +4084,8 @@ static int __fastcall service_hook(void* host, uint8_t* ev, uint32_t timeout) {
             {
                 std::lock_guard<std::mutex> lk(g_msg_mtx);
                 if (const int s = guest_slot(peer); s > 0) g_guests[s].peer = nullptr, guest = true;
+                for (Guest& g : g_guests)
+                    if (peer && g.was == peer && (g.was = nullptr, !g_called_back) && g_expect > 0) --g_expect;  // left while the level loads: nobody waits for them
             }
             if (guest) guests_count();
             if (guest && g_partner_here) g_expect = g_guests_here.load();  // the others don't wait for who has left
@@ -4043,6 +4118,8 @@ static int __fastcall service_hook(void* host, uint8_t* ev, uint32_t timeout) {
     }
 }
 
+struct Sent { uint16_t none = 0xFFFF; uint8_t slot, size = 4; uint32_t clock; };  // looks like one more thing in a state of the world
+
 static int __fastcall peer_send_hook(void* peer, uint8_t ch, uint8_t* pkt) {
     ++g_sends;
     if (void** place = std::find(std::begin(g_msg_peers), std::end(g_msg_peers), nullptr); !msg_peer_known(peer) && place != std::end(g_msg_peers))
@@ -4057,10 +4134,39 @@ static int __fastcall peer_send_hook(void* peer, uint8_t ch, uint8_t* pkt) {
     if (!(flags & 1)) msg_flush();
     // All that is reliable goes on channel 0, and the state of the world has channel 1 for itself (a connection has 4, and the receiver reads them all alike). There it doesn't wait until
     // something lost has been repeated. The engine puts what it tells others about a new player on channel 1, and its ENet (1.3.4) can jam a channel that carries both kinds: with three
-    // players one guest's world stood still until the next level (FINDINGS 1.2).
+    // players one guest's world stood still until the next level (FINDINGS 1.2). At the end of the state goes the clock it was made at, see read_state_hook. Older versions of the mod skip
+    // that: no thing has the id FFFF.
     ch = flags & 3 ? 0 : 1;
+    if (ch) {
+        const Sent s = {.slot = (uint8_t)local_slot(), .clock = game_clock()};
+        auto* more = len && !first && !(flags & 4) ? (uint8_t*)enet_malloc_fn()(len + sizeof(s)) : nullptr;
+        if (more) {
+            memcpy(more, *(void**)(pkt + 16), len), memcpy(more + len, &s, sizeof(s));
+            enet_free_fn()(*(void**)(pkt + 16));
+            *(uint8_t**)(pkt + 16) = more, *(size_t*)(pkt + 24) = len + sizeof(s);
+        }
+    }
     if (g_level_follow && local_slot() >= 1) { msg_packet_destroy(pkt); return 0; }  // our old level's state: keep it from the host
     return g_peer_send_orig(peer, ch, pkt);
+}
+
+// RVA 0x6B1990 (net, reader, place, age) reads one body from a state of the world and gives it the time "our clock - age". The engine's age is half the round trip,
+// counted from when the packet came. The clock at the packet's end (peer_send_hook) gives a steadier one, see steady.h.
+using read_state_t = void(__fastcall*)(void*, uint8_t**, float*, uint32_t);
+static read_state_t g_read_state_orig = nullptr;
+static void __fastcall read_state_hook(void* nc, uint8_t** reader, float* place, uint32_t age) {
+    static struct { SteadyClock steady; uint32_t clock, at; int read; } from[4];  // by the sender's slot
+    const uint8_t* r = *reader;  // +0x18 the bytes, +0x20 how many are read, +0x24 how many there are
+    const int read = *(const int*)(r + 0x20), size = *(const int*)(r + 0x24);
+    Sent s = {.none = 0};
+    if (size >= (int)sizeof(s)) memcpy(&s, *(uint8_t* const*)(r + 0x18) + size - sizeof(s), sizeof(s));
+    if (s.none == 0xFFFF && s.size == 4 && s.slot < std::size(from)) {
+        auto& f = from[s.slot];
+        if (s.clock != f.clock || read <= f.read) f.at = f.steady.stamp(s.clock, game_clock());  // the first body of this packet
+        f.clock = s.clock, f.read = read;
+        age = game_clock() - f.at;
+    }
+    g_read_state_orig(nc, reader, place, age);
 }
 
 // Diagnostics: net send job (RVA 0x6B4D00, queued every net frame). Gate: time global RVA 0xFC1124 >= [net_core+0xC].
@@ -4559,8 +4665,12 @@ static std::vector<AnimAct> g_anim_acts;  // client (g_act_mtx)
 static std::unordered_map<int, uint8_t*> g_moved_by;  // game thread: thing -> the block that moved it last, see goes_round
 struct UseSide { uint8_t *graph, *zone; uint64_t until; };
 static std::vector<UseSide> g_use_sides;  // game thread: zones that speak of the partner now, see use_event_hook
+struct Order { uint8_t told = 0xFF; uint32_t at = 0; };  // the number that the host told last, and when we gave an order ourselves, see unit_count_hook
+static std::unordered_map<uint8_t*, Order> g_orders;     // client: by unit
+static std::mutex g_orders_mtx;
 static void act_log_clear() {  // a level loads; ids come again
     { std::lock_guard<std::mutex> lk(g_msg_mtx); g_act_log.clear(), g_rounds_in.clear(); }
+    { std::lock_guard<std::mutex> lk(g_orders_mtx); g_orders.clear(); }
     g_moved_by.clear();
     g_use_sides.clear();
     g_lead = 0;
@@ -5300,10 +5410,27 @@ static bool ours_holds(uint8_t* e) {  // a trigger of our player's own script ho
     }
     return false;
 }
+// RVA 0x2F1060 (unit) counts its orders in unit+0xA39. On the client the script actions that the host passes on give orders too, and the host's next message is often still from before them: its
+// number was not the client's, so the old motion began again or the body went idle, and a frame or two later the new motion faded in from there. Such a message says nothing new.
+static void(__fastcall* g_unit_count_orig)(uint8_t*) = nullptr;
+static void __fastcall unit_count_hook(uint8_t* unit) {
+    if (local_slot() >= 1) {
+        std::lock_guard<std::mutex> lk(g_orders_mtx);
+        g_orders[unit].at = game_clock();
+    }
+    g_unit_count_orig(unit);
+}
+static bool before_own_order(uint8_t* unit, uint8_t number, bool tells = false) {
+    std::lock_guard<std::mutex> lk(g_orders_mtx);
+    Order& o = g_orders[unit];
+    const bool old = o.told == number && game_clock() - o.at < 1000;
+    if (tells) o.told = number;
+    return old;
+}
 static uint64_t __fastcall unit_state_hook(uint8_t* unit, uint32_t* msg) {
     if (msg[1] & 0x200) return 1;
     uint8_t* e = *(uint8_t**)(unit + 8);
-    if (ours_holds(e)) {
+    if (before_own_order(unit, msg[0] >> 21 & 0x1F, true) || ours_holds(e)) {
         unit[0xA39] = msg[0] >> 21 & 0x1F;
         unit[0xA3A] = msg[1] >> 2 & 0x1F;
         return 1;
@@ -8070,9 +8197,9 @@ static void track_entity() {  // every frame, game thread
 // The motion that a script gave a person or monster runs on by itself in each game, and only while that game draws the body: the two
 // drift apart. The host tells once a second which one is at which second, the client moves its own there.
 // The body's animator (skeleton+0xA0, vtable RVA 0xE4FF00): +0x28 clock of its last tick, +0x218 state memory, +0x220 size. In there the
-// playing node, found by its contents: +0 that clock, +8 and +0xC the second now and at the tick before, +0x10 length, +0x18 1/length, and
-// 0x18 before it the number of the motion, twice, +0x2D flags: 1 = it runs. Until it does, up to a second after a change, it has the new number with the old motion's
-// second. The motions' names: *(+0x9B8), +0x28 {data, name}[], +0x32 count.
+// players of its motions, found by their contents: +8 that clock, +0x10 and +0x14 the second now and at the tick before, +0x18 length, +0x20 1/length, +0x35 flags:
+// 1 = it runs, 2 = it goes round, its second then grows past the length, +0x96 number of the motion. While one motion blends into the next there are two. The motions' names:
+// *(+0x9B8), +0x28 {data, name}[], +0x32 count.
 static float* motion_time(uint8_t* e, uint32_t* name, bool* live) {
     __try {
         uint8_t *v = *(uint8_t**)(e + 0x100), *skel = v ? *(uint8_t**)(v + 0x100) : nullptr, *a = skel ? *(uint8_t**)(skel + 0xA0) : nullptr;
@@ -8080,14 +8207,14 @@ static float* motion_time(uint8_t* e, uint32_t* name, bool* live) {
         if (!mem || !given || *(uint8_t**)a != (uint8_t*)GetModuleHandleA(nullptr) + 0xE4FF00) return nullptr;
         const uint8_t* table = *(uint8_t**)(*(uint8_t**)(*(uint8_t**)(skel + 0x40) + 0x18) + 0x9B8);
         const uint32_t size = *(uint32_t*)(a + 0x220), clock = *(uint32_t*)(a + 0x28), count = table ? *(uint16_t*)(table + 0x32) : 0;
-        for (uint8_t* p = mem + 0x18; p + 0x30 <= mem + size; p += 4) {
-            const uint16_t n = *(uint16_t*)(p - 0x18);
-            const float len = *(float*)(p + 0x10);
-            if (*(uint32_t*)p != clock || n >= count || *(uint16_t*)(p - 0x16) != n || !(len > 0) || fabsf(len * *(float*)(p + 0x18) - 1) > 0.01f || !(p[0x2D] & 1) ||
+        for (uint8_t* p = mem; p + 0x98 <= mem + size; p += 4) {
+            const uint16_t n = *(uint16_t*)(p + 0x96);
+            const float len = *(float*)(p + 0x18);
+            if (*(uint32_t*)(p + 8) != clock || n >= count || !(len > 0) || fabsf(len * *(float*)(p + 0x20) - 1) > 0.01f || !(p[0x35] & 1) ||
                 *(uint8_t**)(*(uint8_t**)(table + 0x28) + n * 16 + 8) != given) continue;
             *name = *(uint32_t*)(given + 0x10);
             *live = game_clock() - clock < 200;
-            return (float*)(p + 8);
+            return (float*)(p + 0x10);
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {}
     return nullptr;
@@ -8096,16 +8223,26 @@ static void motions_update() {  // every frame, game thread
     uint32_t name = 0;
     bool live = false;
     if (engine_client_in_session()) {
+        struct Behind { uint32_t name; float left; };
+        static std::unordered_map<uint16_t, Behind> behind;  // motions that run a sixth faster or slower until they are right: nobody sees that, but everybody sees a step
+        static uint32_t last = 0;
+        const uint32_t now = game_clock();
+        const float most = (now - last < 100 ? now - last : 0) * 0.00016f;
+        last = now;
         std::vector<Motion> in;
         { std::lock_guard<std::mutex> lk(g_msg_mtx); in.swap(g_motions_in); }
         for (auto& m : in) {
             uint8_t* e = entity_by_id(m.who);
             float* t = e && is_creature(e) ? motion_time(e, &name, &live) : nullptr;
+            const bool was = behind.erase(m.who);
             if (!t || name != m.name) continue;
             const float len = t[2], d = t[0] > len || m.at > len ? remainderf(m.at - t[0], len) : m.at - t[0];  // past its length = it loops
-            if (fabsf(d) < 0.15f) continue;
-            const float to = t[0] + (live && fabsf(d) < 1 ? copysignf(0.1f, d) : d);  // a small step is not seen
-            t[0] = t[1] = to < 0 ? to + len : to;
+            if (fabsf(d) < (was ? 0.03f : 0.05f)) continue;
+            if (live && fabsf(d) < 1) {
+                behind[m.who] = {name, d};
+                continue;
+            }
+            t[0] = t[1] = t[0] + d < 0 ? t[0] + d + len : t[0] + d;
             static int logged = 0;
             if (fabsf(d) >= 1 && logged++ < 200) {
                 char s[96];
@@ -8113,11 +8250,20 @@ static void motions_update() {  // every frame, game thread
                 LOG_INFO(s);
             }
         }
+        std::erase_if(behind, [&](auto& b) {
+            uint8_t* e = entity_by_id(b.first);
+            float* t = e && is_creature(e) ? motion_time(e, &name, &live) : nullptr;
+            if (!t || name != b.second.name) return true;
+            const float step = std::clamp(b.second.left, -most, most);
+            t[0] = (std::max)(0.f, t[0] + step);
+            return !(b.second.left -= step);
+        });
         return;
     }
-    static uint64_t next = 0;
+    static uint64_t next = 0, held = 0;
+    if (g_held) held = GetTickCount64();
     if (!engine_hosting() || !g_partner_here || GetTickCount64() < next) return;
-    next = GetTickCount64() + 1000;
+    next = GetTickCount64() + (GetTickCount64() - held < 3000 ? 200 : 1000);  // a partner who has just come has every motion somewhere else
     uint8_t* server = *(uint8_t**)((uint8_t*)GetModuleHandleA(nullptr) + 0xFBD850);  // shortcut: fixed RVA
     std::vector<Motion> out;
     for (int i = 0; server && i < *(uint16_t*)(server + 0x1A) && out.size() < 128; ++i) {
@@ -8275,7 +8421,7 @@ static bool other_state(uint8_t* e) {  // is the host's copy in a state that its
 // belongs to an older command than the client has (unit+0xA39, see unit_state_hook). The engine's own message can be a second later.
 static void state_take(uint8_t* e, int state, int command) {
     uint8_t* unit = *(uint8_t**)(e + 0xA38);
-    if (!unit || state >= kStates || (state >= 4 && state <= 6) || ((command - unit[0xA39]) & 0x1F) > 15) return;  // 6: a script's motion
+    if (!unit || state >= kStates || (state >= 4 && state <= 6) || ((command - unit[0xA39]) & 0x1F) > 15 || before_own_order(unit, (uint8_t)command)) return;  // 6: a script's motion
     const int now = body_state(unit);
     if (now == state || ours_holds(e) || (by_speed(now) && by_speed(state) && !other_state(e))) return;  // the speed is quicker, but may be an old one
     (*(uint64_t(__fastcall***)(uint8_t*, uint8_t**, uint32_t, uint32_t, uint32_t))unit)[0x4A8 / 8](unit, body_states() + state, 0, 1, 1);
@@ -9512,7 +9658,9 @@ static void partner_hide_update() {
         uint8_t* e = entity_by_id(*(uint16_t*)(pl + 0x64));
         if (e && e != me && (scene || off2(e, cam) < 0.4f * 0.4f || off2(e, (float*)(me + 0xF0)) < 0.3f * 0.3f)) with_children(e, want);
     }
-    if (want == g_hidden) return;
+    static uint64_t until = 0;  // it stays hidden a moment longer: between two scenes, or while both squeeze past each other, it blinked
+    if (!want.empty()) until = GetTickCount64() + 400;
+    if (want == g_hidden || (want.empty() && GetTickCount64() < until)) return;
     if (want.empty() != g_hidden.empty()) LOG_INFO(want.empty() ? "other player's body: shown" : scene ? "other player's body: hidden (scene)" : "other player's body: hidden (in our camera)");
     {
         std::lock_guard<std::mutex> lk(g_hide_mtx);
@@ -10199,6 +10347,8 @@ static void install_netframe_counter() {
         MH_CreateHook(exe + 0x37B6A0, (LPVOID)&web_burns_hook, (LPVOID*)&g_web_burns_orig) != MH_OK || MH_EnableHook(exe + 0x37B6A0) != MH_OK)
         LOG_ERROR("engine: web hook failed: webs burn in one game only");
     if (memcmp(exe + 0x3B7060, "\x48\x89\x5C\x24\x18\x55\x56\x57\x41\x54\x41\x55\x41\x56\x41\x57\x48\x83\xEC\x50\x48\x8B\xF9", 23) != 0 ||
+        memcmp(exe + 0x2F1060, "\x0F\xB6\x81\x39\x0A\x00\x00\xFE\xC0", 9) != 0 || MH_CreateHook(exe + 0x2F1060, (LPVOID)&unit_count_hook, (LPVOID*)&g_unit_count_orig) != MH_OK ||
+        MH_EnableHook(exe + 0x2F1060) != MH_OK ||
         MH_CreateHook(exe + 0x3B7060, (LPVOID)&unit_state_hook, (LPVOID*)&g_unit_state_orig) != MH_OK || MH_EnableHook(exe + 0x3B7060) != MH_OK)
         LOG_ERROR("engine: unit state hook failed: the client can crash in a fight");
     if (memcmp(exe + 0x3B6C20, "\x48\x89\x5C\x24\x18\x48\x89\x6C\x24\x20\x56\x57\x41\x56\x48\x83\xEC\x20", 18) != 0 ||
@@ -10329,6 +10479,9 @@ static void install_netframe_counter() {
             MH_EnableHook((LPVOID)*sj);
             g_net_time = (uint32_t*)(*sj + 0x55 + *(int32_t*)(*sj + 0x51));  // mov rax,[rip+disp] at +0x4E
         }
+    if (memcmp(exe + 0x6B1990, "\x48\x89\x5C\x24\x10\x48\x89\x6C\x24\x18\x48\x89\x4C\x24\x08\x56", 16) != 0 ||
+        MH_CreateHook(exe + 0x6B1990, (LPVOID)&read_state_hook, (LPVOID*)&g_read_state_orig) != MH_OK || MH_EnableHook(exe + 0x6B1990) != MH_OK)
+        LOG_ERROR("engine: state hook failed: the other game's bodies move unevenly over an uneven line");
     if (auto cs = find("0F B6 54 24 78 4C 8B C7 49 8B CE E8")) {
         LPVOID ps = (LPVOID)(*cs + 16 + *(int32_t*)(*cs + 12));
         if (MH_CreateHook(ps, (LPVOID)&peer_send_hook, (LPVOID*)&g_peer_send_orig) == MH_OK) MH_EnableHook(ps);
@@ -10409,7 +10562,7 @@ int engine_who_died() {
 }
 void engine_tell_death(int who) {
     const uint8_t body = (uint8_t)who;
-    coop_notice(kDiedText[who == 1]);
+    if (who) coop_notice(kDiedText[who == 1]);
     engine_msg_send(MSG_DIED, &body, 1);
 }
 bool engine_host_reloads() { return g_host_reloads && GetTickCount64() - g_host_reloads < 30000; }
@@ -10417,8 +10570,9 @@ bool engine_hosts_here() { return engine_hosting() && g_hosted_start == g_level_
 bool engine_client_in_session() {
     return !g_host_gone && g_mp_flag && *g_mp_flag && local_slot() >= 1 && g_players->size >= 2 && controlled();
 }
-bool engine_level_following() { return g_level_follow; }
-bool engine_level_ready() { return g_level_ready.exchange(false); }
+bool engine_level_following() { return g_level_follow && !g_host_gone; }  // when its game dies while it loads, nobody has to wait for the level
+bool engine_level_ready() { return !(g_preload && loader_state() == 1) && g_level_ready.exchange(false); }  // our own copy first
+bool engine_loaded_ahead() { return g_preload == 1 && loader_state() == 2; }
 // net_core.host is a real ENet host (1 = local-only marker) and we are slot 0. A joining game has slot 0 too until the host
 // answers: seen as "new level while hosting", and the client became a host.
 bool engine_hosting() { return g_players && *(uintptr_t*)((uint8_t*)g_players - 0x18) > 1 && local_slot() == 0 && !g_connected; }
@@ -10475,6 +10629,16 @@ void coop_notice(const std::string& text) {
     LOG_INFO("notice: " + text);
     if (g_notices.size() < 16) g_notices.push_back(text);
 }
+void coop_say(const std::string& text) {
+    engine_msg_send(MSG_CHAT, text.data(), text.size());
+    std::lock_guard<std::mutex> lk(g_msg_mtx);
+    g_chat.push_back({true, text});
+}
+std::vector<ChatLine> coop_take_chat() {
+    std::lock_guard<std::mutex> lk(g_msg_mtx);
+    return std::exchange(g_chat, {});
+}
+
 std::vector<std::string> coop_take_notices() {
     std::lock_guard<std::mutex> lk(g_status_mtx);
     return std::exchange(g_notices, {});

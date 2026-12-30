@@ -84,6 +84,8 @@ Whatever does not start with `@` goes to the game's console: `map 2033\l01_hunte
 | `@steam create`, `join`, `ready`, `invite` | the Steam lobby without the menu; `join` and `invite` take the first friend |
 | `@pass_title` | past the intro video and the title screen |
 | `@awake` | go on at the title screen although another window has the focus |
+| `@ahead <level>` | partner: load this level now, because the host has begun to; the usual join follows once the host is ready |
+| `@say <text>` | a line in the chat |
 | `@finish_load`, `@unpause_all` | after a level load: "press any key", and end every pause |
 | `@wait <s>`, `@wait_log <text> [s]` | wait, or wait until the engine logs a text |
 | `@pad <buttons hex> <lx> <ly> <ms> [rx ry lt rt]` | gamepad input: A 1000, B 2000, X 4000, Y 8000, START 10, BACK 20; `rt` 255 fires. `@pad off`: the real one again |
@@ -108,6 +110,7 @@ Whatever does not start with `@` goes to the game's console: `map 2033\l01_hunte
 | `src/engine.cpp` | engine hooks and commands, with the addresses they rely on |
 | `src/display.cpp` | full screen, borderless and window, Alt+Enter, field of view, the mouse; without a session as well |
 | `src/limbs.h` | puts the arms of the other player's body where that player's hands are |
+| `src/steady.h` | gives what the other game sends its place in our time, so that bodies move evenly over an uneven line |
 | `src/steam.cpp` | Steam lobbies, invites, and the engine's packets over Steam |
 | `src/lan.cpp` | games on the local network (UDP 2033) |
 | `src/presence.cpp` | what friends see in Discord and Steam |

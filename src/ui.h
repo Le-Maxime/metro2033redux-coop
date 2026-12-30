@@ -14,6 +14,7 @@ void ui_press_key(uint32_t key, uint32_t ms, uint32_t delay_ms = 0);
 // Tests ("@mouse <x> <y>"): moves the menu's cursor to this pixel.
 void ui_move_mouse(float x, float y);
 
+
 // The co-op save written last: a checkpoint or a level's end ("coop_auto_save"), or the state when hosting began ("coop_session").
 std::string ui_newest_save();
 // Whether the game has this save, without the "2033_" in front ("coop_l04_riga.player").
@@ -23,6 +24,7 @@ void ui_rules_of_save(const char* name);
 
 // The title the game shows for a level: "BOURBON" for "l04_riga".
 std::string ui_level_name(const std::string& id);
+bool ui_level_known(const std::string& id);  // one of the story's levels
 
 // The video at the end of the story, "" until it is due. See video_hook.
 std::string& ui_end_video();
