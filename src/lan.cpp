@@ -3,6 +3,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <shellapi.h>
 #include <algorithm>
 #include <atomic>
 #include <cstring>
@@ -74,6 +75,19 @@ static void set_text(char (&to)[32], const std::string& s) {
     memcpy(to, s.data(), n);
 }
 
+// The Epic Games launcher starts the game with -epicusername=<name>, or with -epicusername="<name>".
+static std::string epic_name(const wchar_t* command_line) {
+    std::string name;
+    int n = 0;
+    wchar_t** args = CommandLineToArgvW(command_line, &n);
+    for (int i = 1; args && i < n; ++i) {
+        char utf8[128] = {};
+        if (!_wcsnicmp(args[i], L"-epicusername=", 14) && WideCharToMultiByte(CP_UTF8, 0, args[i] + 14, -1, utf8, sizeof(utf8), nullptr, nullptr)) name = utf8;
+    }
+    LocalFree(args);
+    return text_ok(name.c_str(), name.size() + 1) ? name : "";
+}
+
 static std::string player_name() {
     if (!g_name.empty() && text_ok(g_name.c_str(), g_name.size() + 1)) return g_name;
     // the game has loaded and started this DLL itself; the name is the one Steam shows to other players anyway
@@ -84,7 +98,7 @@ static std::string player_name() {
         void* friends = get ? get() : nullptr;  // null while Steam isn't running
         if (const char* n = friends ? name(friends) : nullptr; n && *n) return n;
     }
-    return "";
+    return epic_name(GetCommandLineW());
 }
 std::string lan_player_name() {
     char name[32] = {};

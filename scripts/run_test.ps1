@@ -4,6 +4,7 @@
 # -Steam: as players have it: the mod is installed as dinput8.dll, so nothing is injected, and the two meet in a Steam lobby
 # (stand-in for Steam, target steam_mock). The host has to open one ("@steam create"); then the client is started with
 # "+connect_lobby <id>", as Steam does when somebody accepts an invite
+# $env:METRO_HOST_OPTIONS / $env:METRO_CLIENT_OPTIONS: start options for the game itself, the first one with a "+" (docs/DEVELOPING.md, Epic)
 # -Join: address for the client with -Launcher. A second pair of installs can run beside the first with other ports
 # (engine_bind_port in both ini files, e.g. 1002 and 1003, and -Join 127.0.0.1:1002)
 # usage: run_test.ps1 [-Client] [-Launcher | -Steam] [-Join <address>] [-Wait 80] [-HostDir <dir>] [-ClientDir <dir>]
@@ -43,6 +44,7 @@ foreach ($k in $installs.Keys) {
         for ($i = 0; $i -lt 120 -and -not ((Test-Path $hl) -and (Select-String $hl -Pattern $sign -Quiet)); $i++) { Start-Sleep 1 }
     }
     [string[]]$la = if ($k -eq 'host') { '--host' } elseif ($Steam) { '--second', '+connect_lobby', '5001' } else { '--join', $Join, '--second' }
+    if ($options = [Environment]::GetEnvironmentVariable("METRO_$($k)_OPTIONS")) { $la += -split $options }
     & "$(LogDir $installs[$k])\MetroCoopLauncher.exe" @la | Out-Null  # Out-Null waits for the GUI exe
     "launcher $k exit $LASTEXITCODE"
 }

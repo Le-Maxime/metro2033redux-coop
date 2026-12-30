@@ -36,7 +36,7 @@ struct Config {
     uint32_t fps_limit = 0;         // frames per second at most, 0 = no limit
     uint16_t engine_bind_port = 0;  // 0 = engine default 1000; e.g. 1001 for a second instance on the same PC
     std::string join_address;       // the host joined last
-    std::string player_name;        // shown in the game list of other players; empty = the Steam name
+    std::string player_name;        // shown in the game list of other players; empty = the name in the store
     std::string mode;               // set by the launcher: "host" = host once a level is loaded, "join" = join join_address
                                     // once the main menu is up; empty = the player uses the co-op menu
 };
@@ -249,11 +249,12 @@ static std::string instance_dir() {
 }
 
 // The exe of the Next-Gen update, by its PE header: every address in this mod is for that one. Steam's copy is encrypted on
-// disk but the same in memory once its DRM has let the player in.
+// disk but the same in memory once its DRM has let the player in. The Epic Games Store's is the same without the DRM's section.
 static bool supported_exe() {
     const uint8_t* exe = (uint8_t*)GetModuleHandleA(nullptr);
     auto* nt = (IMAGE_NT_HEADERS*)(exe + ((IMAGE_DOS_HEADER*)exe)->e_lfanew);
-    return nt->FileHeader.TimeDateStamp == 0x6ADB4A67 && nt->OptionalHeader.SizeOfImage == 0x15A9000;
+    const DWORD size = nt->OptionalHeader.SizeOfImage;
+    return nt->FileHeader.TimeDateStamp == 0x6ADB4A67 && (size == 0x15A9000 || size == 0x156F000);
 }
 
 // Until the game's code is readable (the first bytes of its real entry point, RVA 0x615F28), which Steam's DRM can delay by
@@ -443,12 +444,25 @@ static DWORD WINAPI main_thread(LPVOID) {
 
 }  // namespace metro_coop
 
+// GetProcAddress without GetProcAddress: Epic's overlay replaces that one and gives out a DirectInput8Create of its own, which calls the
+// "dinput8.dll" that the game has loaded. That is ours, so the two called each other until the stack was full.
+static void* export_of(HMODULE dll, const char* name) {
+    const auto* base = (const uint8_t*)dll;
+    if (!base) return nullptr;
+    const auto* nt = (const IMAGE_NT_HEADERS*)(base + ((const IMAGE_DOS_HEADER*)base)->e_lfanew);
+    const auto* table = (const IMAGE_EXPORT_DIRECTORY*)(base + nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT].VirtualAddress);
+    const auto *names = (const DWORD*)(base + table->AddressOfNames), *functions = (const DWORD*)(base + table->AddressOfFunctions);
+    for (DWORD i = 0; i < table->NumberOfNames; ++i)
+        if (!strcmp((const char*)base + names[i], name)) return (void*)(base + functions[((const WORD*)(base + table->AddressOfNameOrdinals))[i]]);
+    return nullptr;
+}
+
 // What the game wants from dinput8.dll: passed on to the one from Windows.
 extern "C" __declspec(dllexport) HRESULT WINAPI DirectInput8Create(HINSTANCE inst, DWORD version, REFIID iid, void** out, IUnknown* outer) {
     static const auto real = [] {
         char path[MAX_PATH] = {};
         GetSystemDirectoryA(path, MAX_PATH);
-        return (decltype(&DirectInput8Create))GetProcAddress(LoadLibraryA((std::string(path) + "\\dinput8.dll").c_str()), "DirectInput8Create");
+        return (decltype(&DirectInput8Create))export_of(LoadLibraryA((std::string(path) + "\\dinput8.dll").c_str()), "DirectInput8Create");
     }();
     return real ? real(inst, version, iid, out, outer) : E_FAIL;
 }

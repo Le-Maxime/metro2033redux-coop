@@ -30,6 +30,8 @@ bool engine_wait_log_hit();
 bool engine_reads_save();
 // "gameload <save>" is about to run.
 void engine_save_chosen(const char* save);
+// Runs the engine's "gameload", also for somebody who has only played co-op.
+uint64_t engine_gameload(uint64_t(__fastcall* load)(void*, const char*), void* command, const char* save);
 
 // Level starts seen since engine_init ("loader_finish: mapstate_running"; the main menu counts as one).
 int engine_level_starts();

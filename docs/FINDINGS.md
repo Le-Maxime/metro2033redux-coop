@@ -36,6 +36,20 @@ document replaces is in the git history (`git show f528773:docs/FINDINGS.md`).
   the same addresses. On disk only `.text` differs (encrypted), and the entry point is in the extra section `.bind`. Once
   Steam's DRM has decrypted the code in memory, everything here holds for it too (verified in an install from Steam: every hook goes
   in, a level runs as the host's).
+- The Epic Games Store's `metro.exe` (SHA-256 `506e96bef28d0f8f64e682ae0a7d64d8c7164e367154fc5ad4c8cc02871b8cf7`) is the same program without Steam's DRM: each of its sections,
+  `.text` included, equals the unpacked exe byte for byte. Only `.bind` is missing, so the image is 0x156F000 long instead of 0x15A9000. Every address here holds for it. `content.vfx`,
+  all `.vfs*` files and the folder `2033` are the same as Steam's, too (all compared byte by byte on 2026-12-30). The mod plays with it as host and as guest, together with a copy of
+  Steam's version (verified with Epic's exe in a copy of the game: menu, LAST CHECKPOINT, level change, deaths, names). Started by Epic's own launcher: unknown.
+- One program serves three stores (derived): at its start it tries `steam_api64.dll`, then `EOSSDK-Win64-Shipping.dll`, then `Galaxy64.dll` (RVA 0x665EC0), and keeps which one it was at +8 of the object
+  at 0xFBD768: 1 Steam, 2 Epic, 3 GOG. The network code does not ask that object. Whether GOG's present exe is this one is unknown.
+- Only with Steam are the saves in a cloud storage. With the other two they are plain files in `Documents\4A Games\Metro 2033\` (the folder is the wide string at RVA 0xF41DC0, RVA 0x2EFB0
+  puts the name behind it): the same names and contents as in Steam's storage, and behind the contents 4 bytes with their CRC-32 (verified, a save from Steam's version loads that way; the
+  check is in RVA 0x65E5F0). The game opens a file for writing without sharing it (RVA 0x2ED70), so nobody may have it open just then. `USERPROFILE` decides where `Documents` is.
+- Without a login the Epic version plays as well: the log says `PROS: can't login: doesn't have auth tickets`, and saves and network work (verified). `-epicusername=` on the command line is the
+  player's name in the store, Epic's launcher hands it over (derived). `-devauth -devhost=<address> -devcred=<name>` makes it ask a tool on that address for a login, never Epic's page (verified, for tests).
+- Epic's overlay (`EOSOVH-Win64-Shipping.dll`, in the game about 4 s after its start when Epic's launcher is installed) replaces `GetProcAddress` for everybody. For `DirectInput8Create` of a
+  `dinput8.dll` it gives out a function of its own, which calls the one the game has imported. That is ours, and ours asked `GetProcAddress` for Windows' function: the two called each other
+  until the stack was full, 5 s after the start (verified from the dump). `export_of` looks into the export table instead.
 - Steam installs only the C++ runtimes of 2010 and 2012 for this game (depots 228983 and 228984 in its manifest). A DLL built with
   today's compiler needs an `MSVCP140.dll` that is
   [at least as new](https://learn.microsoft.com/en-us/cpp/porting/binary-compat-2015-2017), and with an older one `std::mutex` can crash
@@ -1736,6 +1750,9 @@ Used by `src/ui.cpp` and `src/dllmain.cpp`.
 ### 10.3 Title screen (verified)
 - The first key at the title screen loads the player's profile (`^config_load user.cfg`: key bindings, settings, saves).
   Before that `gameload` is echoed and dropped, and a level runs without the player's key bindings.
+- `gameload` (RVA 0x53DA0) is dropped as well while the string at save manager+0x2050 is empty, the level of the last save. The main menu reads it from `auto_save` (RVA 0x678C40), and
+  every save that is written sets it (RVA 0x679CF0). Somebody who has only played co-op has no `auto_save`, so LAST CHECKPOINT did nothing after a new start of the game, in any store.
+  `engine_gameload` puts a name there for the time of the call, and no longer: the game's menu offers "Continue" by that string. Verified with a copy that has only co-op saves.
 - Only "use" (E, or pad A) skips the intro video; Esc and Enter just bring up "PRESS E TO SKIP".
 - After 2 minutes without input the main menu plays a video, and a level that loads behind it shows nothing. The console
   command `skip_video` ends it (handler RVA 0x53D40, does nothing without a video).

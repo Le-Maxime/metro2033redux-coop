@@ -16,7 +16,7 @@ struct LanGame {
     bool compatible = true;  // false: another version of the mod, only address is filled in
 };
 
-// player_name: what others see; empty = the Steam name, else "Host". game_port: the UDP port this game hosts on.
+// player_name: what others see; empty = the name in the store, else "Host". game_port: the UDP port this game hosts on.
 void lan_init(const std::string& player_name, uint16_t game_port);
 
 // This player's name for the other one, UTF-8, at most 31 bytes; empty = not known. And a check for one that came over the network.

@@ -981,6 +981,18 @@ bool engine_reads_save() {
     uint8_t* mgr = *(uint8_t**)((uint8_t*)GetModuleHandleA(nullptr) + 0xFBD7A8);
     return mgr && *(uint32_t*)(mgr + 0x1D90) >= 5;  // 5 to 7: reading, 1 to 4: writing
 }
+// The engine drops a "gameload" while the level's name at +0x2050 is empty. The main menu reads it from "auto_save" (RVA 0x678C40), and who has only played co-op has none.
+// It gets a name for the time of the call and no longer: the game's own menu offers "Continue" by it.
+uint64_t engine_gameload(uint64_t(__fastcall* load)(void*, const char*), void* command, const char* save) {
+    uint8_t* mgr = *(uint8_t**)((uint8_t*)GetModuleHandleA(nullptr) + 0xFBD7A8);
+    uint8_t** level = (uint8_t**)(mgr + 0x2050);
+    uint8_t* before = *level;
+    if (before && *(uint16_t*)(before + 0xC)) return load(command, save);
+    uint8_t* lent = *level = (uint8_t*)g_str_shared(*g_strc, "coop", 4, 0);
+    const uint64_t result = load(command, save);
+    if (*level == lent) *level = before, --*(int*)(lent + 8);  // else the engine has let go of it
+    return result;
+}
 
 // Count of "loader_finish: mapstate_running" lines = level starts since injection (the main menu is one too).
 static std::atomic<int> g_level_starts{0};

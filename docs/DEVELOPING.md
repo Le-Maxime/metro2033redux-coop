@@ -33,6 +33,11 @@ Self-checks: `cmake --build build --config Release --target lan_test steam_mock 
    scripts\smoke_test.ps1 -Revive                             # the partner goes down: helped up once, left alone once
    ```
 
+**Epic Games' version**: a third copy of the folder with Epic's `metro.exe` and `EOSSDK-Win64-Shipping.dll` and without `steam_api64.dll`. It reads and writes its saves in
+`%USERPROFILE%\Documents\4A Games\Metro 2033\`, so start it with another `USERPROFILE`. A save from Steam's version works there with its CRC-32 (4 bytes, little endian) behind it. With
+`-devauth -devhost=localhost:6300 -devcred=x` it does not ask Epic for a login. `METRO_HOST_OPTIONS` and `METRO_CLIENT_OPTIONS`, both beginning with a `+`, hand such options
+to `run_test.ps1`, and `-epicusername=<name>` is the player's name.
+
 The scripts use `MetroCoopLauncher.exe`, which starts a second copy next to the first (the game allows one) and loads
 `metro_coop.dll` if the mod is not installed as `dinput8.dll`. `run_test.ps1` starts the two copies without checking anything.
 
@@ -44,7 +49,7 @@ controls, `p` its parent, `h` its health.
 
 | key | default | meaning |
 |---|---|---|
-| `player_name` | empty | your name above your head in the other game and in the list of games on the local network; empty = your Steam name |
+| `player_name` | empty | your name above your head in the other game and in the list of games on the local network; empty = your name in Steam or Epic Games |
 | `menu_key` | F7 | F1 to F12, not F10 (the game uses it) |
 | `discord_status`, `steam_status` | true | whether Discord and Steam show friends what you play; the same as F7, SETTINGS |
 | `revive` | false | the host's rule: who is shot goes down and can be helped up; the same as IF ONE DIES in the menu |

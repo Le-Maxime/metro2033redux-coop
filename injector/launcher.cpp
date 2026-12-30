@@ -27,14 +27,15 @@ static fs::path find_game() {
 
 // The mod uses fixed addresses of one metro.exe build; with any other the game would just crash.
 static bool supported_game(const fs::path& exe) {
-    static const char* kSha256 = "097df1a2be592e652e5f082bb7ecbcf4043d159034f65d2ec6ed34b7efb96f31";
+    static const char kSha256[] = "097df1a2be592e652e5f082bb7ecbcf4043d159034f65d2ec6ed34b7efb96f31";
+    static const char kEpic[] = "506e96bef28d0f8f64e682ae0a7d64d8c7164e367154fc5ad4c8cc02871b8cf7";  // the Epic Games Store's comes without DRM
     std::ifstream f(exe, std::ios::binary);
     std::vector<char> data{std::istreambuf_iterator<char>(f), {}};
     UCHAR h[32];
     if (BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, (PUCHAR)data.data(), (ULONG)data.size(), h, 32)) return false;
     char hex[65];
     for (int i = 0; i < 32; ++i) snprintf(hex + 2 * i, 3, "%02x", h[i]);
-    return !strcmp(hex, kSha256);
+    return !strcmp(hex, kSha256) || !strcmp(hex, kEpic);
 }
 
 // Hostname / IPv4[:port] characters only: the address ends up in the DLL's ';'-separated command list.

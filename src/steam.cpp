@@ -436,6 +436,10 @@ static void run_hook() {
 void steam_tick() {
     static bool done = false;
     HMODULE game = done ? nullptr : GetModuleHandleA("steam_api64.dll"), dll = game;
+    if (!game && !done) {
+        std::lock_guard<std::mutex> lk(g_mtx);
+        g_problem = "Lobbies need the game from Steam.";
+    }
     if (!game) return;
     done = true;
     char mock[MAX_PATH] = {};  // tests: a stand-in for Steam, two copies on one PC are two players then (tests/steam_mock.cpp)

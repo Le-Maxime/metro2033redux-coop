@@ -4,22 +4,25 @@ METRO 2033 REDUX CO-OP: HOW TO PLAY
 An early test build for two players. Expect bugs. New versions: https://github.com/realblastex/metro2033redux-coop/releases
 
 What you need
-- Both players: Metro 2033 Redux on Steam (the Next-Gen update), Windows, and the same version of this mod. The mod contains no
-  game files.
+- Both players: Metro 2033 Redux from Steam or Epic Games (the Next-Gen update), Windows, and the same version of this mod. The mod
+  contains no game files.
+- The game from Epic Games plays over LAN / DIRECT IP, also with a friend who has it on Steam. Lobbies and invites need Steam.
+- GOG: it may work, but there is no support for it. We have no copy of that version and have not tried it. Back up your saves.
 
 Install (both players)
 1. Back up your saves.
-2. Open the game folder: in Steam, right-click the game, Manage, Browse local files.
+2. Open the game folder. In Steam: right-click the game, Manage, Browse local files. In Epic Games: Library, the three dots at the
+   game, Manage, the folder at Installation.
 3. Extract the zip there. dinput8.dll has to lie next to metro.exe, beside the folder metro_coop.
 - An antivirus program may distrust the file, because it changes a running game. The source code is at
   https://github.com/realblastex/metro2033redux-coop if you want to check it or build the file yourself.
 
 Start
-- Start the game from Steam as always.
+- Start the game from Steam or Epic Games as always.
 - F7 opens the co-op menu, at the title screen, in the main menu and while you play. On a gamepad: BACK and START together.
   The menu works with the mouse, with the arrow keys and ENTER, and with a gamepad.
 
-Play over Steam
+Play over Steam (both of you have the game there)
 1. One player, the host: F7, CREATE LOBBY. LEVEL chooses what to play: your last checkpoint, a new game, or a level you have
    reached. For the last two you pick the play style and the difficulty, as in the game's own menu. IF ONE DIES chooses between
    CHECKPOINT and REVIVE, see "While you play". Your friend sees all of it in the lobby.
@@ -31,7 +34,7 @@ Play over Steam
 - START WITHOUT PARTNER lets the host begin alone. A friend can still join later, right into the level.
 - Nobody needs an address or an open port.
 
-Play without Steam's lobby (same network, or by address)
+Play without Steam's lobby (same network, or by address; the way for the game from Epic Games)
 1. Host: F7, LAN / DIRECT IP, HOST A GAME, and choose what to play. Allow metro.exe in Windows Firewall when Windows asks: the
    game uses UDP port 1000, the list of games UDP port 2033.
 2. Friend: F7, LAN / DIRECT IP, JOIN A GAME. Pick the game from the list, or type the host's address, which the host sees in
@@ -54,6 +57,7 @@ While you play
   you stand still. When a ghost or a pit kills one, both go back to the last checkpoint.
 - Both of you can take an enemy from behind: V kills, E knocks out.
 - On the trolley of Trolley Combat the story puts both of you at the gun. Each of you turns and fires your own.
+- On the handcar of Chase each of you has Artyom's seat, in your own game. You don't see each other during the ride.
 - A friend who joins for the first time gets a copy of what the host carries. From then on each of you has your own things. The
   friend keeps them in the next level, and gets back what they had when you go back to a checkpoint.
 - Where the air is bad each of you needs a gas mask and puts it on (G). When the host already wears one, the friend's new body
@@ -102,8 +106,8 @@ If something breaks
 
 Settings (metro_coop.ini in the metro_coop folder)
 - menu_key: F1 to F12 (not F10), if F7 does not suit you.
-- player_name: the name above your head in your partner's game, and in the list of games on the local network. Empty = your Steam
-  name.
+- player_name: the name above your head in your partner's game, and in the list of games on the local network. Empty = your name
+  in Steam or Epic Games.
 - discord_status, steam_status: true or false, the same as F7, SETTINGS.
 - revive: true or false, the same as IF ONE DIES in the menu. Only the host's counts.
 - fps_limit: frames per second at most, for example 60. 0 = no limit. Try it when the graphics card gets too hot or the driver

@@ -16,6 +16,7 @@
 #include <cstring>
 #include <ctime>
 #include <deque>
+#include <fstream>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -540,6 +541,15 @@ static void* steam_storage() {
             if (void* storage = get()) return storage;
     return nullptr;
 }
+// Without Steam (the Epic Games Store's version) the saves are files, in a folder whose path the game writes to this address at its start.
+static bool saves_are_files() { return !GetModuleHandleA("steam_api64.dll"); }
+static std::wstring save_file(const std::string& name) { return &at<wchar_t>(g_exe, 0xF41DC0) + (L"2033_" + std::wstring(name.begin(), name.end())); }
+static int64_t save_time(const std::string& name) {  // 0: there is none
+    if (struct _stat64 file; saves_are_files()) return _wstat64(save_file(name).c_str(), &file) ? 0 : file.st_mtime;
+    void* storage = steam_storage();
+    auto time_of = steam_function<int64_t (*)(void*, const char*)>("SteamAPI_ISteamRemoteStorage_GetFileTimestamp");
+    return storage && time_of ? time_of(storage, ("2033_" + name).c_str()) : 0;
+}
 
 // How hard the story is: the choices of the game's own NEW GAME menu, with its numbers.
 struct Rules { int difficulty = 1; bool survival = false; };
@@ -561,17 +571,17 @@ static Rules g_rules;  // picked last; the ini keeps it
 
 struct Save { std::string name; int64_t time = 0; std::string level; int difficulty = -1; bool survival = false; };
 // The co-op game goes on from here: the last checkpoint, or the state saved when hosting began. The single-player saves are left alone.
-static Save newest_save() {
+static Save newest_save(const Save& known = {}) {
     Save best{"coop_session"};
-    void* storage = steam_storage();
-    auto time_of = steam_function<int64_t (*)(void*, const char*)>("SteamAPI_ISteamRemoteStorage_GetFileTimestamp");
-    if (!storage || !time_of) return best;
     for (const char* name : {"coop_auto_save", "coop_session"})
-        if (int64_t t = time_of(storage, (std::string("2033_") + name).c_str()); t > best.time) best = {name, t};
+        if (int64_t t = save_time(name); t > best.time) best = {name, t};
+    if (!best.time) return best;
     // a save begins with its level's path, "2033\l04_riga", readable also in a packed one
     char head[160] = {};
-    if (auto read = steam_function<int32_t (*)(void*, const char*, void*, int32_t)>("SteamAPI_ISteamRemoteStorage_FileRead"))
-        read(storage, ("2033_" + best.name).c_str(), head, sizeof(head));
+    if (!known.level.empty() && best.name == known.name && best.time == known.time) best.level = known.level;  // read each once: the game cannot write a file that we have open
+    else if (saves_are_files()) std::ifstream(save_file(best.name), std::ios::binary).read(head, sizeof(head));
+    else if (auto read = steam_function<int32_t (*)(void*, const char*, void*, int32_t)>("SteamAPI_ISteamRemoteStorage_FileRead"))
+        read(steam_storage(), ("2033_" + best.name).c_str(), head, sizeof(head));
     for (auto& l : kLevels) {
         const std::string path = std::string("2033\\") + l.id;
         if (std::search(head, std::end(head), path.c_str(), path.c_str() + path.size() + 1) != std::end(head)) best.level = l.id;
@@ -587,6 +597,7 @@ void ui_rules_of_save(const char* name) {
     WritePrivateProfileStringA("saves", name, rules.c_str(), g_ini.c_str());
 }
 bool ui_save_there(const std::string& name) {
+    if (saves_are_files()) return save_time(name);
     auto exists = steam_function<bool (*)(void*, const char*)>("SteamAPI_ISteamRemoteStorage_FileExists");
     void* storage = steam_storage();
     return storage && exists && exists(storage, ("2033_" + name).c_str());
@@ -595,7 +606,7 @@ bool ui_save_there(const std::string& name) {
 static const Save& checkpoint() {
     static Save save;
     static uint64_t next = 0;
-    if (GetTickCount64() >= next) { save = newest_save(); next = GetTickCount64() + 2000; }
+    if (GetTickCount64() >= next) { save = newest_save(save); next = GetTickCount64() + 2000; }
     return save;
 }
 
@@ -611,7 +622,7 @@ static const std::vector<int>& reached_levels() {
     if (GetTickCount64() < next) return levels;
     next = GetTickCount64() + 2000;
     levels.clear();
-    const bool unknown = !steam_storage();
+    const bool unknown = !saves_are_files() && !steam_storage();
     for (int i = 1; i < (int)std::size(kLevels); ++i)
         if (const std::string file = kLevels[i].id + std::string(".player"); i < 2 || unknown || ui_save_there(file) || ui_save_there("coop_" + file)) levels.push_back(i);
     return levels;
@@ -1470,7 +1481,7 @@ static uint64_t __fastcall change_map_hook(void* command, const char* level) {  
 static uint64_t __fastcall gameload_hook(void* command, const char* save) {  // "Load last checkpoint"
     if (!in_session()) {
         engine_save_chosen(save);
-        return g_gameload_orig(command, save);
+        return engine_gameload(g_gameload_orig, command, save);
     }
     if (engine_hosting() || coop_status().players < 2) coop_run("@reload");
     else coop_notice("Only the host can load a checkpoint.");
