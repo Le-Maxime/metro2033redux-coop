@@ -753,7 +753,8 @@ static void page_settings() {
     detail(!store ? "DISCORD" : epic ? "EPIC GAMES" : "STEAM");
     para(!store ? "Your profile shows your level, co-op or single player, how many of two are in, and how long you have been playing."
          : epic ? "Your friends on Epic Games see your level, co-op or single player, and how many of two are in."
-                : "Friends who open \"View game info\" see your level, co-op or single player, and how many of two are in. The two of you stand together in the friends list.");
+                : "A friend who right-clicks your name and picks \"View game info\" sees your level, co-op or single player, and how many of two are in. The friends list itself only "
+                  "says which game you play: Steam takes such texts from a game's publisher alone.");
     if (!(!store ? g_show_discord : epic ? g_show_epic : g_show_steam))
         para(store ? "Off: friends only see which game you play." : "Off: the mod tells Discord nothing. Discord may still show the game by itself.");
     else if (const std::string now = presence_text(); !now.empty()) para("Now: " + now);
@@ -799,7 +800,7 @@ static void page_session(const CoopStatus& st) {
     fact("STATUS", phase_text(st));
     if (!st.level.empty()) fact("LEVEL", level_name(st.level));
     fact("PLAYERS", std::to_string(st.players) + " OF " + std::to_string(st.places));
-    if (st.players > 1 && st.ping_ms >= 0) fact("PING", std::to_string(st.ping_ms) + " MS");
+    if (st.players > 1 && st.ping_ms >= 0) fact(st.players > 2 ? "HIGHEST PING" : "PARTNER PING", std::to_string(st.ping_ms) + " MS");
     if (st.difficulty >= 0) fact("DIFFICULTY", difficulty_name(st.difficulty)), fact("PLAY STYLE", style_name(st.survival));
     if (st.host || st.players > 1) fact("IF ONE DIES", rule_name(st.revive));
     static std::string own;

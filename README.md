@@ -48,7 +48,8 @@
 - **Loading in step**: both games stand still until both have loaded the level, then start within about 0.3 s of each other. When one
   of you pauses, both games stand still.
 - **Joining late**: who comes later gets the scene that is running and the world as the host has it, down to the lamps that are switched off.
-- **Friends see what you play**, with nothing to set up: Discord and Steam or Epic Games show the level and how many of two are in.
+- **Friends see what you play**, with nothing to set up: Discord and Epic Games show the level and how many of two are in. Steam shows
+  that only after a right click on your name, under "View game info": its friends list takes such texts from a game's publisher alone.
   F7, SETTINGS switches each of them off.
 
 **One story, two players in it**

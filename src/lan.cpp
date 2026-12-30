@@ -36,6 +36,9 @@ struct Seen { LanGame game; uint64_t at; };
 static std::mutex g_mtx;
 static std::map<uint32_t, Seen> g_seen;  // by Packet::id
 static std::atomic<uint64_t> g_search_until{0};
+static std::atomic<uint32_t> g_ping_to{0};
+static std::atomic<int> g_ping{-1};
+static std::atomic<uint64_t> g_ping_seen{0};
 static std::string g_name;
 static uint16_t g_game_port = 1000;
 
@@ -138,6 +141,13 @@ static void ask_everyone(SOCKET s, const Packet& p) {
     }
 }
 
+static double now_ms() {
+    LARGE_INTEGER t, second;
+    QueryPerformanceCounter(&t);
+    QueryPerformanceFrequency(&second);
+    return 1000. * t.QuadPart / second.QuadPart;
+}
+
 static void lan_thread() {
     WSADATA wsa;
     if (WSAStartup(MAKEWORD(2, 2), &wsa)) return;
@@ -145,7 +155,8 @@ static void lan_thread() {
     QueryPerformanceCounter(&t);
     const uint32_t id = t.LowPart ^ (GetCurrentProcessId() << 12);
     SOCKET ask = INVALID_SOCKET, host = INVALID_SOCKET;
-    uint64_t next_ask = 0, next_open = 0;
+    uint64_t next_ask = 0, next_open = 0, next_ping = 0;
+    double pinged = 0;
     for (;;) {
         const uint64_t now = GetTickCount64();
         const CoopStatus st = coop_status();
@@ -164,6 +175,19 @@ static void lan_thread() {
             memcpy(p.magic, kAsk, 8);
             p.protocol = kCoopProtocol;
             if (ask != INVALID_SOCKET) ask_everyone(ask, p);
+        }
+        if (const uint32_t to = g_ping_to; to && now >= next_ping) {
+            next_ping = now + 1000;
+            if (ask == INVALID_SOCKET) ask = open_socket(0);
+            Packet p = {};
+            memcpy(p.magic, kAsk, 8);
+            p.protocol = kCoopProtocol;
+            sockaddr_in a = {};
+            a.sin_family = AF_INET;
+            a.sin_port = htons(kPort);
+            a.sin_addr.s_addr = to;
+            pinged = now_ms();
+            if (ask != INVALID_SOCKET) sendto(ask, (const char*)&p, sizeof(p), 0, (sockaddr*)&a, sizeof(a));
         }
         fd_set ready;
         FD_ZERO(&ready);
@@ -197,6 +221,7 @@ static void lan_thread() {
                 uint32_t from_id;
                 LanGame g;
                 if (!parse_answer(buf, n, ip, from_id, g)) continue;
+                if (from.sin_addr.s_addr == g_ping_to && pinged) g_ping = (std::max)(1, (int)(now_ms() - pinged + .5)), g_ping_seen = now, pinged = 0;
                 std::lock_guard<std::mutex> lk(g_mtx);
                 if (g_seen.size() < 32 || g_seen.count(from_id)) g_seen[from_id] = {g, now};
             }
@@ -219,6 +244,9 @@ std::vector<LanGame> lan_games() {
     for (auto& [id, s] : g_seen) out.push_back(s.game);
     return out;
 }
+
+void lan_ping_to(uint32_t ip) { if (g_ping_to.exchange(ip) != ip) g_ping_seen = 0; }
+int lan_ping() { return g_ping_seen && GetTickCount64() - g_ping_seen < 5000 ? g_ping.load() : -1; }
 
 std::string lan_own_address() {
     // connecting a UDP socket sends nothing, it only makes Windows pick the network card

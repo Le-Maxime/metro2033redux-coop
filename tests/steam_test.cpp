@@ -127,6 +127,7 @@ static void play(const std::string& who) {
         assert(steam_lobby().state == SteamLobby::Starting);
         g_status.host = true;
         talk(s, {0xF0000002, 0xF0000003});
+        wait("the ping", [] { return steam_ping() == 60; });
         wait("the third player to leave", [] { return steam_lobby().players.size() == 2; });
         SetEvent(g_saw_third_leave);
         wait("the partner to leave", [] { return steam_lobby().players.size() == 1; });

@@ -83,6 +83,7 @@ Whatever does not start with `@` goes to the game's console: `map 2033\l01_hunte
 | `@come [spot]` | the same, unless a seat or a scene holds ours, with the word that we were far behind; `spot`: right where they stand, not a step behind |
 | `@steam create`, `join`, `ready`, `invite` | the Steam lobby without the menu; `join` and `invite` take the first friend |
 | `@pass_title` | past the intro video and the title screen |
+| `@awake` | go on at the title screen although another window has the focus |
 | `@finish_load`, `@unpause_all` | after a level load: "press any key", and end every pause |
 | `@wait <s>`, `@wait_log <text> [s]` | wait, or wait until the engine logs a text |
 | `@pad <buttons hex> <lx> <ly> <ms> [rx ry lt rt]` | gamepad input: A 1000, B 2000, X 4000, Y 8000, START 10, BACK 20; `rt` 255 fires. `@pad off`: the real one again |

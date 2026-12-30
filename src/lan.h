@@ -26,6 +26,11 @@ bool lan_name_ok(const std::string& name);
 // Hosts that answered in the last 4 s. Calling this keeps the search running (one question per second).
 std::vector<LanGame> lan_games();
 
+// The way to a host on UDP and back, in ms, asked once a second. In the game's own network code an answer waits for the next frame and the next send of both
+// games, so a cable looked like 50 ms. ip as in sockaddr_in, 0 = nobody. -1 = no answer: over the internet UDP 2033 is mostly closed.
+void lan_ping_to(uint32_t ip);
+int lan_ping();
+
 // This PC's address on its main network, to tell the other player. Empty without a network.
 std::string lan_own_address();
 

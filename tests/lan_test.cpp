@@ -5,7 +5,8 @@
 #include "../src/lan.cpp"
 
 namespace metro_coop {
-CoopStatus coop_status() { return {}; }
+static CoopStatus g_status;
+CoopStatus coop_status() { return g_status; }
 bool steam_in_lobby() { return false; }
 
 static void check() {
@@ -55,6 +56,16 @@ static void check() {
 
     assert(epic_name(L"\"E:\\Epic Games\\metro.exe\" -AUTH_TYPE=exchangecode -epicusername=\"Artyom \u00C9va\" -epicuserid=1") == "Artyom \xC3\x89va");
     assert(epic_name(L"metro.exe -epicusername=Artyom -epiclocale=en") == "Artyom" && epic_name(L"metro.exe -epicusername=").empty() && epic_name(L"metro.exe").empty());
+
+    // the way to a host in this PC and back takes less than 1 ms: 1 is shown. A busy PC may need more, not the 50 that waiting for frames makes
+    assert(lan_ping() == -1);
+    g_status.host = true;  // answers here, too
+    lan_init("Artyom", 1000);
+    lan_ping_to(htonl(INADDR_LOOPBACK));
+    for (int i = 0; i < 400 && lan_ping() < 0; ++i) Sleep(10);
+    assert(lan_ping() >= 1 && lan_ping() < 20);
+    lan_ping_to(0);
+    assert(lan_ping() == -1);
 }
 }  // namespace metro_coop
 
