@@ -7,9 +7,11 @@ TEST BUILD FOR THREE PLAYERS
 - Everything goes as this guide says for two, only with one friend more: the host invites both. Where it says "both", all of you are
   meant, and a few texts in the game still say "partner".
 - A friend with the game from Epic Games cannot be in the Steam lobby. The host invites the friend on Steam and starts the game. When
-  the level runs, the friend on Epic Games opens F7, LAN / DIRECT IP, JOIN A GAME and types the host's address. Over the internet the
-  host's router has to forward UDP port 1000 to the host's PC. Or you three use a VPN, and the address is the host's address there.
+  the level runs, the friend on Epic Games opens F7, LAN / DIRECT IP, JOIN A GAME and types the host's address. The host allows
+  metro.exe in Windows Firewall when Windows asks. Over the internet the host's router has to forward UDP port 1000 to the host's PC.
+  Or you three use a VPN, and the address is the host's address there.
 - Everybody can leave and come back while the others play on.
+- F8 takes a friend to the host, and the host to the friend who is ahead.
 - With REVIVE only one of you can be down at a time. When a second one goes down, it is back to the checkpoint for all.
 - A fourth player is turned away.
 - After playing, please send the logs of all three, from the folder metro_coop: metro_coop.log and engine.log, with the level, about
