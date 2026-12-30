@@ -85,6 +85,7 @@
 
 - **Borderless**, a window or full screen: F7, SETTINGS switches while the game runs, and Alt+Enter goes to a window and back. The game has no borderless
   mode of its own, and it shrinks a window as big as the screen.
+- **Field of view**: 80, 90, 100 or 110 degrees from side to side.
 - **Raw mouse**: the view turns exactly as far as you move the mouse, also with one that reports 8000 times a second. It can be switched off.
 - **Hotkeys work**: Alt+Tab, the volume keys, the talk key of a voice chat and other programs' hotkeys. The game swallows them.
 - Full screen keeps the refresh rate of your screen with vertical sync on, instead of 60 Hz.

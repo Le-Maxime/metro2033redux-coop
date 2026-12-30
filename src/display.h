@@ -8,6 +8,9 @@ enum class Display { Fullscreen, Borderless, Window };
 Display display_mode();
 void display_set(Display want);  // from the next frame on; the game's own user.cfg keeps it
 
+int fov();  // from side to side on a 16:9 screen, in degrees; the game's own is 80
+void fov_set(int degrees);  // the game's own user.cfg keeps it
+
 bool raw_mouse();
 void raw_mouse_set(bool on);  // the ini keeps it
 

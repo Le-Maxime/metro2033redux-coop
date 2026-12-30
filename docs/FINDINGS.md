@@ -1529,6 +1529,8 @@ All of this is the game alone, without a session as well. `src/display.cpp` hold
   (record, width, height) makes it fit a new swap chain. It gives every window a frame and shrinks it until frame and taskbar fit beside it: 2560 x 1440 on a screen of that size became 2544 x 1353, and the picture was scaled to that.
 - The engine reads `r_fullscreen` only when it starts. 0xEF710 takes over the settings at a reset, 0x827B10 picks size and refresh rate, 0x828310 lets go of the old swap chain and makes the new one (pointer at RVA 0xF4C760, DXGI factory
   and output at device+0x348 and +0x360). The mod changes byte 0xFBDF55 right before 0xEF710, so full screen, borderless and a window can be switched while the game runs, in a session as well.
+- The game's options have neither full screen nor the field of view, only `user.cfg` has. `r_base_fov` (float at RVA 0xF3E4EC, at most 90) is the angle up and down: 50.6 is 80 degrees from side to side at 16:9. It counts at once. The
+  first-person arms are drawn with the same angle and end at the elbow: with 90 and more the open sleeve shows while a revolver is aimed, a rifle is fine at 110.
 - With vertical sync on, the engine asks for 60 Hz in full screen, whatever the screen can do. The mod asks for the rate of the desktop.
 - **Alt+Enter**: DXGI has a handler of its own that sees the key before the window does. It turned the swap chain to full screen behind the engine's back, and the engine crashed at 0x827EAC when it let go of a chain that is in full screen
   (null + 0x330). `DXGI_MWA_NO_ALT_ENTER` alone does not stop that handler, `DXGI_MWA_NO_WINDOW_CHANGES` together with it does. The mod handles the key itself, and turns full screen off before a chain goes.

@@ -81,6 +81,8 @@ Screen and mouse
 - F7, SETTINGS, DISPLAY switches between FULL SCREEN, BORDERLESS and WINDOW while you play. Borderless looks like full screen, in
   the size of your screen, and you get to other programs and back without waiting. The game itself has no such choice.
 - Alt+Enter switches to a window and back.
+- FIELD OF VIEW: 80 is the game's own, 90, 100 and 110 show more to the sides. Above 80 you see where the sleeve ends when you aim a
+  revolver, because the game's arms are made for 80.
 - RAW MOUSE is on: the view turns exactly as far as you move the mouse, at any speed. If aiming feels different from before, set
   the sensitivity again in the game's options, or switch it off to get the game's own smoothing and acceleration back.
 - Hotkeys of other programs, the talk key of a voice chat and the Windows key work while the game is in front. The game alone

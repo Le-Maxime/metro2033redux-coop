@@ -12,6 +12,7 @@
 #include <dinput.h>
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 
 #include "MinHook.h"
 #include "engine.h"
@@ -24,7 +25,7 @@ constexpr uintptr_t kWindow = 0xFBDF30;       // the window: size +0 and +8, HWN
 constexpr uintptr_t kWindowed = 0xFBDF55;     // byte
 constexpr uintptr_t kChain = 0xF4C760;        // IDXGISwapChain*
 constexpr uintptr_t kWanted = 0xFD6D40;       // int[2]: "r_res_hor" and "r_res_vert"
-constexpr uintptr_t kVideoBits = 0xF3E4F0;    // 4 = "r_fullscreen"
+constexpr uintptr_t kFov = 0xF3E4EC;          // float, "r_base_fov": up and down, in degrees, at most 90
 constexpr uintptr_t kTakeSettings = 0xEF710;  // uint32 (renderer): a reset takes over the settings; not 0 = the swap chain is made anew
 constexpr uintptr_t kPickMode = 0x827B10;     // uint64 (device, DXGI_MODE_DESC*): size and refresh rate for a new swap chain
 constexpr uintptr_t kSizeWindow = 0x6BFCD4;   // uint64 (window, width, height): makes it fit the new swap chain
@@ -33,6 +34,8 @@ constexpr uintptr_t kReadMouse = 0x9496D0;    // uint64 (input): gives what the 
 constexpr uintptr_t kLook = 0x275010;         // uint8 (receiver, x, y, wheel): turns the view
 constexpr uintptr_t kInertia = 0xF2EB90;      // float, "mouse_inertion": so much of a movement is done at once, .9
 constexpr uintptr_t kCurve = 0xF2EF20;        // int, "mouse_curve_num": 0 to 3 = an acceleration curve, 4 = none
+
+constexpr double kDegree = 3.14159265358979 / 180;
 
 static uint8_t* const g_exe = (uint8_t*)GetModuleHandleA(nullptr);
 template <class T> static T& at(void* base, uintptr_t offset) { return *(T*)((uint8_t*)base + offset); }
@@ -173,6 +176,13 @@ static LRESULT CALLBACK wndproc_hook(HWND h, UINT msg, WPARAM w, LPARAM l) {
         return 0;
     }
     return g_wndproc_orig(h, msg, w, l);
+}
+
+// The game's options leave it out, only user.cfg has it.
+int fov() { return (int)std::lround(std::atan(std::tan(at<float>(g_exe, kFov) * kDegree / 2) * 16 / 9) * 2 / kDegree); }
+void fov_set(int degrees) {
+    engine_exec("r_base_fov " + std::to_string(std::atan(std::tan(degrees * kDegree / 2) * 9 / 16) * 2 / kDegree));
+    engine_exec("config_save");
 }
 
 static std::atomic<bool> g_raw{true};
