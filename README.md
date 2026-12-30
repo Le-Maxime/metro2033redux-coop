@@ -164,7 +164,7 @@ players and compare the two games: who stands where, what everybody does, carrie
 for a few minutes: invite, join and loading over Steam worked, and what they saw wrong is fixed since.
 
 v0.5.5 went through the whole round, all 27 levels included. Epic Games' version was tried as host and as guest, with the program from Epic's store
-in a copy of the game and without its launcher.
+in a copy of the game, and started once from its launcher.
 
 **Something went wrong?** Open an [issue](https://github.com/realblastex/metro2033redux-coop/issues/new/choose): the level, who hosted, what
 happened, and the logs of both players from the folder `metro_coop`. Look through the logs first: they hold folder names of your PC and your

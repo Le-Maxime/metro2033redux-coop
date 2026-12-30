@@ -39,7 +39,7 @@ document replaces is in the git history (`git show f528773:docs/FINDINGS.md`).
 - The Epic Games Store's `metro.exe` (SHA-256 `506e96bef28d0f8f64e682ae0a7d64d8c7164e367154fc5ad4c8cc02871b8cf7`) is the same program without Steam's DRM: each of its sections,
   `.text` included, equals the unpacked exe byte for byte. Only `.bind` is missing, so the image is 0x156F000 long instead of 0x15A9000. Every address here holds for it. `content.vfx`,
   all `.vfs*` files and the folder `2033` are the same as Steam's, too (all compared byte by byte on 2026-12-30). The mod plays with it as host and as guest, together with a copy of
-  Steam's version (verified with Epic's exe in a copy of the game: menu, LAST CHECKPOINT, level change, deaths, names). Started by Epic's own launcher: unknown.
+  Steam's version (verified with Epic's exe in a copy of the game: menu, LAST CHECKPOINT, level change, deaths, names). Started by Epic's own launcher with a real login it works too (verified on 2026-12-30: menu, a new game as host, quit).
 - One program serves three stores (derived): at its start it tries `steam_api64.dll`, then `EOSSDK-Win64-Shipping.dll`, then `Galaxy64.dll` (RVA 0x665EC0), and keeps which one it was at +8 of the object
   at 0xFBD768: 1 Steam, 2 Epic, 3 GOG. The network code does not ask that object. Whether GOG's present exe is this one is unknown.
 - Only with Steam are the saves in a cloud storage. With the other two they are plain files in `Documents\4A Games\Metro 2033\` (the folder is the wide string at RVA 0xF41DC0, RVA 0x2EFB0
@@ -47,9 +47,9 @@ document replaces is in the git history (`git show f528773:docs/FINDINGS.md`).
   check is in RVA 0x65E5F0). The game opens a file for writing without sharing it (RVA 0x2ED70), so nobody may have it open just then. `USERPROFILE` decides where `Documents` is.
 - What the game does with Epic's services (read in the code): achievements, stats, a question who owns it. It fetches 46 functions by name into a table at the object of 0xFBD768, none for presence, friends, lobbies or
   peer to peer, though the DLL has them. `EOS_Platform_Create` (called in RVA 0x6BDDE0) gets the flags 0x70: the overlay is on, nothing is switched off. `EOS_Auth_Login` (in RVA 0x6BD370) asks for the rights 7: profile, list of friends,
-  presence. The object at 0xFBD868 has the state at +0 (4 = logged in), the platform at +8 and the Epic account id at +0x10. So the mod could show friends a text there with the game's own login:
+  presence. The object at 0xFBD868 has the state at +0 (4 = logged in), the platform at +8 and the Epic account id at +0x10 (before the login the one from `-epicuserid=`). So a mod can show friends a text there with the game's own login:
   `EOS_PresenceModification_SetRawRichText`, fewer than 255 bytes, which Epic's overlay shows [as it is](https://dev.epicgames.com/docs/epic-online-services/accounts-and-social/social-overlay/sdk-integration).
-  Unknown: whether Epic's servers let 4A's product do it. A Join button there needs a lobby, a session or a text that says how to join, and with an address in it every friend would see the host's.
+  Epic's servers let 4A's product do it: with a real login `EOS_Presence_SetPresence` answers `EOS_Success` (verified on 2026-12-30). What a friend sees then: not looked at yet. A Join button there needs a lobby, a session or a text that says how to join, and with an address in it every friend would see the host's.
 - Without a login the Epic version plays as well: the log says `PROS: can't login: doesn't have auth tickets`, and saves and network work (verified). `-epicusername=` on the command line is the
   player's name in the store, Epic's launcher hands it over (derived). `-devauth -devhost=<address> -devcred=<name>` makes it ask a tool on that address for a login, never Epic's page (verified, for tests).
 - Epic's overlay (`EOSOVH-Win64-Shipping.dll`, in the game about 4 s after its start when Epic's launcher is installed) replaces `GetProcAddress` for everybody. For `DirectInput8Create` of a
