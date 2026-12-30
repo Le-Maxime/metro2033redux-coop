@@ -798,7 +798,7 @@ static void page_session(const CoopStatus& st) {
     fact("STATUS", phase_text(st));
     if (!st.level.empty()) fact("LEVEL", level_name(st.level));
     fact("PLAYERS", std::to_string(st.players) + " OF 2");
-    if (st.players > 1 && st.ping_ms >= 0) fact("PING TO PARTNER", std::to_string(st.ping_ms) + " MS");
+    if (st.players > 1 && st.ping_ms >= 0) fact("PARTNER PING", std::to_string(st.ping_ms) + " MS");
     if (st.difficulty >= 0) fact("DIFFICULTY", difficulty_name(st.difficulty)), fact("PLAY STYLE", style_name(st.survival));
     if (st.host || st.players > 1) fact("IF ONE DIES", rule_name(st.revive));
     static std::string own;
