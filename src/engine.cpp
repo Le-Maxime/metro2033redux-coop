@@ -9799,16 +9799,50 @@ static uint64_t __fastcall speed_hook(uint8_t* e, float* matrix, float* speed, f
     return pace(m);
 }
 
+static place_t g_place_creature_orig = nullptr;
+struct Placed { uint32_t at, jumped; };  // when a copy last went by the network, and when it last jumped (game clock)
+// A person whom a script puts elsewhere, or who comes out of hiding there, has not walked: the copy slid there within 0.2 s, up to 13 m and in plain view.
+// from: where it was. True: this is such a jump, and what it was told before is forgotten.
+static bool is_jump(uint8_t* e, const float* from, const Placed* was) {
+    uint8_t* states = *(uint8_t**)(e + 0x1C0);
+    const int n = states ? *(uint16_t*)(states + 0x29A) : 0;
+    uint8_t* s = n ? *(uint8_t**)(states + 0x290) : nullptr;  // newest first, 0x40 bytes each: 0x30 of state (place, angle at +0x10), then its time
+    const uint32_t now = game_clock();
+    if (!s || (int)(now - *(uint32_t*)(s + 0x30)) > 500) return false;
+    const auto way = [s](const void* p) {
+        const float *a = (float*)s, *b = (const float*)p;
+        return sqrtf((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
+    };
+    bool jump = (!was || now - was->at > 500) && way(from) > 1;
+    jump |= n > 1 && is_cut(way(s + 0x40), *(float*)(s + 0x10) - *(float*)(s + 0x50), *(uint32_t*)(s + 0x30) - *(uint32_t*)(s + 0x70), was && now - was->jumped < 200);
+    if (jump) for (uint8_t* old : {states + 0x2A0, states + 0x2E0}) memcpy(old, s, 0x30);
+    for (int i = 1; jump && i < n; ++i) memcpy(s + 0x40 * i, s, 0x30);
+    return jump;
+}
 // A creature that dies on its feet plays a death motion (bit 2 of entity+0x314) and goes limp 0.5 to 2 s later. The motion carries it along, up to
 // 3 m, but only in the host's game: on a client nothing moves a body that is in the hands of its own motion (RVA 0x19DEDC). It died on the spot
 // and jumped when it went limp. With another bit there (8 is free) the engine sees a dying body that the network moves. See also falls_update.
-static place_t g_place_creature_orig = nullptr;
 static uint64_t __fastcall place_creature_hook(uint8_t* e, float dt, float* matrix, float* ahead, float* at, uint32_t* flag) {
-    if (local_slot() <= 0 || !dying(e)) return g_place_creature_orig(e, dt, matrix, ahead, at, flag);
+    if (local_slot() <= 0) return g_place_creature_orig(e, dt, matrix, ahead, at, flag);
+    const bool dies = dying(e);
     auto* hands = (volatile long*)(e + 0x314);
-    _InterlockedOr(hands, 8), _InterlockedAnd(hands, ~2L);
+    if (dies) _InterlockedOr(hands, 8), _InterlockedAnd(hands, ~2L);
+    const float from[3] = {matrix[12], matrix[13], matrix[14]};
     const uint64_t r = g_place_creature_orig(e, dt, matrix, ahead, at, flag);
-    _InterlockedOr(hands, 2), _InterlockedAnd(hands, ~8L);
+    if (r) {
+        static std::unordered_map<uint8_t*, Placed> placed;
+        static std::mutex mtx;
+        const uint32_t now = game_clock();
+        Placed p{now, now - 1000};
+        bool known;
+        { std::lock_guard<std::mutex> lk(mtx); const auto was = placed.find(e); if ((known = was != placed.end())) p = was->second; }
+        if (!(*hands & 2) && is_jump(e, from, known ? &p : nullptr)) p.jumped = now, g_place_creature_orig(e, 0.1f, matrix, ahead, at, flag);  // 0.1 s: it eases no more
+        p.at = now;
+        std::lock_guard<std::mutex> lk(mtx);
+        if (placed.size() > 4000) placed.clear();
+        placed[e] = p;
+    }
+    if (dies) _InterlockedOr(hands, 2), _InterlockedAnd(hands, ~8L);
     return r;
 }
 

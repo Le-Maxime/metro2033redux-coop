@@ -323,6 +323,10 @@ argument: gone in the same frame, also in a pause (RVA 0x6A9030 puts it on the l
 - A creature's copy is placed by RVA 0x19DEDC (players 0x1F61F0). It does not go by the network while it hangs on something (2.2), is dead or in a
   script's hands (waiting triggers +0x70A, bit 4 of +0x314), or while its own motion moves it (bit 2 of +0x314). Otherwise it is pushed to the
   interpolated place with its capsule, so a wall can hold it back (RVA 0x79FA10).
+- A state is 0x30 bytes: place, angle in radians at +0x10, tilt at +0x14; its time follows at +0x30. A creature's copy was not told of cuts either: when a script put somebody elsewhere or let them come out of hiding there, it slid and turned
+  there within 0.2 s, in plain view (Pavel in `l17_trolley_combat`, 13 m; Ulman in `l28_driving`, 7 m, where the host's own game slides him for 0.1 s). Two states that lie further apart than anything runs or turns now count as a cut
+  (`is_cut` in `src/steady.h`: 40 m/s or 30 radians a second; a librarian's leap reaches 30 m/s, a script's jump starts at 60), and so does more than 1 m to the first state after half a second without one. What follows within 0.2 s
+  belongs to the cut, because the host may have sent a picture from the middle of it. The older states are overwritten, and a second call with 0.1 s puts the body there at once (verified: the same two steps and turns in both games, 30 ms apart).
 - What is active but not in the list in `l19` are sleeping templates that scripts clone, and scenery.
 - Hits travel both ways: the host sees the client's shots, and the other way round (2.7).
 - A creature's state message is written by RVA 0x3B6C20 (people: then 0x513850) and read by 0x3B6E50, which sets the enemy
