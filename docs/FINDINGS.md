@@ -206,7 +206,9 @@ back to the time from ping to pong.
 - Steam: `status` is the text under "View game info", `steam_player_group` puts players together in the friends list
   ([documentation](https://partner.steamgames.com/doc/api/ISteamFriends#SetRichPresence); not seen from a friend's side yet). A line in
   the friends list itself needs `steam_display` and a text that the game's publisher has uploaded. There is none for this game (verified:
-  `ICommunityService/GetAppRichPresenceLocalization` for app 286690 has no tokens), so a mod cannot have one.
+  `ICommunityService/GetAppRichPresenceLocalization` for app 286690 has no tokens), so a mod cannot have one. Two players who looked for it on
+  2026-12-30 saw only the game's name. The client's own code says the same (read in `steamui`, December 2026): without texts for the app the line is
+  empty whatever `steam_display` says, and `status` is used in the window "View game info" only.
 - Loading a checkpoint goes through the menu for less than a second. What Discord gets has to be the same twice, a second apart.
 - Switched off in the co-op menu: the mod closes the pipe, and Discord drops the activity with it. Steam forgets a key that is set to "".
 

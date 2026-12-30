@@ -751,7 +751,8 @@ static void page_settings() {
     detail(!store ? "DISCORD" : epic ? "EPIC GAMES" : "STEAM");
     para(!store ? "Your profile shows your level, co-op or single player, how many of two are in, and how long you have been playing."
          : epic ? "Your friends on Epic Games see your level, co-op or single player, and how many of two are in."
-                : "Friends who open \"View game info\" see your level, co-op or single player, and how many of two are in. The two of you stand together in the friends list.");
+                : "A friend who right-clicks your name and picks \"View game info\" sees your level, co-op or single player, and how many of two are in. The friends list itself only "
+                  "says which game you play: Steam takes such texts from a game's publisher alone.");
     if (!(!store ? g_show_discord : epic ? g_show_epic : g_show_steam))
         para(store ? "Off: friends only see which game you play." : "Off: the mod tells Discord nothing. Discord may still show the game by itself.");
     else if (const std::string now = presence_text(); !now.empty()) para("Now: " + now);

@@ -91,7 +91,9 @@ Screen and mouse
 What your friends see
 - Discord shows the level, co-op or single player, and how many of two are in, while it runs on your PC. There is nothing to
   set up.
-- Steam shows the same when a friend looks at "View game info". The two of you stand together in the friends list.
+- Steam's friends list shows only which game you play. A mod cannot change that: Steam takes such texts from the game's publisher, and
+  there are none for this game. A friend who clicks your name with the right button and picks "View game info" sees the same as on
+  Discord. The two of you stand together in the friends list.
 - Epic Games shows the same to your friends there, if you have the game from Epic.
 - You don't want that? F7, SETTINGS switches each of them off. Discord may still show the game by itself; that is a matter of
   Discord's own settings.
