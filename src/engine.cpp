@@ -3529,8 +3529,8 @@ static void msg_handle(void* peer, const uint8_t* p, size_t len) {
     } else if (type == MSG_WAIT) {
         if (n && body[0] == NOTICE_BROUGHT) engine_exec(n > 1 ? "@come spot" : "@come");
         else coop_notice(kNotices[n && body[0] < std::size(kNotices) ? body[0] : 0]);
-    } else if (type == MSG_DIED && !engine_hosting()) {  // from the host: who died, 1 its own player or 2 ours
-        if (n >= 1) g_host_reloads = GetTickCount64(), coop_notice(kDiedText[body[0] == 2]);
+    } else if (type == MSG_DIED && !engine_hosting()) {  // from the host: who died, 1 its own player or 2 ours; 0 nobody, its player goes back
+        if (n >= 1) g_host_reloads = GetTickCount64(), coop_notice(body[0] ? kDiedText[body[0] == 2] : "Your partner goes back to the last checkpoint.");
     } else if (type == MSG_DIED) {  // from the client
         LOG_INFO("coopmsg partner died");
         g_partner_died = n >= 2 ? 0x10000 | *(const uint16_t*)body : 1;
@@ -10075,7 +10075,7 @@ int engine_who_died() {
 }
 void engine_tell_death(int who) {
     const uint8_t body = (uint8_t)who;
-    coop_notice(kDiedText[who == 1]);
+    if (who) coop_notice(kDiedText[who == 1]);
     engine_msg_send(MSG_DIED, &body, 1);
 }
 bool engine_host_reloads() { return g_host_reloads && GetTickCount64() - g_host_reloads < 30000; }

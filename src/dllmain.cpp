@@ -138,10 +138,10 @@ public:
                 // While a level loads all this waits for its end, so wait for the menu's own load and not for just any.
                 macro = "@nowait;disconnect;@follow_done;server;map 2033\\000;@wait_log maps\\2033\\000 120;@wait_log : mapstate_ 30;@finish_load;@unpause_all";
                 if (const std::string video = c == "@leave" ? std::exchange(ui_end_video(), "") : ""; !video.empty()) macro += ";r_video " + video;  // needs a level to show in
-                if (c == "@leave") macro = "@bye;@wait 0.3;" + macro;
+                macro = (c == "@leave" ? "@bye;@wait 0.3;" : "@wait 0.1;") + macro;  // "disconnect" drops what is not sent yet
                 // The host's last checkpoint, and host again. Loading it right in the session crashes (RVA 0x3175A, FINDINGS 6).
                 // With a partner in the session it stands still until they are back.
-                else {
+                if (c == "@reload") {
                     const CoopStatus st = coop_status();
                     const std::string rules = st.difficulty < 0 ? "" : "g_game_difficulty " + std::to_string(st.difficulty) + ";";  // the menu in between has the player's own
                     macro += std::string(st.players > 1 ? ";@lobby 120" : "") + ";@own_saves;" + rules + "gameload " + ui_newest_save() + ";@wait_log mapstate_loaded_and_waiting 60;@wait 1;@finish_load;@wait 1;@unpause_all;@host_again";
@@ -318,6 +318,7 @@ static DWORD WINAPI main_thread(LPVOID) {
             c.erase(0, at - 1);
             LOG_INFO("ending the session: " + c);
             if (c.rfind("@leave", 0) == 0) steam_leave_lobby();
+            else if (c.rfind("@reload", 0) == 0 && !dead_since) engine_tell_death(0);  // LAST CHECKPOINT: the partner then asks for the new game 5 s sooner
             exec.clear();
             in_session = false;
             auto_done = leaving = true;
