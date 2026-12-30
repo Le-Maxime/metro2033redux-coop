@@ -728,25 +728,28 @@ static void page_settings() {
     here(0);
     if (row("DISPLAY", display == Display::Fullscreen ? "FULL SCREEN" : display == Display::Borderless ? "BORDERLESS" : "WINDOW")) display_set((Display)(((int)display + 1) % 3));
     here(1);
+    if (row("FIELD OF VIEW", std::to_string(fov()))) fov_set(fov() >= 110 ? 80 : (fov() / 10 + 1) * 10);
+    here(2);
     if (row("RAW MOUSE", raw_mouse() ? "ON" : "OFF")) raw_mouse_set(!raw_mouse());
     note("SHOW FRIENDS WHAT YOU PLAY", true);
-    here(2);
-    toggle("DISCORD", "discord_status", g_show_discord);
     here(3);
+    toggle("DISCORD", "discord_status", g_show_discord);
+    here(4);
     if (epic) toggle("EPIC GAMES", "epic_status", g_show_epic);
     else toggle("STEAM", "steam_status", g_show_steam);
     if (end_page("CHANGE", "BACK")) go(P_MAIN);
 
-    if (about < 2) {
-        detail(about ? "RAW MOUSE" : "DISPLAY");
-        para(about ? "On: the view turns exactly as far as you move the mouse. Off: as the game does it, with a little smoothing, and with acceleration once the sensitivity is above the middle."
+    if (about < 3) {
+        detail(about == 0 ? "DISPLAY" : about == 1 ? "FIELD OF VIEW" : "RAW MOUSE");
+        para(about == 1 ? "How much you see from side to side, in degrees on a 16:9 screen; a wider screen shows more. The game's own is 80. Above it you see where the sleeve ends when you aim a revolver."
+             : about == 2 ? "On: the view turns exactly as far as you move the mouse. Off: as the game does it, with a little smoothing, and with acceleration once the sensitivity is above the middle."
              : display == Display::Fullscreen ? "The game has the screen for itself. Switching to other programs takes a moment."
              : display == Display::Borderless ? "Looks like full screen, in the size of your screen, and you switch to other programs at once."
                                               : "A window with a frame. Its size is the resolution in the game's own options.");
         if (!about) para("Alt+Enter switches to a window and back.");
         return;
     }
-    const bool store = about == 3;
+    const bool store = about == 4;
     detail(!store ? "DISCORD" : epic ? "EPIC GAMES" : "STEAM");
     para(!store ? "Your profile shows your level, co-op or single player, how many of two are in, and how long you have been playing."
          : epic ? "Your friends on Epic Games see your level, co-op or single player, and how many of two are in."
@@ -755,7 +758,7 @@ static void page_settings() {
         para(store ? "Off: friends only see which game you play." : "Off: the mod tells Discord nothing. Discord may still show the game by itself.");
     else if (const std::string now = presence_text(); !now.empty()) para("Now: " + now);
 }
-constexpr char kAboutSettings[] = "Full screen, borderless or a window, raw mouse, and whether Discord and Steam or Epic Games show your friends what you play.";
+constexpr char kAboutSettings[] = "Full screen, borderless or a window, field of view, raw mouse, and whether Discord and Steam or Epic Games show your friends what you play.";
 
 // What happens when one of the two dies is the host's choice. The ini keeps it.
 static const char* rule_name(bool revive) { return revive ? "REVIVE" : "CHECKPOINT"; }
