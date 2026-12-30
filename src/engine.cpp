@@ -77,6 +77,7 @@ static std::atomic<bool> g_host_gone{false};  // client: the host left (ENet dis
 // level's state. Then dllmain runs "disconnect; @join" in this process (FINDINGS 5).
 static std::atomic<bool> g_level_follow{false};
 static std::atomic<bool> g_level_ready{false};
+static std::atomic<uint64_t> g_level_told{0};  // when MSG_LEVEL came last
 // net_core global (RVA 0xFD5020): +0 ENetHost* host (1 = local-only marker), +8 local player index, +0x18 players.
 struct PlayersVec { void* array; uint16_t capacity; uint16_t size; };
 static PlayersVec* g_players = nullptr;
@@ -235,7 +236,8 @@ static void __fastcall change_map_hook(const char* level) {
     if (g_level_follow || (g_mp_flag && local_slot() >= 1 && g_players && g_players->size >= 2)) {
         LOG_INFO(std::string("engine: host changes level to ") + (level ? level : "?") + ", following (mp was " +
                  std::to_string(g_mp_flag ? *g_mp_flag : -1) + ")");
-        g_level_follow = true;
+        // When this news is lost and repeated, "level ready" comes along with it, and our messages are read a frame before the engine's. The guest then waited for one that had already come
+        if (!g_level_follow.exchange(true) && GetTickCount64() - g_level_told < 1000) g_level_ready = true;
         if (g_mp_flag) *g_mp_flag = 1;
         return;
     }
@@ -3480,8 +3482,8 @@ static peer_send_t g_peer_send_orig = nullptr;
 static std::atomic<int> g_sends_logged{0};
 static std::atomic<uint64_t> g_sends{0};
 
-// Our own message channel on the engine's ENet connection (hybrid netcode, FINDINGS 1.4). The engine only uses
-// channel 0 and queues every received packet without looking at the channel (RVA 0x6B5D00), so our packets go on
+// Our own message channel on the engine's ENet connection (hybrid netcode, FINDINGS 1.4). The engine queues
+// every received packet without looking at the channel (RVA 0x6B5D00), so our packets go on
 // channel 0 with a magic prefix and service_hook removes them before the engine sees them.
 // Packet = kMsgMagic (4 bytes) + u8 type + payload. Reliable. Peers = the ones the engine itself sends to.
 // shortcut: no message before the engine's first send to a peer; fine, the engine sends every net frame.
@@ -3686,7 +3688,8 @@ static void msg_handle(int from, uint8_t type, const uint8_t* body, size_t n) { 
         if (g_partner.exchange(body[0]) != body[0]) LOG_INFO("coopmsg partner state " + std::to_string(body[0]));
         g_players_told = n >= 4 ? body[2] : 2, g_places_told = n >= 4 ? body[3] : 2;
     } else if (type == MSG_LEVEL) {  // host: its new level is up and hosted
-        LOG_INFO(std::string("coopmsg level ready") + (g_level_follow ? "" : " (not following, ignored)"));
+        LOG_INFO(std::string("coopmsg level ready") + (g_level_follow ? "" : " (not following)"));
+        g_level_told = GetTickCount64();
         if (g_level_follow) g_level_ready = true;
     } else if (type == MSG_MOTION && n % sizeof(Motion) == 0) {
         std::lock_guard<std::mutex> lk(g_msg_mtx);
@@ -4030,9 +4033,10 @@ static int __fastcall peer_send_hook(void* peer, uint8_t ch, uint8_t* pkt) {
     // A job sends the engine's events first (reliable) and the state of its world last. Ours follow the events they may refer to.
     const uint32_t flags = pkt ? *(uint32_t*)(pkt + 8) : 1;
     if (!(flags & 1)) msg_flush();
-    // The engine puts everything on channel 0. There the state of the world waits until every lost event has been repeated, so it gets one of
-    // its own (a connection has 4, and the receiver reads them all alike).
-    if (!(flags & 3)) ch = 1;
+    // All that is reliable goes on channel 0, and the state of the world has channel 1 for itself (a connection has 4, and the receiver reads them all alike). There it doesn't wait until
+    // something lost has been repeated. The engine puts what it tells others about a new player on channel 1, and its ENet (1.3.4) can jam a channel that carries both kinds: with three
+    // players one guest's world stood still until the next level (FINDINGS 1.2).
+    ch = flags & 3 ? 0 : 1;
     if (g_level_follow && local_slot() >= 1) { msg_packet_destroy(pkt); return 0; }  // our old level's state: keep it from the host
     return g_peer_send_orig(peer, ch, pkt);
 }

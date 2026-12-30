@@ -1,7 +1,22 @@
 METRO 2033 REDUX CO-OP: HOW TO PLAY
 ===================================
 
-An early test build for two players. Expect bugs. New versions: https://github.com/realblastex/metro2033redux-coop/releases
+TEST BUILD FOR THREE PLAYERS
+- All of you need exactly this build. It does not play together with v0.5.1 or older.
+- Back up your saves. Whoever has the mod already only replaces dinput8.dll. For a new installation see "Install" below.
+- Everything goes as this guide says for two, only with one friend more: the host invites both. Where it says "both", all of you are
+  meant, and a few texts in the game still say "partner".
+- A friend with the game from Epic Games cannot be in the Steam lobby. The host invites the friend on Steam and starts the game. When
+  the level runs, the friend on Epic Games opens F7, LAN / DIRECT IP, JOIN A GAME and types the host's address. Over the internet the
+  host's router has to forward UDP port 1000 to the host's PC. Or you three use a VPN, and the address is the host's address there.
+- Everybody can leave and come back while the others play on.
+- With REVIVE only one of you can be down at a time. When a second one goes down, it is back to the checkpoint for all.
+- A fourth player is turned away.
+- After playing, please send the logs of all three, from the folder metro_coop: metro_coop.log and engine.log, with the level, about
+  what time it was, and what went wrong. After a crash copy engine.log before you start the game again: every start begins a new one.
+- Back to the normal version: put its dinput8.dll in place of this one.
+
+An early test build. Expect bugs. New versions: https://github.com/realblastex/metro2033redux-coop/releases
 
 What you need
 - Both players: Metro 2033 Redux from Steam or Epic Games (the Next-Gen update), Windows, and the same version of this mod. The mod

@@ -65,8 +65,8 @@ document replaces is in the git history (`git show f528773:docs/FINDINGS.md`).
 ### 1.2 Frame and send (verified)
 - The net frame RVA 0x6BB150 runs only while the MP flag is set. In a pause it still receives, but the engine's send job
   (RVA 0x6B4D00) stops, because it is driven by the game clock.
-- A connection has four ENet channels (host+0x38, peer+0x48), and the engine sends everything on channel 0. Every received packet goes into
-  one queue, whatever its channel (RVA 0x6B5D00).
+- A connection has four ENet channels (host+0x38, peer+0x48). The engine sends everything on channel 0 but one thing: what it tells the other clients about a new one (type 6, 2.6 KB, RVA 0x4CA00) goes on
+  channel 1. So with two players channel 1 is empty. Every received packet goes into one queue, whatever its channel (RVA 0x6B5D00).
 - One run of the send job sends the queued engine messages (list at net_core+0x150, count +0x15A), then what each player did
   (type 1), then the state of the world (type 0), and has ENet send it all (RVA 0x93DE50, derived). Everything goes through RVA 0x6B1D60 (net,
   peer, type, data, size, channel) with the ENet flags of the table at RVA 0xC04050: type 0 unreliable, 1 to 13 reliable, 14 unsequenced.
@@ -78,7 +78,14 @@ document replaces is in the git history (`git show f528773:docs/FINDINGS.md`).
   packet without the flags 1 and 2). Measured over the stand-in for Steam in the fight of `l19_defence`, 60 ms each way and 2 % loss, three
   runs before and three after: the newest state that the partner had was older than 150 ms for 1.7 to 3.1 % of the time, now 0.0 to 0.1 %; 99 % of
   the time it was younger than 193 to 222 ms, now 121 ms.
+- With three players the type 6 of the engine was on channel 1 as well, and the world could stand still for one guest for a whole level. The exe holds ENet 1.3.2 to 1.3.4 (derived: function by function it
+  does what the source of 1.3.4 does). There a packet that isn't reliable carries the number of the last reliable one before it, and RVA 0x93D000 (`enet_peer_dispatch_incoming_unreliable_commands`)
+  hands out nothing behind a packet whose number isn't the channel's present one (+0x26). When the first of two reliable packets is lost and repeated, the channel counts both at once, and an update
+  from between them heads the list (channel+0x40) with a number that is over. Only the next reliable packet frees the list, and there is none after the start of a level. ENet 1.3.5 (July 2012) drops
+  such an update. Verified by reading a guest's list while it happened: 40 ms each way, at 1 % loss 2 of 26 level changes, at 8 % 3 of 9. Now all that is reliable goes on channel 0.
 - A world update may come out of order: each entry names its entity and type, and one that doesn't fit is skipped by its length (RVA 0x6B1990).
+- World updates (type 0) and events (type 1, 2.6) carry a number of the level, 3 bits: the upper ones of the byte after an update's position, bits 5 to 7 of an event's first word. The host sets it at random when its net starts
+  (RVA 0x6B7EA0) and counts it up modulo 7 at the start of a map (0x6BA710). A client takes it from the first byte of the world (type 4, RVA 0x6B3742) to net_core+0x1CA and drops what has another (derived).
 - 4A starts every connection with a round trip of 50 ms (peer+0xA8; ENet's own value is 500). On a slower line every answer
   looks like congestion, and the packet throttle (peer+0x8C, 32 = open) steps down to 0 within 0.2 s. From then on one
   packet is under way per round trip, for 15 s and longer, and 31 of 32 unreliable packets are thrown away (read in RVA
@@ -156,6 +163,8 @@ after the events they may refer to.
 | 29 | how the people stand whom the story has switched off, once for each joining partner (7.3) |
 | 30 | from the host: who lies on the ground, how much time and help is left, the rule the host chose, difficulty and play style; from the client: it helps the host's player up (3.7) |
 | 31 | this player's name, with every ping: UTF-8, at most 31 bytes. A name with a control character in it is not taken (10.1) |
+| 32 | from the host with three players: what another guest told, with that guest's number (1.7) |
+| 33 | from the host with three players: another guest's own things, for the copy of their next body (1.7) |
 
 ### 1.5 Steam (verified with a stand-in for Steam; the last two points with real accounts)
 - The game loads `steam_api64.dll` itself and takes its functions by name. Its object at RVA 0xFBD768 holds them: +8 type
@@ -192,8 +201,13 @@ after the events they may refer to.
 - Loading a checkpoint goes through the menu for less than a second. What Discord gets has to be the same twice, a second apart.
 - Switched off in the co-op menu: the mod closes the pipe, and Discord drops the activity with it. Steam forgets a key that is set to "".
 
-### 1.7 More than two players (derived from the exe, not run yet)
+### 1.7 More than two players (derived from the exe, unless marked)
 Branch `experimental/three-players`, ini key `max_players`.
+
+- Verified with three games on one PC, in every mix: all by address, all in one Steam lobby (stand-in), and a host with one guest from the lobby and one with Epic's exe by address. Each keeps their number,
+  sees the two others walk, shoot, die, leave and come back, and all go on to the next level together.
+- Verified: every game makes a new body from its own things (2.6). A guest who is in already has none of the loose things of another guest's next body (3.1): they saw it without guns after each
+  level change. The host sends them the same things under the same ids first (`MSG_KIT`), and they go again after 5 s.
 
 - The limit of two is the mod's own. ENet has room for 32 peers (1.2), and a player's number has 5 bits in the messages: the spawn event (RVA 0x6BA940, bits 8 to 12 of its
   word 4), the state of the world (type 0, the low 5 bits of the byte after the position) and "level loaded" (type 12).
@@ -540,6 +554,8 @@ argument: gone in the same frame, also in a pause (RVA 0x6A9030 puts it on the l
 - If the host has a gas mask and the partner has none, the partner gets one: whole levels can't be survived without.
 - The copy stands exactly on the host's spot. `go_to_host` moves it to one of the host's last footsteps, which is free
   floor; if the host has not walked yet, or sits or rides, it stays on the spot.
+- It stood upright even where the host crouches. At the checkpoint in the low tunnel of `l21_nazi_outpost` the partner's head was in the ceiling, and they could not move. A new body now gets
+  the host's crouch (bit 0x10 of +0x1348 or +0x134C, 8.1).
 - The partner's body is not drawn when it is closer than 0.4 m to our camera or 0.3 m to our own body, or while a script holds the
   camera (2.1).
 
@@ -787,6 +803,9 @@ level's long effects, but no short sounds and effects. The host sends the action
   its connection through the load and hosts the new level (`@host`).
 - The client gets `change_map_cl`, whose worker would load the level without the network. The hook skips it, keeps only our
   own messages alive, waits for message 4 and then joins again in the same process (`disconnect; @join`).
+- When the packet with `change_map_cl` is lost, or a reliable one shortly before it, the host repeats it only after its load, because the net stands still while a level loads. Then it comes along with message 4,
+  which the mod reads at once and the engine's own a frame later. Up to v0.5.1 the client dropped message 4 in that case and waited 4 minutes for one that had come already. At 8 % loss 7 of 23 changes went that
+  way, with two players and with three. So a message 4 that is less than a second old counts when the change arrives: 4 of 9 changes needed it, and the client was back at once.
 - Every level's end also runs `save_player <next level>` (RVA 0x2082F0), NEW GAME does it for the prologue (0x6843A0), and the
   game's list of chapters is made from these files (0x678C40).
 - A level's end first sets level+0x140. With it, `save_player` (0x3C9DB0) gives the player back what a scene has taken away
