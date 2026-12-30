@@ -61,6 +61,7 @@ namespace metro_coop {
     X(const char*, SteamAPI_ISteamMatchmaking_GetLobbyMemberData, (void*, uint64_t, uint64_t, const char*)) \
     X(void, SteamAPI_ISteamMatchmaking_SetLobbyMemberData, (void*, uint64_t, const char*, const char*)) \
     X(void, SteamAPI_ISteamNetworkingUtils_InitRelayNetworkAccess, (void*)) \
+    X(bool, SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueInt32, (void*, int, int32_t)) \
     X(int, SteamAPI_ISteamNetworkingMessages_SendMessageToUser, (void*, const void*, const void*, uint32_t, int, int)) \
     X(int, SteamAPI_ISteamNetworkingMessages_ReceiveMessagesOnChannel, (void*, int, uint8_t**, int)) \
     X(bool, SteamAPI_ISteamNetworkingMessages_AcceptSessionWithUser, (void*, const void*)) \
@@ -186,7 +187,11 @@ static void leave() {
 
 static void enter(bool host) {
     leave();
-    SteamAPI_ISteamNetworkingUtils_InitRelayNetworkAccess(SteamAPI_SteamNetworkingUtils_SteamAPI_v004());
+    void* utils = SteamAPI_SteamNetworkingUtils_SteamAPI_v004();
+    SteamAPI_ISteamNetworkingUtils_InitRelayNetworkAccess(utils);
+    // Steam sends one player no more than 256 KB per second unless the game sets SendRateMin (10) and SendRateMax (11), both alike. A world has up to 710 KB, and the partner waits for it
+    for (int rate : {10, 11})
+        if (!SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueInt32(utils, rate, 1 << 20)) LOG_WARN("steam: the send rate stays as it was");
     g_lobby.state = SteamLobby::Entering;
     g_lobby.host = host;
     g_entering = GetTickCount64();

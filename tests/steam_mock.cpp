@@ -1,12 +1,14 @@
 // A stand-in for steam_api64.dll with the functions steam.cpp uses, so that two copies of the game on one PC are two Steam
 // players. Set METRO_COOP_STEAM_MOCK to this DLL's path and METRO_COOP_MOCK_SLOT to 1 or 2 (3 and 4 are a second pair for
 // tests that run at the same time, 5 and 6 are for steam_test; only the two of a pair are friends). Lobbies live in shared
-// memory, messages go over UDP inside this PC. METRO_COOP_MOCK_NET="<ms one way> <loss in percent>" makes the way as bad
-// as a real one, METRO_COOP_MOCK_NAMES="<player 1>|<player 2>" gives the first two other names. It keeps to what Steam's documentation promises and no more: the answer to a call comes only to who waits
+// memory, messages go over UDP inside this PC. METRO_COOP_MOCK_NET="<ms one way> <loss in percent> <KB per second>" makes the way
+// as bad as a real one (0 KB = as fast as Steam sends), METRO_COOP_MOCK_NAMES="<player 1>|<player 2>" gives the first two other names. It keeps to what Steam's documentation promises and no more: the answer to a call comes only to who waits
 // for that call, a player who left has no data (null), a stranger's messages wait until they are accepted. An invite counts
 // as accepted at once.
 #include <winsock2.h>
 #include <windows.h>
+#include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -52,13 +54,14 @@ struct Packet { uint64_t due, from; int channel; std::string data; };
 
 static int setting(const char* name, int index, int fallback) {
     char v[64] = {};
-    int n[2] = {fallback, fallback};
-    if (GetEnvironmentVariableA(name, v, sizeof(v))) sscanf_s(v, "%d %d", &n[0], &n[1]);
+    int n[3] = {fallback, fallback, fallback};
+    if (GetEnvironmentVariableA(name, v, sizeof(v))) sscanf_s(v, "%d %d %d", &n[0], &n[1], &n[2]);
     return n[index];
 }
 static const int g_slot = setting("METRO_COOP_MOCK_SLOT", 0, 1) - 1;
-static const int g_delay = setting("METRO_COOP_MOCK_NET", 0, 0), g_loss = setting("METRO_COOP_MOCK_NET", 1, 0);
+static const int g_delay = setting("METRO_COOP_MOCK_NET", 0, 0), g_loss = setting("METRO_COOP_MOCK_NET", 1, 0), g_rate = setting("METRO_COOP_MOCK_NET", 2, 0);
 static const uint64_t g_me = kFirstUser + g_slot;
+static std::atomic<int> g_send_rate{256 << 10};  // bytes per second to one player: Steam's client starts with this, until the game sets SendRateMax. What doesn't fit waits, up to 512 KB
 
 static std::mutex g_mtx;
 static std::deque<Event> g_events;
@@ -77,17 +80,23 @@ static void raise(const Event& e) {
 }
 
 static void receive() {
+    static std::map<uint64_t, double> free;  // when each player's line to us has nothing left to send
     for (;;) {
         static char buf[65536];
         sockaddr_in from = {};
         int len = sizeof(from), n = recvfrom(g_socket, buf, sizeof(buf), 0, (sockaddr*)&from, &len);
-        if (n < 4) {
+        if (n < 8) {
             if (n < 0) Sleep(1);  // the other game is not running
             continue;
         }
         const uint64_t id = kFirstUser + ntohs(from.sin_port) - kPort;
         std::lock_guard<std::mutex> lk(g_mtx);
-        g_packets.push_back({GetTickCount64() + g_delay, id, *(int*)buf, std::string(buf + 4, n - 4)});
+        const double now = (double)GetTickCount64();
+        const int channel = *(int*)buf, sends = *(int*)(buf + 4);  // the sender's g_send_rate
+        const double rate = g_rate ? (std::min)(sends, g_rate << 10) : sends;
+        if (free[id] > now + 1000. * (512 << 10) / rate) continue;  // too much waits
+        free[id] = (std::max)(free[id], now) + 1000. * n / rate;
+        g_packets.push_back({(uint64_t)free[id] + g_delay, id, channel, std::string(buf + 8, n - 8)});
         if (!g_accepted.count(id) && g_asked.insert(id).second) {
             Event e = {1251};
             put(e, 0, 16), put(e, 4, 8), put(e, 8, id);
@@ -153,6 +162,10 @@ API void* SteamAPI_SteamMatchmaking_v009() { return (void*)1; }
 API void* SteamAPI_SteamNetworkingUtils_SteamAPI_v004() { return (void*)1; }
 API void* SteamAPI_SteamNetworkingMessages_SteamAPI_v002() { return (void*)1; }
 API void SteamAPI_ISteamNetworkingUtils_InitRelayNetworkAccess(void*) {}
+API bool SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueInt32(void*, int what, int32_t value) {
+    if (what == 11) g_send_rate = value;
+    return true;
+}
 API uint32_t SteamAPI_ISteamUtils_GetAppID(void*) { return 480; }
 API bool SteamAPI_ISteamUser_BLoggedOn(void*) { return true; }
 API uint64_t SteamAPI_ISteamUser_GetSteamID(void*) { return g_me; }
@@ -290,7 +303,8 @@ API int SteamAPI_ISteamNetworkingMessages_SendMessageToUser(void*, const uint8_t
         g_accepted.insert(id);  // sending to somebody accepts them
     }
     if (rand() % 100 < g_loss) return 1;
-    std::string p((const char*)&channel, 4);
+    const int head[] = {channel, g_send_rate};
+    std::string p((const char*)head, sizeof(head));
     p.append((const char*)data, n);
     sockaddr_in to = {};
     to.sin_family = AF_INET;

@@ -86,9 +86,9 @@ document replaces is in the git history (`git show f528773:docs/FINDINGS.md`).
   the mod opens the throttle and sets its step (peer+0xA0) to 0, on both sides. Verified over the stand-in for Steam: the
   world (440 KB) took 21 to 25 s at a round trip of 120 ms and 2 % loss, now 2 s, and 5.6 s at 240 ms and 5 %. The window for
   reliable data is 32 KB per round trip (peer+0xC4). It counts in one place only: throttle * window >> 5 at RVA 0x93E657.
-  ENet has had 64 KB since 1.3.10. Tried by changing that 5 to a 4, with worlds of 540 to 580 KB over the stand-in for Steam: without a limit to the speed (60 ms each way, 1 % loss) the world took 1.2 instead of 2.4 s, at
-  256 KB per second (40 ms, 1 %) 2.5 instead of 2.3 s, at 125 KB per second 5.7 instead of 4.5 s with a round trip of up to 0.5 s. With the throttle open the window is all that slows ENet down, and it takes the time in a
-  queue for loss: up to 27 % of the packets went out twice. Valve's open-source library sends at most 256 KB per second to one player unless told otherwise (their documentation says no limit; not measured). So 32 KB stay.
+  ENet has had 64 KB since 1.3.10, and with that 5 changed to a 4 the mod has it, too. It only helps with a line that is fast enough, and Steam's client is not, unless it is told to be (1.5).
+  Worlds of 540 to 580 KB over the stand-in for Steam, 1 % loss, seconds from sending to having it all, with 32 and with 64 KB: round trip 50 ms: 2.2 and 2.8 at Steam's 256 KB per second, 1.4 and 0.8 at 1 MB, 1.4 and 1.0 at 625 KB (an upload of 5 Mbit/s); 120 ms: 2.5 and 1.6 at 1 MB; 80 ms: 4.5 and 5.7 at 125 KB (1 Mbit/s).
+  With the throttle open the window is all that slows ENet down, and it takes the time in a queue for loss: on a slow upload a fourth of the packets goes out twice.
 - ENet drops a peer that has not answered for 5 to 20 s (constants at RVA 0x93E96E and 0x93E949), and a game that loads a
   level does not answer. `peer_timeouts` raises both limits.
 - The client gives up a `connect` without an answer after 6.4 s and says nothing.
@@ -180,7 +180,11 @@ after the events they may refer to.
 - One real account, 2026-12-26: a lobby is there 0.25 s after CREATE LOBBY, the friends are listed, Steam's overlay works, and a level
   runs as the host's. The host's ENet listens on 127.0.0.1 only, so Windows Firewall asks nothing.
 - Two real accounts on two PCs over the Internet, the same day: the partner was in the friend's lobby 0.2 s after joining, `l00_intro` began for both, and in 3 minutes the
-  connection was never lost. Unknown: how long a packet takes through Steam's relays, the mod did not note it.
+  connection was never lost. The host's first messages came 83 ms after the partner's connect event. They only go out once the host has the partner's acknowledgement, so a round trip was shorter than that.
+- Steam's client sends one player at most 256 KB per second and lets the rest wait (up to 512 KB), unless the game sets `SendRateMin` (10) and `SendRateMax` (11), both alike. Verified in the client of December 2026: these
+  defaults, and 1 KB to 256 MB per second are allowed; Valve's open-source library has the same, their documentation says "no limit". It was the brake in that session (derived): the world of 323,488 bytes leaves together with
+  the host's first messages and was there 1.32 s after them; 256 KB per second need 1.27 s for it, ENet's window alone at most 0.82 s. The mod now sets both to 1 MB per second when it enters a lobby. Not tried with the real
+  client. Unknown: whether Valve's relays have a limit of their own.
 
 ### 1.6 What friends see
 - Discord's app takes JSON on the pipe `\\.\pipe\discord-ipc-0` (up to 9). A frame is the kind (u32: 0 hello, 1 message, 2 goodbye,
