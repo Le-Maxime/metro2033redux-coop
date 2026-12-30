@@ -77,6 +77,15 @@ While you play
   closed.
 - To stop: F7, LEAVE THE SESSION, or quit in the game's pause menu. When the host leaves, the session ends for both.
 
+Screen and mouse
+- F7, SETTINGS, DISPLAY switches between FULL SCREEN, BORDERLESS and WINDOW while you play. Borderless looks like full screen, in
+  the size of your screen, and you get to other programs and back without waiting. The game itself has no such choice.
+- Alt+Enter switches to a window and back.
+- RAW MOUSE is on: the view turns exactly as far as you move the mouse, at any speed. If aiming feels different from before, set
+  the sensitivity again in the game's options, or switch it off to get the game's own smoothing and acceleration back.
+- Hotkeys of other programs, the talk key of a voice chat and the Windows key work while the game is in front. The game alone
+  blocks them.
+
 What your friends see
 - Discord shows the level, co-op or single player, and how many of two are in, while it runs on your PC. There is nothing to
   set up.
@@ -111,6 +120,7 @@ Settings (metro_coop.ini in the metro_coop folder)
   in Steam or Epic Games.
 - discord_status, steam_status, epic_status: true or false, the same as F7, SETTINGS.
 - revive: true or false, the same as IF ONE DIES in the menu. Only the host's counts.
+- raw_mouse: true or false, the same as F7, SETTINGS, RAW MOUSE.
 - fps_limit: frames per second at most, for example 60. 0 = no limit. Try it when the graphics card gets too hot or the driver
   resets: in a window the game's own vertical sync does nothing.
 

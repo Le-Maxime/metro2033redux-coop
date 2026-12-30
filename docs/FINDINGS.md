@@ -188,8 +188,9 @@ after the events they may refer to.
   connection was never lost. The host's first messages came 83 ms after the partner's connect event. They only go out once the host has the partner's acknowledgement, so a round trip was shorter than that.
 - Steam's client sends one player at most 256 KB per second and lets the rest wait (up to 512 KB), unless the game sets `SendRateMin` (10) and `SendRateMax` (11), both alike. Verified in the client of December 2026: these
   defaults, and 1 KB to 256 MB per second are allowed; Valve's open-source library has the same, their documentation says "no limit". It was the brake in that session (derived): the world of 323,488 bytes leaves together with
-  the host's first messages and was there 1.32 s after them; 256 KB per second need 1.27 s for it, ENet's window alone at most 0.82 s. The mod now sets both to 1 MB per second when it enters a lobby. Not tried with the real
-  client. Unknown: whether Valve's relays have a limit of their own.
+  the host's first messages and was there 1.32 s after them; 256 KB per second need 1.27 s for it, ENet's window alone at most 0.82 s. The mod now sets both to 1 MB per second when it enters a lobby.
+- Two real accounts again, 2026-12-30, 21 minutes from `l00_intro` to `l02_exhibition` with v0.5.5: no error and no lost connection, round trip 16 ms in the middle. The worlds of 364,316 and 531,805 bytes were there after 0.78 and
+  0.84 s, so the higher rate counts for the real client: 256 KB per second would need 1.4 and 2.0 s (verified). Unknown: whether Valve's relays have a limit of their own.
 
 ### 1.6 What friends see
 - Discord's app takes JSON on the pipe `\\.\pipe\discord-ipc-0` (up to 9). A frame is the kind (u32: 0 hello, 1 message, 2 goodbye,
@@ -663,6 +664,9 @@ for a while; the hook falls back to the single-player answer.
   signals; 234 `points/add` in each player's own script hear them. Both games' own players get the points, whoever did the deed (`l02_exhibition`: the partner's
   alms gave 4 to both). `points/check` (RVA 0x1ECBD0: sum >= limit) is asked in `l36_ostankino` only. The host's answer counts in both games: with 15 points
   at the partner and none at the host, both got the "evil" branch (signals of 1706 and 2B01).
+- The light and the sound of a deed come right after the points, in the same script (479 blocks: 306 plays the camera effect "good", 307 "bad"), so both players see them. Verified in the logs of two people who played together: both games
+  ran 306 and 312 for their own player in the same moment. Read from the files: the script waits for 238 deeds, 84 of them exist in the 27 levels, the others belong to Last Light. 85 blocks send them, all in scripts of the world, which hear
+  either player: places, things to use, people to listen to, shots, blows, deaths.
 - The graphs of an NPC are listed at entity+0x3B0 (24 bytes each, graph at +16, sometimes one pointer deeper), count +0x3BA; for players that list is empty.
 
 ### 3.6 What level scripts leave on a player (verified unless marked)
@@ -982,6 +986,11 @@ some of them off, so these sit or lean as they should.
 input `mental_state` (0 at ease: the arms hang and the gun is not seen, 2 armed). The block `actions/npc[Q]/anim state` sets the two with RVA 0x3BF330. The player's
 own station script puts the body at ease, and so do four levels (`l01`, `l05`, `l11`, `l33`), all in one game only: the partner walked through a station with
 raised hands, and stayed at ease in the fight that followed. Each player now tells the two bytes with its guns (message 10). Checked in `l08`, `l19` and `l21`.
+- At ease there is no pose for crouching (verified): in the station of `l01_hunter` a player could crouch, and the other one saw them stand. The mod tells "armed" (3, 1) for as long as a player crouches there. A gun that is not in the hand
+  would be missing between them then, so the arms rest on the thighs. Eyes of the body 1.75 to 1.78 m above the ground standing, 0.83 to 0.87 m crouched, either player.
+- At ease the head bends by a third of what its player looks up or down, around 10 degrees down (measured: 38 up gives 2 down, level gives 10 down, 25 down gives 18, 47 down 24, 82 down 28). Armed it is 24 to 29 down with a level view,
+  because the head looks along the gun. The mod turns the head at ease to where its player looks, up to 52 degrees down.
+- Unknown: a friend's picture showed a partner at ease with the chin on the chest though the view was level. No input we tried does that. The log now has a line (`partner's head hangs`) with the inputs of the graph if it comes again.
 
 **What a player's body does for others to see.** Five events of its graph: `player_shoot`, `player_reload`, `player_drop_heap`, `player_macheta_attack` and
 `player_grenade_attack` (names in the table of RVA 0x382700 from +0x4F0 on, sent with 0x225360). The player's vtable has a function for each: +0x11A0, +0x11A8,
@@ -1355,9 +1364,16 @@ player saw a body in front of the wheel that let its arms hang.
   ground. Right after it the mod puts the arms where the player's hands are (`src/limbs.h`, checked by `tests/limbs_test.cpp`).
 - Message 26 tells, 30 times a second, what the hands hang on, neck, view, hands, elbows and all joints of the fingers. The other game shows that 60 ms late, so that it
   always has two messages to go between. If the hands are on a thing, the body goes to where its player's eyes are: it turns, bends its knees and makes steps.
-  Otherwise only the arms move.
-- Checked with either player as the one who does it. On film: metal door 2602, switches FA01 and FA03, wheel 6E00 and switchboard FC00 of `l00_intro`. From the bones:
-  6E00, FC00 and wheel 7011 of `l05_lost_tunnel`, hands 3 cm off on average. Changing the filter, the watch, lighter and map, the charger: 0 to 8 cm. A wheel over a line with
+  Otherwise only the arms move. A message of 4 bytes, the clock, says that the hands let go.
+- **Why the arms broke at the wheel** (verified by comparing the bones of both games, frame by frame):
+  - A person's first-person shoulders are 9 cm ahead of the neck and 15 cm to its sides, those of a body beside it and 19 to 24 cm out, and the arms are 6 cm longer. The elbow's place alone does not say which way a nearly straight arm bends,
+    so the forearm rolled against the hand by up to 170 degrees. The mod tells the side the elbow is on instead, as a point 2 m out, and moves the neck so that the shoulders are where they should be. The shoulder blades go along with the hands.
+  - The engine turns the skin of the forearm by the roll of the hand against it, from about 95 degrees left to 94 right of the middle. Past 180 it jumps to the other side.
+  - The motions of these hands (227 in the model, `ventel_in`, `ventel_idle`, `ventel_open`, `ventel_out` for a wheel) begin and end with the arms straight out to the sides, where their player cannot see them, and a hand that has nothing
+    to do stays there the whole time (switches). So a hand counts only while its player can see it (`in_view`), and otherwise that arm does what the body's own motion does.
+  - A door puts its player behind it (`entity/move`) while the hands are still at the handle: 2.5 m in half a second at 2602. The body's axes run away from under it then. Feet, neck and hips now stay where they are in the world.
+- Checked with either player as the one who does it. On film: metal door 2602, switches FA01 and FA03, wheel 6E00 and switchboard FC00 of `l00_intro`. From the bones: 6E00 2 cm off on average, the fastest hand turns at 620 degrees a second
+  against 579 in first person, the forearm rolls from 131 to 83 and from 64 to 62 degrees to either side; FC00 0.4 cm; 2602 6 and 4 cm (an arm cannot reach all of it), the neck 22 cm from its player's in the middle and 43 at most, against 35 and 147 before; wheel 7011 of `l05_lost_tunnel` 3 cm. Changing the filter, the watch, lighter and map, the charger: 0 to 8 cm. A wheel over a line with
   35 +- 25 ms each way and 4 % loss: 4 cm.
 - What is in the hands: things from the pockets hang on the other player's body unseen. The charger (class 0xB0EDB8) is shown on the bone of the right hand while its
   player pumps, where the first-person hands have `bone_hand_right` (4.6, 4.4 and 4.8 cm from the hand, turned by 35 degrees). Map (0xAF0178) and lighter (0xAF5610) have
@@ -1436,6 +1452,9 @@ player saw a body in front of the wheel that let its arms hang.
   meets group 6 only. It stops the player of that game: the other player's copy walks through it (`l24_alley` AE6, closed for the host, open for the partner; the host sees them pass).
 - So a wall that closes behind a zone stays open in the game of whoever has not come into that zone yet, and a checkpoint written meanwhile holds it open. If the partner leaves the game, it still
   waits for the host. Checked: `l08_market` 491 (also with the partner gone), `l19_defence` 5A02, `l24_alley` AE6.
+- Not every wall closes at once with its zone. The hospital door of `l01_hunter` (wall 221C, zone E067, script C106) waits until its guard has walked back: two people lost each other there, with the host outside and the way shut. The mod
+  now follows the script from each zone that somebody has entered to the wall, through logic, the ends of motions and signals, takes the zone entered last, and asks who of the two has been in it. Checked in both orders at C106 and at BC0B.
+  Read from the files, all 27 levels: 251 closings, 26 at once with a zone, 20 later, 205 with no zone in their own script, 5 of those behind a signal (`l14`, `l15`, `l16`, `l32`, `l33`).
 - Not every closed wall stops a player, in single player as well: AE6 does from both sides, 550F, 574, 4E6 and B24 of the same level do not. Why is unknown.
 - **Scenes**: `actions/player/attach camera` (vtable RVA 0xBA6708, on 0x3F1D60, off 0x3F1F94; the player +0x68, what the camera hangs on +0xC0) moves the view and not the body. Whoever is much farther from it than
   the other one is taken there first; else their body would stand in the old place when the scene ends.
@@ -1454,7 +1473,7 @@ player saw a body in front of the wheel that let its arms hang.
 RVA 0x1E1850 per frame: wanted directions at +0x134C, filtered by 0x276C10 into +0x1348 (an item in the hands can forbid
 walking), then the displacement (0x276F00) and the capsule's move (0x79FAB0). Speed factors on the player: walk +0x16CC, run
 +0x16D0, sprint +0x16D4, crouch +0x16D8, jump +0x16DC; a script can set them to 0 for a scene. Crouched = bit 0x10 of +0x1348
-(verified). The eyes are 1.80 m above the feet, 1.26 m crouched, before camera tracks (3.6). The view is made from `*(player+0x640)`: place +0, direction +0x10, up +0x20,
+(verified); what the other player sees of it at ease is in 7.3. The eyes are 1.80 m above the feet, 1.26 m crouched, before camera tracks (3.6). The view is made from `*(player+0x640)`: place +0, direction +0x10, up +0x20,
 written every frame by 0x1E2250 (verified). player+0x1238, which looked like the eyes, was 0 for the host's own player.
 
 ### 8.2 The capsule
@@ -1486,6 +1505,10 @@ written every frame by 0x1E2250 (verified). player+0x1238, which looked like the
 - The game draws its own text (menus, hints, numbers of the ammo, digits of the watch) only while its window is in front. In the window behind it is missing, and comes back with the focus.
 - Alt alone opened the window's own menu (SC_KEYMENU), and the game stood still until that was closed. The mod drops this message.
 - Checked in both games, in a window and in full screen: away and back with Alt-Tab and with clicks, several times; the view turns, keys and clicks arrive, the clock goes on.
+- **Hotkeys.** RVA 0x6629A0 is a keyboard hook for all of Windows (put in by 0x664CF0, handle at RVA 0xFBD710). While the game is in front in full screen it swallows every key: Alt+Tab, Alt+Enter, the volume keys, the talk key of a voice
+  chat. In a window it lets them through, which is why some players never saw that. The mod takes it out. That was half of it: the keyboard is opened with cooperative level 0x16, and in it is `DISCL_NOWINKEY`. With that flag no hotkey of
+  any other program arrives while the game is in front, in a window either (verified with F24 as the hotkey of another program: swallowed twice, there without the flag). The mod opens it with foreground and non-exclusive only. The
+  Windows key opens the start menu again, which that flag was for.
 
 ### 8.4 Ladders (verified on `l19_defence`)
 Class vtable RVA 0xA77F30, names `ladder_*`, in `l16`, `l19`, `l21`, `l32`, `l33` and `l36`. Each game lets its own body climb (player+0x1298 =
@@ -1497,6 +1520,28 @@ the ladder), the other one sees the copy go up about 0.3 s later. Host and partn
 - The game has no motion for a climbing body: the copy went up with its arms down. Message 28 names the ladder 10 times a second, and the mod gives the body a pose
   (`climb` in `src/limbs.h`): it faces the wall, hands and feet hold the wall and go up 0.9 m at a time, left hand with right foot. Where they are follows from the height
   alone, so going down and standing still come by themselves. Checked on film with either player on ladder 303, not with both on one ladder.
+
+### 8.5 The window, full screen and the mouse (verified unless marked)
+All of this is the game alone, without a session as well. `src/display.cpp` holds what the mod does about it.
+- Settings are bits at RVA 0xF3E4F0: 4 `r_fullscreen`, 0x10 `r_vsync`, 0x200 the mouse upside down. The wanted size is at RVA 0xFD6D40 (two i32). Start (0x665540): defaults, `user.cfg`, the window (0x6C0068), DirectInput (0x665DD8 calls
+  `DirectInput8Create`, which is where the mod sits, on the main thread and before the first picture), sound, renderer, `user.cfg` once more with a `r_reset`.
+- The window: record at RVA 0xFBDF30, inner size +0 and +4, output size +8 and +0xC, shape of the picture +0x1C, of a pixel +0x20, active +0x24, in a window +0x25, style +0x28, its rectangles +0x34 and +0x44, HWND +0x58. RVA 0x6BFCD4
+  (record, width, height) makes it fit a new swap chain. It gives every window a frame and shrinks it until frame and taskbar fit beside it: 2560 x 1440 on a screen of that size became 2544 x 1353, and the picture was scaled to that.
+- The engine reads `r_fullscreen` only when it starts. 0xEF710 takes over the settings at a reset, 0x827B10 picks size and refresh rate, 0x828310 lets go of the old swap chain and makes the new one (pointer at RVA 0xF4C760, DXGI factory
+  and output at device+0x348 and +0x360). The mod changes byte 0xFBDF55 right before 0xEF710, so full screen, borderless and a window can be switched while the game runs, in a session as well.
+- With vertical sync on, the engine asks for 60 Hz in full screen, whatever the screen can do. The mod asks for the rate of the desktop.
+- **Alt+Enter**: DXGI has a handler of its own that sees the key before the window does. It turned the swap chain to full screen behind the engine's back, and the engine crashed at 0x827EAC when it let go of a chain that is in full screen
+  (null + 0x330). `DXGI_MWA_NO_ALT_ENTER` alone does not stop that handler, `DXGI_MWA_NO_WINDOW_CHANGES` together with it does. The mod handles the key itself, and turns full screen off before a chain goes.
+- **Alt+Tab in full screen** costs 1.6 to 3.5 s every time, because swap chain and all render targets are made anew (from a player's log). Borderless has none of that. Coming back, the engine hears that it is active while its window is still
+  at -32000, -32000, and goes to full screen at once: DXGI then took the leftmost screen instead of the one before. The mod puts the window in its place first.
+- A minimized window has an inside of 0 x 0, and a picture of that size crashes the engine: the mod brings the window back before a reset.
+- **The mouse** comes from DirectInput, so Windows' pointer speed and acceleration never counted. 0x9496D0 reads at most 256 changes per frame, and the buffer holds 256: a mouse that reports 8000 times a second lost movement at 60 frames per
+  second. 0x275010 (receiver = player+0xE20, x, y, wheel) turns the view. It does 90 % of a movement at once and keeps the rest for the next frame (`mouse_inertion` 0.9 at RVA 0xF2EB90, per player +0x1714 and +0x1718), and above
+  `sens_border` (0.5, the middle of the slider) it blends in a curve (`mouse_curve_num` at RVA 0xF2EF20; 4 = none).
+- With RAW MOUSE the mod reads on until the buffer is empty (8192 changes), keeps nothing back and sets the curve to 4 for the call. Measured with real input: sensitivity 0.4 turns the view by 50.93 degrees for 1000 counts at every speed, also
+  at 8000 reports a second; 0.7 by 155.97, where the game alone gave 148 to 379 depending on the speed. Drunk or hurt the player has another `mouse_inertion`, and that one stays.
+- Checked with real keys and one game, on two screens: window, borderless, full screen (144 Hz) and back, away and back with Alt+Tab in each, Alt+Enter from each, the start in full screen, another program's hotkey in each. With two games and a
+  running session: Alt+Enter in either. Not checked: a screen with HDR, one wider than 16:9, more than one graphics card, Windows 10.
 
 ## 9. Weapons, inventory and damage
 
@@ -1888,8 +1933,8 @@ nothing until a profile is signed in (pad A, START, A at the title). After it, w
 ## 14. Open
 
 - The weak spots of demons count for the partner's shots by construction (RVA 0x2FF500 is asked with whoever shot); no such hit was seen in a test.
-- A first session of two people on two PCs ran on 2026-12-26: invite, join and loading over Steam worked, 3 minutes of `l00_intro`. What they saw wrong is in 7.3, 7.14, 8.3 and
-  9.8. Not tested: a longer session, LAN, more than two players, REVIVE over that way.
+- Two people on two PCs played over Steam on 2026-12-26 (3 minutes of `l00_intro`) and on 2026-12-30 (21 minutes, `l00_intro` to `l02_exhibition`). What they saw wrong is in 7.3, 7.14, 7.15, 8.3, 8.5 and 9.8. Not tested by people: later
+  levels, LAN, REVIVE, more than two players.
 - Not tested: soldiers at the mounted guns of `l05`, `l19` (9507) and `l36` (1DF8), the harpy 207 of `l36`, the other player's hands while they pump up a gun or wear night vision goggles.
 - The ambush of `l17_trolley_combat` (2D7/38 waits for the fire key) starts early only with the host's shot, and by itself without one.
 
