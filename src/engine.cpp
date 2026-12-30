@@ -7,6 +7,7 @@
 #include "limbs.h"
 #include "logger.h"
 #include "status.h"
+#include "steady.h"
 #include "steam.h"
 #include "ui.h"
 #include "MinHook.h"
@@ -725,6 +726,11 @@ static bool code_patch(uint8_t* at, const void* was, const void* now, size_t n) 
     VirtualProtect(at, n, old, &old);
     return true;
 }
+static void ease_rule(uint8_t* exe) {  // the copies of players and creatures run after their place at 10 per second, 100 ms late. Now that the places come evenly (steady.h), 20 does
+    if (!code_patch(exe + 0x1F63D2, "\xF3\x0F\x59\x05\x72\x2F\xC7\x00", "\xF3\x0F\x59\x05\xA6\x2F\xC7\x00", 8) ||  // mulss xmm0,[0xE6934C] -> [0xE69380]
+        !code_patch(exe + 0x19E0B9, "\xF3\x0F\x59\x05\x8B\xB2\xCC\x00", "\xF3\x0F\x59\x05\xBF\xB2\xCC\x00", 8))
+        LOG_ERROR("engine: ease of the other game's bodies: bytes differ");
+}
 // RVA 0x6B4D00 sends the world: one packet every 66 ms, filled with the most urgent creatures until it has 128 bytes, about seven
 // of them. In a fight with 40 the partner saw running monsters 1.7 m, at worst 14 m, from where the host had them. Now every
 // 33 ms and up to 1024 bytes, which still fits into one datagram.
@@ -812,6 +818,7 @@ static void install_save_hook() {
     story_rules(exe);
     reader_lock_rule(exe);
     send_rate_rule(exe);
+    ease_rule(exe);
     lamp_save_rule(exe);
     hit_things_rule(exe);
     // A player who died threw out the two best guns, as soldiers do (RVA 0x1E2CB0, players only). The partner comes back and keeps its things.
@@ -3794,6 +3801,8 @@ static int __fastcall service_hook(void* host, uint8_t* ev, uint32_t timeout) {
     }
 }
 
+struct Sent { uint16_t none = 0xFFFF; uint8_t slot, size = 4; uint32_t clock; };  // looks like one more thing in a state of the world
+
 static int __fastcall peer_send_hook(void* peer, uint8_t ch, uint8_t* pkt) {
     ++g_sends;
     bool known = false;
@@ -3808,10 +3817,39 @@ static int __fastcall peer_send_hook(void* peer, uint8_t ch, uint8_t* pkt) {
     const uint32_t flags = pkt ? *(uint32_t*)(pkt + 8) : 1;
     if (!(flags & 1)) msg_flush();
     // The engine puts everything on channel 0. There the state of the world waits until every lost event has been repeated, so it gets one of
-    // its own (a connection has 4, and the receiver reads them all alike).
-    if (!(flags & 3)) ch = 1;
+    // its own (a connection has 4, and the receiver reads them all alike). At its end goes the clock it was made at, see read_state_hook. Older versions of the
+    // mod skip that: no thing has the id FFFF.
+    if (!(flags & 3)) {
+        ch = 1;
+        const Sent s = {.slot = (uint8_t)local_slot(), .clock = game_clock()};
+        auto* more = len && !first && !(flags & 4) ? (uint8_t*)enet_malloc_fn()(len + sizeof(s)) : nullptr;
+        if (more) {
+            memcpy(more, *(void**)(pkt + 16), len), memcpy(more + len, &s, sizeof(s));
+            enet_free_fn()(*(void**)(pkt + 16));
+            *(uint8_t**)(pkt + 16) = more, *(size_t*)(pkt + 24) = len + sizeof(s);
+        }
+    }
     if (g_level_follow && local_slot() >= 1) { msg_packet_destroy(pkt); return 0; }  // our old level's state: keep it from the host
     return g_peer_send_orig(peer, ch, pkt);
+}
+
+// RVA 0x6B1990 (net, reader, place, age) reads one body from a state of the world and gives it the time "our clock - age". The engine's age is half the round trip,
+// counted from when the packet came. The clock at the packet's end (peer_send_hook) gives a steadier one, see steady.h.
+using read_state_t = void(__fastcall*)(void*, uint8_t**, float*, uint32_t);
+static read_state_t g_read_state_orig = nullptr;
+static void __fastcall read_state_hook(void* nc, uint8_t** reader, float* place, uint32_t age) {
+    static struct { SteadyClock steady; uint32_t clock, at; int read; } from[4];  // by the sender's slot
+    const uint8_t* r = *reader;  // +0x18 the bytes, +0x20 how many are read, +0x24 how many there are
+    const int read = *(const int*)(r + 0x20), size = *(const int*)(r + 0x24);
+    Sent s = {.none = 0};
+    if (size >= (int)sizeof(s)) memcpy(&s, *(uint8_t* const*)(r + 0x18) + size - sizeof(s), sizeof(s));
+    if (s.none == 0xFFFF && s.size == 4 && s.slot < std::size(from)) {
+        auto& f = from[s.slot];
+        if (s.clock != f.clock || read <= f.read) f.at = f.steady.stamp(s.clock, game_clock());  // the first body of this packet
+        f.clock = s.clock, f.read = read;
+        age = game_clock() - f.at;
+    }
+    g_read_state_orig(nc, reader, place, age);
 }
 
 // Diagnostics: net send job (RVA 0x6B4D00, queued every net frame). Gate: time global RVA 0xFC1124 >= [net_core+0xC].
@@ -9954,6 +9992,9 @@ static void install_netframe_counter() {
             MH_EnableHook((LPVOID)*sj);
             g_net_time = (uint32_t*)(*sj + 0x55 + *(int32_t*)(*sj + 0x51));  // mov rax,[rip+disp] at +0x4E
         }
+    if (memcmp(exe + 0x6B1990, "\x48\x89\x5C\x24\x10\x48\x89\x6C\x24\x18\x48\x89\x4C\x24\x08\x56", 16) != 0 ||
+        MH_CreateHook(exe + 0x6B1990, (LPVOID)&read_state_hook, (LPVOID*)&g_read_state_orig) != MH_OK || MH_EnableHook(exe + 0x6B1990) != MH_OK)
+        LOG_ERROR("engine: state hook failed: the other game's bodies move unevenly over an uneven line");
     if (auto cs = find("0F B6 54 24 78 4C 8B C7 49 8B CE E8")) {
         LPVOID ps = (LPVOID)(*cs + 16 + *(int32_t*)(*cs + 12));
         if (MH_CreateHook(ps, (LPVOID)&peer_send_hook, (LPVOID*)&g_peer_send_orig) == MH_OK) MH_EnableHook(ps);

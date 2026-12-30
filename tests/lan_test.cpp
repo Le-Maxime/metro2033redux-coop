@@ -3,6 +3,7 @@
 #include <cassert>
 
 #include "../src/lan.cpp"
+#include "../src/steady.h"
 
 namespace metro_coop {
 static CoopStatus g_status;
@@ -55,6 +56,25 @@ static void check() {
 
     assert(epic_name(L"\"E:\\Epic Games\\metro.exe\" -AUTH_TYPE=exchangecode -epicusername=\"Artyom \u00C9va\" -epicuserid=1") == "Artyom \xC3\x89va");
     assert(epic_name(L"metro.exe -epicusername=Artyom -epiclocale=en") == "Artyom" && epic_name(L"metro.exe -epicusername=").empty() && epic_name(L"metro.exe").empty());
+
+    // packets every 33 ms that need 30 to 70 ms, one in 50 lost: the times they get stay in order, and what is shown (50 ms ago) has a state for it nearly always
+    for (const int slip : {0, 300, -300}) {  // half way the sender's clock loses or wins time
+        SteadyClock steady;
+        uint32_t sent = 5000, at = 0, now = 0;
+        int shown = 0, missing = 0;
+        double behind = 0;
+        for (int i = 0; i < 2000; ++i, sent += 33) {
+            if (i == 1000) sent -= slip;
+            if (i % 50 == 7) continue;
+            const uint32_t best = sent + 3030 + (i >= 1000 ? slip : 0), before = at;
+            now = (std::max)(now, best + i * 7919 % 41);  // a packet does not overtake another
+            at = steady.stamp(sent, now);
+            if (i < 60 || (i >= 990 && i < 1090)) continue;
+            assert((int)(at - before) > 0);
+            ++shown, missing += (int)(now - 50 - before) > 5, behind += at + 50.0 - best;
+        }
+        assert(missing * 100 < shown * 3 && behind / shown < 100);
+    }
 
     // the way to a host in this PC and back takes less than 1 ms: 1 is shown. A busy PC may need more, not the 50 that waiting for frames makes
     assert(lan_ping() == -1);
