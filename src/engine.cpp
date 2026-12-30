@@ -3528,6 +3528,10 @@ static void msg_packet_destroy(uint8_t* pkt) {
 
 static void guns_received(std::vector<std::vector<uint8_t>>& out) { std::lock_guard<std::mutex> lk(g_msg_mtx); out.swap(g_guns_in); }
 
+static bool msg_lasting(const std::vector<uint8_t>& m) {  // sent reliably. The others come again and again
+    const uint8_t t = m[4] == MSG_FROM ? m[6] : m[4];
+    return !(t == MSG_SHOT || (t >= MSG_MOTION && t <= MSG_FALL) || t == MSG_RIDE || t == MSG_RAIL || t == MSG_HANDS || t == MSG_CLIMB || t == MSG_DOWN);
+}
 // enet_packet_create + enet_peer_send on channel 0. Reliable (flag 1): ENet sends reliable data first and then drops every
 // unreliable packet of the same channel that was queued before it. So ours go before the engine's world update (peer_send_hook);
 // after it, each of them cost one, and a 60 Hz stream froze the client's world.
@@ -3538,8 +3542,7 @@ static bool msg_send_raw(void* peer, const std::vector<uint8_t>& m) {
     auto* data = (uint8_t*)enet_malloc_fn()(m.size());
     if (!data) { enet_free_fn()(pkt); return false; }
     memcpy(data, m.data(), m.size());
-    const uint8_t t = m[4] == MSG_FROM ? m[6] : m[4];
-    *(uint32_t*)(pkt + 8) = t == MSG_SHOT || (t >= MSG_MOTION && t <= MSG_FALL) || t == MSG_RIDE || t == MSG_RAIL || t == MSG_HANDS || t == MSG_CLIMB || t == MSG_DOWN ? 2 : 1;
+    *(uint32_t*)(pkt + 8) = msg_lasting(m) ? 1 : 2;
     *(uint8_t**)(pkt + 16) = data;
     *(size_t*)(pkt + 24) = m.size();
     if (g_peer_send_orig(peer, 0, pkt) < 0) { msg_packet_destroy(pkt); return false; }  // refCount 0: still ours
@@ -3568,10 +3571,8 @@ static void msg_send_to(std::vector<uint8_t> m, uint32_t to) {
     }
 }
 static void msg_forget_peers() { for (void*& p : g_msg_peers) p = nullptr; }
-static void msg_know_peer(void* peer) {
-    if (std::find(std::begin(g_msg_peers), std::end(g_msg_peers), peer) != std::end(g_msg_peers)) return;
-    if (void** place = std::find(std::begin(g_msg_peers), std::end(g_msg_peers), nullptr); place != std::end(g_msg_peers)) *place = peer;
-}
+static bool msg_peer_known(void* peer) { return std::find(std::begin(g_msg_peers), std::end(g_msg_peers), peer) != std::end(g_msg_peers); }
+static uint64_t g_next_ping = 0;
 
 static std::vector<uint8_t> msg_make(uint8_t type, const void* data, size_t len) {
     std::vector<uint8_t> m(kMsgMagic, kMsgMagic + 4);
@@ -3772,14 +3773,19 @@ static void msg_flush() {
         if (!g_partner_here) g_msg_out.clear();
         return;
     }
-    std::vector<Out> out;
-    { std::lock_guard<std::mutex> lk(g_msg_mtx); out.swap(g_msg_out); }
+    std::vector<Out> out, later;
+    {
+        std::lock_guard<std::mutex> lk(g_msg_mtx);
+        uint32_t waiting = 0;  // guests to whom the engine has sent nothing yet: their world comes first, then all that has gathered here
+        for (int s = 1; s < kSlots; ++s) if (g_guests[s].peer && !msg_peer_known(g_guests[s].peer)) waiting |= 1u << s;
+        for (const Out& o : g_msg_out) if (o.to & waiting && msg_lasting(o.m)) later.push_back({o.m, o.to & waiting});
+        out = std::exchange(g_msg_out, std::move(later));
+    }
     for (auto& o : out) msg_send_to(std::move(o.m), o.to);
-    static uint64_t next_ping = 0;
     static uint32_t seq = 0;
     uint64_t now = GetTickCount64();
-    if (now >= next_ping) {
-        next_ping = now + 5000;
+    if (now >= g_next_ping) {
+        g_next_ping = now + 5000;
         g_ping_at = now;
         const uint32_t ping[] = {++seq, game_clock(), kCoopProtocol};
         msg_send_to(msg_make(MSG_PING, ping, sizeof(ping)), kAll);
@@ -3926,9 +3932,8 @@ static int __fastcall service_hook(void* host, uint8_t* ev, uint32_t timeout) {
                 memcpy(later.data(), ev, later.size());
                 *(uint32_t*)ev = 2, *(void**)(ev + 8) = lost, *(uint32_t*)(ev + 20) = 0, *(void**)(ev + 24) = nullptr;
                 for (void*& p : g_msg_peers) if (p == lost) p = nullptr;
+                return 1;
             }
-            msg_know_peer(peer);  // now and not with the engine's first packet to it: another guest's may come before that and take the replay along
-            if (lost) return 1;
         }
         if (type == 2) {
             if (*(uint32_t*)(ev + 20) == kFull) g_refused = true;
@@ -3970,7 +3975,8 @@ static int __fastcall service_hook(void* host, uint8_t* ev, uint32_t timeout) {
 
 static int __fastcall peer_send_hook(void* peer, uint8_t ch, uint8_t* pkt) {
     ++g_sends;
-    msg_know_peer(peer);
+    if (void** place = std::find(std::begin(g_msg_peers), std::end(g_msg_peers), nullptr); !msg_peer_known(peer) && place != std::end(g_msg_peers))
+        *place = peer, g_next_ping = 0;  // it needs our clock at once
     size_t len = pkt ? *(size_t*)(pkt + 24) : 0;
     uint8_t first = (len && *(uint8_t**)(pkt + 16)) ? **(uint8_t**)(pkt + 16) : 0;
     if (len > 4096 || g_sends_logged++ < 60)
