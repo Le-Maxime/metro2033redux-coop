@@ -534,7 +534,7 @@ argument: gone in the same frame, also in a pause (RVA 0x6A9030 puts it on the l
 - If the host has a gas mask and the partner has none, the partner gets one: whole levels can't be survived without.
 - The copy stands exactly on the host's spot. `go_to_host` moves it to one of the host's last footsteps, which is free
   floor; if the host has not walked yet, or sits or rides, it stays on the spot.
-- It stood upright even where the host crouches. At the checkpoint in the low tunnel of `l21_nazi_outpost` the partner's head was in the ceiling, and they could not move. A new body now gets
+- It stood upright even where the host crouches. At the checkpoint in the low tunnel of `l19_defence` the partner's head was in the ceiling, and they could not move. A new body now gets
   the host's crouch (bit 0x10 of +0x1348 or +0x134C, 8.1).
 - The partner's body is not drawn when it is closer than 0.4 m to our camera or 0.3 m to our own body, or while a script holds the
   camera (2.1).
