@@ -1269,18 +1269,12 @@ static void hold_cursor() {
     GetClipCursor(&got);  // smaller than wanted when the window hangs over the edge of the screen
 }
 
-// Alt pressed alone (half an Alt-Tab, push-to-talk) opens the window's own menu, and the game stood still until it was closed (verified).
-static WNDPROC g_wndproc_orig = nullptr;  // RVA 0x753890
-static LRESULT CALLBACK wndproc_hook(HWND h, UINT msg, WPARAM w, LPARAM l) {
-    return msg == WM_SYSCOMMAND && (w & 0xFFF0) == SC_KEYMENU ? 0 : g_wndproc_orig(h, msg, w, l);
-}
 
 void engine_keep_active(bool alone) {
     g_keep_active = true, g_keep_alone = alone;
     uint8_t* base = (uint8_t*)GetModuleHandleA(nullptr);
-    if (MH_CreateHook(base + 0x676CF0, (LPVOID)&focus_pause_hook, (LPVOID*)&g_focus_pause_orig) != MH_OK || MH_EnableHook(base + 0x676CF0) != MH_OK ||
-        MH_CreateHook(base + 0x753890, (LPVOID)&wndproc_hook, (LPVOID*)&g_wndproc_orig) != MH_OK || MH_EnableHook(base + 0x753890) != MH_OK)
-        LOG_ERROR("engine: window hooks failed");
+    if (MH_CreateHook(base + 0x676CF0, (LPVOID)&focus_pause_hook, (LPVOID*)&g_focus_pause_orig) != MH_OK || MH_EnableHook(base + 0x676CF0) != MH_OK)
+        LOG_ERROR("engine: window hook failed");
 }
 
 // What an entity hangs on: the target of its parent handle (+0x118) is parent entity + 0xA0, so that target's +0x68 is the parent's id +0x108.
@@ -1508,6 +1502,9 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                 if (!base[0xFBDF54]) (*(void (**)(uint8_t*))(*(uint8_t**)app + 0x30))(app);
             }
             hold_cursor();
+            // The game's Windows-wide keyboard hook (RVA 0x6629A0) swallows every key while it is in front in full screen: Alt+Tab, Alt+Enter, the volume
+            // keys, the talk key of a voice chat. In a window it lets them all through. The game itself reads the keyboard with DirectInput.
+            if (HHOOK& keys = *(HHOOK*)(base + 0xFBD710)) UnhookWindowsHookEx(std::exchange(keys, nullptr));
         }
     }
     if (g_players) {
