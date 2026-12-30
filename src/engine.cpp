@@ -7685,9 +7685,9 @@ static void track_entity() {  // every frame, game thread
 // The motion that a script gave a person or monster runs on by itself in each game, and only while that game draws the body: the two
 // drift apart. The host tells once a second which one is at which second, the client moves its own there.
 // The body's animator (skeleton+0xA0, vtable RVA 0xE4FF00): +0x28 clock of its last tick, +0x218 state memory, +0x220 size. In there the
-// playing node, found by its contents: +0 that clock, +8 and +0xC the second now and at the tick before, +0x10 length, +0x18 1/length, and
-// 0x18 before it the number of the motion, twice, +0x2D flags: 1 = it runs. Until it does, up to a second after a change, it has the new number with the old motion's
-// second. The motions' names: *(+0x9B8), +0x28 {data, name}[], +0x32 count.
+// players of its motions, found by their contents: +8 that clock, +0x10 and +0x14 the second now and at the tick before, +0x18 length, +0x20 1/length, +0x35 flags:
+// 1 = it runs, 2 = it goes round, its second then grows past the length, +0x96 number of the motion. While one motion blends into the next there are two. The motions' names:
+// *(+0x9B8), +0x28 {data, name}[], +0x32 count.
 static float* motion_time(uint8_t* e, uint32_t* name, bool* live) {
     __try {
         uint8_t *v = *(uint8_t**)(e + 0x100), *skel = v ? *(uint8_t**)(v + 0x100) : nullptr, *a = skel ? *(uint8_t**)(skel + 0xA0) : nullptr;
@@ -7695,14 +7695,14 @@ static float* motion_time(uint8_t* e, uint32_t* name, bool* live) {
         if (!mem || !given || *(uint8_t**)a != (uint8_t*)GetModuleHandleA(nullptr) + 0xE4FF00) return nullptr;
         const uint8_t* table = *(uint8_t**)(*(uint8_t**)(*(uint8_t**)(skel + 0x40) + 0x18) + 0x9B8);
         const uint32_t size = *(uint32_t*)(a + 0x220), clock = *(uint32_t*)(a + 0x28), count = table ? *(uint16_t*)(table + 0x32) : 0;
-        for (uint8_t* p = mem + 0x18; p + 0x30 <= mem + size; p += 4) {
-            const uint16_t n = *(uint16_t*)(p - 0x18);
-            const float len = *(float*)(p + 0x10);
-            if (*(uint32_t*)p != clock || n >= count || *(uint16_t*)(p - 0x16) != n || !(len > 0) || fabsf(len * *(float*)(p + 0x18) - 1) > 0.01f || !(p[0x2D] & 1) ||
+        for (uint8_t* p = mem; p + 0x98 <= mem + size; p += 4) {
+            const uint16_t n = *(uint16_t*)(p + 0x96);
+            const float len = *(float*)(p + 0x18);
+            if (*(uint32_t*)(p + 8) != clock || n >= count || !(len > 0) || fabsf(len * *(float*)(p + 0x20) - 1) > 0.01f || !(p[0x35] & 1) ||
                 *(uint8_t**)(*(uint8_t**)(table + 0x28) + n * 16 + 8) != given) continue;
             *name = *(uint32_t*)(given + 0x10);
             *live = game_clock() - clock < 200;
-            return (float*)(p + 8);
+            return (float*)(p + 0x10);
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {}
     return nullptr;
@@ -7711,16 +7711,26 @@ static void motions_update() {  // every frame, game thread
     uint32_t name = 0;
     bool live = false;
     if (engine_client_in_session()) {
+        struct Behind { uint32_t name; float left; };
+        static std::unordered_map<uint16_t, Behind> behind;  // motions that run a sixth faster or slower until they are right: nobody sees that, but everybody sees a step
+        static uint32_t last = 0;
+        const uint32_t now = game_clock();
+        const float most = (now - last < 100 ? now - last : 0) * 0.00016f;
+        last = now;
         std::vector<Motion> in;
         { std::lock_guard<std::mutex> lk(g_msg_mtx); in.swap(g_motions_in); }
         for (auto& m : in) {
             uint8_t* e = entity_by_id(m.who);
             float* t = e && is_creature(e) ? motion_time(e, &name, &live) : nullptr;
+            const bool was = behind.erase(m.who);
             if (!t || name != m.name) continue;
             const float len = t[2], d = t[0] > len || m.at > len ? remainderf(m.at - t[0], len) : m.at - t[0];  // past its length = it loops
-            if (fabsf(d) < 0.15f) continue;
-            const float to = t[0] + (live && fabsf(d) < 1 ? copysignf(0.1f, d) : d);  // a small step is not seen
-            t[0] = t[1] = to < 0 ? to + len : to;
+            if (fabsf(d) < (was ? 0.03f : 0.05f)) continue;
+            if (live && fabsf(d) < 1) {
+                behind[m.who] = {name, d};
+                continue;
+            }
+            t[0] = t[1] = t[0] + d < 0 ? t[0] + d + len : t[0] + d;
             static int logged = 0;
             if (fabsf(d) >= 1 && logged++ < 200) {
                 char s[96];
@@ -7728,11 +7738,20 @@ static void motions_update() {  // every frame, game thread
                 LOG_INFO(s);
             }
         }
+        std::erase_if(behind, [&](auto& b) {
+            uint8_t* e = entity_by_id(b.first);
+            float* t = e && is_creature(e) ? motion_time(e, &name, &live) : nullptr;
+            if (!t || name != b.second.name) return true;
+            const float step = std::clamp(b.second.left, -most, most);
+            t[0] = (std::max)(0.f, t[0] + step);
+            return !(b.second.left -= step);
+        });
         return;
     }
-    static uint64_t next = 0;
+    static uint64_t next = 0, held = 0;
+    if (g_held) held = GetTickCount64();
     if (!engine_hosting() || !g_partner_here || GetTickCount64() < next) return;
-    next = GetTickCount64() + 1000;
+    next = GetTickCount64() + (GetTickCount64() - held < 3000 ? 200 : 1000);  // a partner who has just come has every motion somewhere else
     uint8_t* server = *(uint8_t**)((uint8_t*)GetModuleHandleA(nullptr) + 0xFBD850);  // shortcut: fixed RVA
     std::vector<Motion> out;
     for (int i = 0; server && i < *(uint16_t*)(server + 0x1A) && out.size() < 128; ++i) {
