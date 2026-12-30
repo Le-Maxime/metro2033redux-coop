@@ -45,6 +45,11 @@ document replaces is in the git history (`git show f528773:docs/FINDINGS.md`).
 - Only with Steam are the saves in a cloud storage. With the other two they are plain files in `Documents\4A Games\Metro 2033\` (the folder is the wide string at RVA 0xF41DC0, RVA 0x2EFB0
   puts the name behind it): the same names and contents as in Steam's storage, and behind the contents 4 bytes with their CRC-32 (verified, a save from Steam's version loads that way; the
   check is in RVA 0x65E5F0). The game opens a file for writing without sharing it (RVA 0x2ED70), so nobody may have it open just then. `USERPROFILE` decides where `Documents` is.
+- What the game does with Epic's services (read in the code): achievements, stats, a question who owns it. It fetches 46 functions by name into a table at the object of 0xFBD768, none for presence, friends, lobbies or
+  peer to peer, though the DLL has them. `EOS_Platform_Create` (called in RVA 0x6BDDE0) gets the flags 0x70: the overlay is on, nothing is switched off. `EOS_Auth_Login` (in RVA 0x6BD370) asks for the rights 7: profile, list of friends,
+  presence. The object at 0xFBD868 has the state at +0 (4 = logged in), the platform at +8 and the Epic account id at +0x10. So the mod could show friends a text there with the game's own login:
+  `EOS_PresenceModification_SetRawRichText`, fewer than 255 bytes, which Epic's overlay shows [as it is](https://dev.epicgames.com/docs/epic-online-services/accounts-and-social/social-overlay/sdk-integration).
+  Unknown: whether Epic's servers let 4A's product do it. A Join button there needs a lobby, a session or a text that says how to join, and with an address in it every friend would see the host's.
 - Without a login the Epic version plays as well: the log says `PROS: can't login: doesn't have auth tickets`, and saves and network work (verified). `-epicusername=` on the command line is the
   player's name in the store, Epic's launcher hands it over (derived). `-devauth -devhost=<address> -devcred=<name>` makes it ask a tool on that address for a login, never Epic's page (verified, for tests).
 - Epic's overlay (`EOSOVH-Win64-Shipping.dll`, in the game about 4 s after its start when Epic's launcher is installed) replaces `GetProcAddress` for everybody. For `DirectInput8Create` of a
