@@ -1,12 +1,14 @@
 // A stand-in for steam_api64.dll with the functions steam.cpp uses, so that two copies of the game on one PC are two Steam
 // players. Set METRO_COOP_STEAM_MOCK to this DLL's path and METRO_COOP_MOCK_SLOT to 1 or 2, and to 7 and 8 for a third and a
 // fourth player (3 and 4 are a second pair for tests that run at the same time, 5, 6 and 9 are for steam_test; only the
-// players of one such group are friends). Lobbies live in shared memory, messages go over UDP inside this PC. METRO_COOP_MOCK_NET="<ms one way> <loss in percent>" makes the way as bad
-// as a real one, METRO_COOP_MOCK_NAMES="<player 1>|<player 2>" gives the first two other names. It keeps to what Steam's documentation promises and no more: the answer to a call comes only to who waits
+// players of one such group are friends). Lobbies live in shared memory, messages go over UDP inside this PC. METRO_COOP_MOCK_NET="<ms one way> <loss in percent> <KB per second>" makes the way
+// as bad as a real one (Valve's library sends no more than 256 KB per second to one player and lets the rest wait, up to 512 KB; 0 = no limit), METRO_COOP_MOCK_NAMES="<player 1>|<player 2>" gives the
+// first two other names. It keeps to what Steam's documentation promises and no more: the answer to a call comes only to who waits
 // for that call, a player who left has no data (null), a stranger's messages wait until they are accepted. An invite counts
 // as accepted at once.
 #include <winsock2.h>
 #include <windows.h>
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -54,12 +56,12 @@ struct Packet { uint64_t due, from; int channel; std::string data; };
 
 static int setting(const char* name, int index, int fallback) {
     char v[64] = {};
-    int n[2] = {fallback, fallback};
-    if (GetEnvironmentVariableA(name, v, sizeof(v))) sscanf_s(v, "%d %d", &n[0], &n[1]);
+    int n[3] = {fallback, fallback, fallback};
+    if (GetEnvironmentVariableA(name, v, sizeof(v))) sscanf_s(v, "%d %d %d", &n[0], &n[1], &n[2]);
     return n[index];
 }
 static const int g_slot = setting("METRO_COOP_MOCK_SLOT", 0, 1) - 1;
-static const int g_delay = setting("METRO_COOP_MOCK_NET", 0, 0), g_loss = setting("METRO_COOP_MOCK_NET", 1, 0);
+static const int g_delay = setting("METRO_COOP_MOCK_NET", 0, 0), g_loss = setting("METRO_COOP_MOCK_NET", 1, 0), g_rate = setting("METRO_COOP_MOCK_NET", 2, 0);
 static const uint64_t g_me = kFirstUser + g_slot;
 
 static std::mutex g_mtx;
@@ -91,6 +93,7 @@ static void raise(const Event& e) {
 }
 
 static void receive() {
+    static std::map<uint64_t, double> free;  // when each player's line to us has nothing left to send
     for (;;) {
         static char buf[65536];
         sockaddr_in from = {};
@@ -101,7 +104,12 @@ static void receive() {
         }
         const uint64_t id = kFirstUser + ntohs(from.sin_port) - kPort;
         std::lock_guard<std::mutex> lk(g_mtx);
-        g_packets.push_back({GetTickCount64() + g_delay, id, *(int*)buf, std::string(buf + 4, n - 4)});
+        const double now = (double)GetTickCount64();
+        if (g_rate) {
+            if (free[id] > now + 512000. / g_rate) continue;  // too much waits
+            free[id] = (std::max)(free[id], now) + n / (g_rate * 1.024);
+        }
+        g_packets.push_back({(uint64_t)(g_rate ? free[id] : now) + g_delay, id, *(int*)buf, std::string(buf + 4, n - 4)});
         if (!g_accepted.count(id) && g_asked.insert(id).second) {
             Event e = {1251};
             put(e, 0, 16), put(e, 4, 8), put(e, 8, id);
