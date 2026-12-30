@@ -1094,6 +1094,20 @@ from a hit (`aim_*`, `hit_*`, `crit_*`, the clock) and attach points.
 Compared bone by bone at the start of `l19_defence`, 28 of 31 animated people had the same motion in both games, most of them
 within 3 mm once the delay of 60 to 100 ms is taken out.
 
+**What jumps for the partner only** (verified with v0.6.0: two games on one PC, the first 45 s of each level recorded in both while nobody plays; counted when the head, a hand or the place of a body near the player jumps by 10 cm or more
+in the partner's game and not in the host's). Nothing in `l00`, `l02`, `l03`, `l05`, `l12`, `l14`, `l16`, `l21` to `l24`, `l26` and `l27`, at most twice in `l04`, `l08`, `l09`, `l11`, `l17` and `l33`. The others:
+
+| level | times | what |
+|---|---|---|
+| `l01_hunter` | 15 | the scene's own cuts, a few frames later than in the host's game |
+| `l15_armory` | 7 | the player's own gear, which the scene puts in its place |
+| `l18_depot` | 5 | an officer's hand at a change of motion, 23 cm for two frames |
+| `l19_defence`, a fight | 3 | a new nosalis: its rest pose for a frame, then up to 0.3 s until it is in the leap that the host's has from its first frame on |
+| `l28_driving` | 0 to 4 | bats, only at a long frame of the PC |
+| `l30_darkstar` | 6 | the first frame of a body, before it has a pose |
+| `l32_cave` | 7 | Boris at one change of motion 4.5 s after the start, and a rat |
+| `l36_ostankino` | 60 | a running horde, whose steps each game runs by itself. The run itself has pops of 45 cm, for the host too |
+
 ### 7.4 Camera tracks (verified)
 Class vtable RVA 0xA249F0, start RVA 0x6C5060 (start point as a fraction), set time 0x755F20. The camera manager's list is
 at +0x18, count +0x22. A track that starts late is moved to the host's time. A track that is over is not started again for a
