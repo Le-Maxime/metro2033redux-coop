@@ -103,6 +103,7 @@ static uint8_t* platform_of(uint8_t* player);
 static void walls_in_save(bool open);
 static bool is_kit(uint8_t* e);
 static bool is_hung(uint8_t* e);
+static int slot_state(int i);
 static std::array<std::vector<uint16_t>, kSlots> g_kit_loose;  // a guest's own things, made again, until its body has come
 static bool is_loose(uint8_t* e) {
     const uint16_t id = *(uint16_t*)(e + 0x108);
@@ -422,8 +423,24 @@ static Kits kits_now() {  // of a guest without a body: what waits for them
     for (int s = 1; s < kSlots && engine_hosting(); ++s) if (uint8_t* e = body_of(s)) all[s] = kit_of(e);
     return all;
 }
+static uint8_t* thing_make(const Packed& p, const float* at, uint16_t on, uint16_t id) {  // on: 0xFFFF = lies loose; id: 0xFFFF = the next free one
+    uint8_t* exe = (uint8_t*)GetModuleHandleA(nullptr);
+    Archive a(&p.data);
+    void* ar = a.b;
+    struct { uint8_t*** data; uint16_t cap, size; } made{};
+    ((void(__fastcall*)(void*, uint32_t, void*, uint32_t, const float*, void**, void*, uint32_t, uint32_t, uint64_t))(exe + 0x6A8A10))(  // the last one: it writes there
+        *(void**)(exe + 0xFBD850), 0x1E, &made, on, at, &ar, nullptr, id, p.parent < 0, 0);
+    uint8_t* e = made.size && made.data[0] && *made.data[0] ? *made.data[0] - 0xA0 : nullptr;
+    if (!e) return nullptr;
+    *(uint32_t*)(e + 0x10C) &= ~2u;  // not drawn
+    int n = p.count;  // the number of medkits and the slot of a gun are no part of what is written down
+    if (const int slot = slot_split(e, n)) item_of(e)[0xAA] = (uint8_t)slot;
+    if (count_of(e) != n) count_set(e, n);
+    return e;
+}
+struct Made { uint16_t id, on; int count; uint32_t size; };  // MSG_KIT: the place (16 floats), then this and the data of each thing
 static bool kit_unpack(int side) {  // true: made just now
-    uint8_t *exe = (uint8_t*)GetModuleHandleA(nullptr), *me = controlled();
+    uint8_t* me = controlled();
     auto &kit = g_kit[side];
     auto &loose = g_kit_loose[side];
     if (kit.empty() || !loose.empty() || !me) return false;
@@ -432,24 +449,37 @@ static bool kit_unpack(int side) {  // true: made just now
     memcpy(at, me + 0xC0, sizeof(at));
     at[13] -= 50;  // out of sight: the joiner's game draws the parts of the guns
     std::vector<uint16_t> ids;
+    std::vector<uint8_t> tell((uint8_t*)at, (uint8_t*)(at + 16));
     for (auto& p : kit) {
-        Archive a(&p.data);
-        void* ar = a.b;
-        struct { uint8_t*** data; uint16_t cap, size; } made{};
-        ((void(__fastcall*)(void*, uint32_t, void*, uint32_t, const float*, void**, void*, uint32_t, uint32_t, uint64_t))(exe + 0x6A8A10))(  // the last one: it writes there
-            *(void**)(exe + 0xFBD850), 0x1E, &made, p.parent < 0 ? 0xFFFF : ids[p.parent], at, &ar, nullptr, 0xFFFF, p.parent < 0, 0);
-        uint8_t* e = made.size && made.data[0] && *made.data[0] ? *made.data[0] - 0xA0 : nullptr;
+        const uint16_t on = p.parent < 0 ? 0xFFFF : ids[p.parent];
+        uint8_t* e = thing_make(p, at, on, 0xFFFF);
         ids.push_back(e ? *(uint16_t*)(e + 0x108) : 0xFFFF);
         if (!e) continue;
         g_bodies[ids.back()] = e;  // no save may hold it
-        *(uint32_t*)(e + 0x10C) &= ~2u;  // not drawn
-        int n = p.count;  // the number of medkits and the slot of a gun are no part of what is written down
-        if (const int slot = slot_split(e, n)) item_of(e)[0xAA] = (uint8_t)slot;
-        if (count_of(e) != n) count_set(e, n);
         if (p.parent < 0) loose.push_back(ids.back());
+        const Made m = {ids.back(), on, p.count, (uint32_t)p.data.size()};
+        tell.insert(tell.end(), (uint8_t*)&m, (uint8_t*)(&m + 1)), tell.insert(tell.end(), p.data.begin(), p.data.end());
     }
+    // Every game copies the new body from its own entities (0x6B2490). Guests who have the host's world already would not know these: a third player had no guns there.
+    uint32_t to = 0;
+    for (int s = 1; s < kSlots; ++s) if (const int st = slot_state(s); st >= 3 && st <= 5) to |= 1u << s;
+    if (to) engine_msg_send(33 /* MSG_KIT */, tell.data(), tell.size(), to);
     LOG_INFO("engine: made " + std::to_string(loose.size()) + " things of the partner again");
     return !loose.empty();
+}
+static void kits_received(std::vector<std::vector<uint8_t>>& out);
+static void kits_make() {  // a guest: the things of another guest's next body
+    std::vector<std::vector<uint8_t>> in;
+    kits_received(in);
+    float at[16];
+    for (auto& m : in) for (size_t i = sizeof(at); i + sizeof(Made) <= m.size();) {
+        Made t;
+        memcpy(at, m.data(), sizeof(at)), memcpy(&t, &m[i], sizeof(t)), i += sizeof(t);
+        if (t.size > m.size() - i) break;
+        if (!entity_by_id(t.id)) thing_make({t.on == 0xFFFF ? -1 : 0, t.count, {m.begin() + i, m.begin() + i + t.size}}, at, t.on, t.id);
+        i += t.size;
+    }
+    if (!in.empty()) LOG_INFO("engine: things for the next body of another guest, sets: " + std::to_string(in.size()));
 }
 static std::string kit_file(const char* save) { return g_dump_dir + std::string(save).substr(0, 64) + ".kit"; }
 static Kits g_kit_save;  // game thread: as it was when the save was serialized
@@ -2667,6 +2697,7 @@ static void left_behind() {  // every frame. The host decides for all: each on i
 }
 static void gift_late();
 static void game_tick() {  // every frame on the game thread: what walks or changes game objects
+    if (g_level_running && engine_client_in_session()) kits_make();
     guns_sync();
     gift_late();
     if (g_bodies_at && GetTickCount64() >= g_bodies_at) {
@@ -2690,6 +2721,9 @@ static void game_tick() {  // every frame on the game thread: what walks or chan
         if (last_ctl && entity_by_id(last_id) == last_ctl && is_player(last_ctl)) old_body_lets_go(last_ctl, ctl);
         engine_exec("@tohost");
         hud_new_player(ctl);
+        // It is where the host is, and that may be too low to stand: the partner was stuck in the tunnel at a checkpoint of l21. The script that has the host crouch
+        // there (`actions/player/crouch`, RVA 0x1E5A50) ran before this body came, and it takes the key away.
+        if (uint8_t* host = host_body(); host && (host[0x1348] | host[0x134C]) & 0x10) ctl[0x134C] |= 0x10;
     }
     if (ctl) last_ctl = ctl, last_id = *(uint16_t*)(ctl + 0x108);
     left_behind();
@@ -2756,6 +2790,7 @@ static spawn_copies_t g_spawn_copies_orig = nullptr;
 static uint64_t __fastcall spawn_copies_hook(void* server, uint8_t* list, void* a, void* b, uint64_t c, uint64_t d, uint64_t e, uint64_t f) {
     struct Copy { uint16_t from, id, parent; } * l = *(Copy**)list;
     uint16_t& n = *(uint16_t*)(list + 0xA);
+    if (engine_client_in_session()) kits_make();
     // The other player's mask hangs on the head here (masks_update), its charger on the hand while it pumps (show_charger). Copied like that they would
     // never get into the new body's inventory.
     for (int i = 0; i < n; ++i) {
@@ -3455,7 +3490,8 @@ struct ActKey { uint16_t owner, count, index, pad; uint32_t cls; };  // a script
 enum : uint8_t { MSG_PING = 1, MSG_PONG = 2, MSG_ACT = 3, MSG_LEVEL = 4, MSG_STATE = 5, MSG_DIED = 6, MSG_REPLAY = 7, MSG_BYE = 8, MSG_KEY = 9, MSG_GUNS = 10,
                  MSG_OWN = 11, MSG_LINK = 12, MSG_WAIT = 13, MSG_GIVE = 14, MSG_SHOT = 15, MSG_MOTION = 16, MSG_POSE = 17, MSG_FALL = 18, MSG_ROUNDS = 19,
                  MSG_RIDE = 20, MSG_DIE = 21, MSG_BURN = 22, MSG_PUT = 23, MSG_TAKE = 24, MSG_RAIL = 25, MSG_HANDS = 26, MSG_LOOT = 27, MSG_CLIMB = 28, MSG_STILL = 29, MSG_DOWN = 30, MSG_NAME = 31,
-                 MSG_FROM = 32 };  // the host passes on what a guest told: u8 its slot, u8 the type, then that message
+                 MSG_FROM = 32,  // the host passes on what a guest told: u8 its slot, u8 the type, then that message
+                 MSG_KIT = 33 };
 // A guest is connected to the host only. What it tells about its own body and what it does goes on to the other guests: this at once, a key when the host
 // has said what it does (key_run_remote), and what falls as the host's own (falls_update).
 static bool goes_on(uint8_t type) {
@@ -3487,6 +3523,7 @@ static std::atomic<uint32_t> g_clock_ahead{0};  // client: the host's game clock
 
 static std::vector<std::string> g_act_pending;       // client: received "@act ..." commands not run yet (g_msg_mtx)
 static std::vector<std::vector<uint8_t>> g_guns_in;  // MSG_GUNS received, not applied yet (g_msg_mtx)
+static std::vector<std::vector<uint8_t>> g_kits_in;  // MSG_KIT, the same, see kits_make
 static std::vector<Motion> g_motions_in;             // MSG_MOTION, the same
 struct Lag { Rail told; uint32_t clock; float left; bool fresh; };
 static std::unordered_map<uint32_t, Lag> g_rails;    // MSG_RAIL, the last about each motion (g_msg_mtx)
@@ -3527,6 +3564,7 @@ static void msg_packet_destroy(uint8_t* pkt) {
 }
 
 static void guns_received(std::vector<std::vector<uint8_t>>& out) { std::lock_guard<std::mutex> lk(g_msg_mtx); out.swap(g_guns_in); }
+static void kits_received(std::vector<std::vector<uint8_t>>& out) { std::lock_guard<std::mutex> lk(g_msg_mtx); out.swap(g_kits_in); }
 
 static bool msg_lasting(const std::vector<uint8_t>& m) {  // sent reliably. The others come again and again
     const uint8_t t = m[4] == MSG_FROM ? m[6] : m[4];
@@ -3684,6 +3722,9 @@ static void msg_handle(int from, uint8_t type, const uint8_t* body, size_t n) { 
         for (auto* m = (const Mine*)body; n >= sizeof(Mine); n -= sizeof(Mine), ++m)
             if (m->what == 0xFFFF) g_loot_in.clear();
             else if (g_loot_in.size() < 0x10000) g_loot_in.push_back(*m);
+    } else if (type == MSG_KIT && !engine_hosting()) {
+        std::lock_guard<std::mutex> lk(g_msg_mtx);
+        if (g_kits_in.size() < 64) g_kits_in.emplace_back(body, body + n);
     } else if (type == MSG_STILL && !engine_hosting()) {
         stills_begin({body, body + n});
     } else if (type == MSG_CLIMB && n >= 2) {
@@ -3917,7 +3958,11 @@ static int __fastcall service_hook(void* host, uint8_t* ev, uint32_t timeout) {
             *(uint32_t*)((uint8_t*)peer + 0x8C) = 32;  // packetThrottle
             *(uint32_t*)((uint8_t*)peer + 0xA0) = 0;   // packetThrottleDeceleration
         }
-        if (type == 1 && local_slot() == 0 && !engine_hosting()) g_partner = LOADING, g_partner_here = true;  // the host answers us
+        if (type == 1 && local_slot() == 0 && !engine_hosting()) {  // the host answers us
+            g_partner = LOADING, g_partner_here = true;
+            std::lock_guard<std::mutex> lk(g_msg_mtx);
+            g_kits_in.clear();  // of the level before
+        }
         else if (type == 1 && local_slot() == 0) {
             void* lost = nullptr;
             const int slot = guest_comes(peer, &lost);
