@@ -777,7 +777,7 @@ static void page_session(const CoopStatus& st) {
     static std::string own;
     static uint64_t next = 0;
     if (GetTickCount64() >= next) { own = lan_own_address(); next = GetTickCount64() + 5000; }
-    if (st.host && !has_lobby() && !own.empty()) fact("ADDRESS", own);
+    if (st.host && (!has_lobby() || st.places > 2) && !own.empty()) fact("ADDRESS", own);
     g_detail_y += 12;
     if (about == 5) para("Waiting for your partner. The level starts when they are in.");
     if (about == 1) para(lobby ? "The level starts now. Your partner can still join later." : "Your partner is still loading or has paused. The game goes on without them.");

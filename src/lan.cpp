@@ -149,7 +149,7 @@ static void lan_thread() {
     for (;;) {
         const uint64_t now = GetTickCount64();
         const CoopStatus st = coop_status();
-        const bool answer = st.host && !steam_in_lobby();
+        const bool answer = st.host && (!steam_in_lobby() || st.places > 2);  // with room for three, somebody without Steam may come to a lobby's game
         if (answer && host == INVALID_SOCKET && now >= next_open) {
             host = open_socket(kPort);
             next_open = now + 10000;

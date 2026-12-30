@@ -37,7 +37,7 @@ struct Config {
     uint16_t engine_bind_port = 0;  // 0 = engine default 1000; e.g. 1001 for a second instance on the same PC
     std::string join_address;       // the host joined last
     std::string player_name;        // shown in the game list of other players; empty = the name in the store
-    int max_players = 2;            // for so many is a game that this one hosts, the host included. More than 2 is an experiment
+    int max_players = 3;            // for so many is a game that this one hosts, the host included. More than 2 is an experiment: before this goes to main, 2 again
     std::string mode;               // set by the launcher: "host" = host once a level is loaded, "join" = join join_address
                                     // once the main menu is up; empty = the player uses the co-op menu
 };

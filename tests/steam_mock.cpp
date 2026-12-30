@@ -1,7 +1,7 @@
 // A stand-in for steam_api64.dll with the functions steam.cpp uses, so that two copies of the game on one PC are two Steam
-// players. Set METRO_COOP_STEAM_MOCK to this DLL's path and METRO_COOP_MOCK_SLOT to 1 or 2 (3 and 4 are a second pair for
-// tests that run at the same time, 5 and 6 are for steam_test; only the two of a pair are friends). Lobbies live in shared
-// memory, messages go over UDP inside this PC. METRO_COOP_MOCK_NET="<ms one way> <loss in percent>" makes the way as bad
+// players. Set METRO_COOP_STEAM_MOCK to this DLL's path and METRO_COOP_MOCK_SLOT to 1 or 2, and to 7 and 8 for a third and a
+// fourth player (3 and 4 are a second pair for tests that run at the same time, 5, 6 and 9 are for steam_test; only the
+// players of one such group are friends). Lobbies live in shared memory, messages go over UDP inside this PC. METRO_COOP_MOCK_NET="<ms one way> <loss in percent>" makes the way as bad
 // as a real one, METRO_COOP_MOCK_NAMES="<player 1>|<player 2>" gives the first two other names. It keeps to what Steam's documentation promises and no more: the answer to a call comes only to who waits
 // for that call, a player who left has no data (null), a stranger's messages wait until they are accepted. An invite counts
 // as accepted at once.
@@ -19,18 +19,20 @@
 
 #define API extern "C" __declspec(dllexport)
 
-constexpr int kUsers = 6, kKeys = 8;
+constexpr int kUsers = 9, kKeys = 8, kMembers = 4;
+constexpr int kGroup[kUsers] = {0, 0, 1, 1, 2, 2, 0, 0, 2};
 constexpr uint64_t kFirstUser = 1001, kFirstLobby = 5001;
 constexpr uint16_t kPort = 47900;
 
-struct Lobby { uint64_t members[2]; char keys[kKeys][2][64]; char ready[2][8]; };
+struct Member { uint64_t id; char ready[8]; };
+struct Lobby { Member members[kMembers]; int limit; char keys[kKeys][2][64]; };  // the first member owns it
 struct User { uint64_t seen, lobby, invite; };
 struct Shared { volatile LONG lock; User users[kUsers]; Lobby lobbies[kUsers]; };  // lobby n belongs to user n
 
 struct Lock {
     static Shared& mem() {
         static Shared* m = [] {
-            HANDLE map = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(Shared), "metro_coop_steam_mock6");
+            HANDLE map = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(Shared), "metro_coop_steam_mock9");
             return (Shared*)MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(Shared));
         }();
         return *m;
@@ -70,6 +72,18 @@ static uint64_t g_calls = 0;
 static SOCKET g_socket = INVALID_SOCKET;
 
 static Lobby* lobby(uint64_t id) { return id >= kFirstLobby && id < kFirstLobby + kUsers ? &Lock::mem().lobbies[id - kFirstLobby] : nullptr; }
+static Member* member(Lobby* b, uint64_t id) {
+    for (int i = 0; b && id && i < kMembers; ++i) if (b->members[i].id == id) return &b->members[i];
+    return nullptr;
+}
+static int members(const Lobby* b) { int n = 0; while (b && n < kMembers && b->members[n].id) ++n; return n; }
+static void drop(Lobby* b, Member* m) {  // the others move up
+    for (; m && m < b->members + kMembers; ++m) *m = m + 1 < b->members + kMembers ? m[1] : Member{};
+}
+static uint64_t friend_at(int i) {
+    for (int u = 0; u < kUsers; ++u) if (u != g_slot && kGroup[u] == kGroup[g_slot] && !i--) return kFirstUser + u;
+    return 0;
+}
 template <class T> static void put(Event& e, int at, T v) { memcpy(e.data + at, &v, sizeof(v)); }
 static void raise(const Event& e) {
     std::lock_guard<std::mutex> lk(g_mtx);
@@ -157,15 +171,15 @@ API uint32_t SteamAPI_ISteamUtils_GetAppID(void*) { return 480; }
 API bool SteamAPI_ISteamUser_BLoggedOn(void*) { return true; }
 API uint64_t SteamAPI_ISteamUser_GetSteamID(void*) { return g_me; }
 
-API int SteamAPI_ISteamFriends_GetFriendCount(void*, int) { return 1; }
-API uint64_t SteamAPI_ISteamFriends_GetFriendByIndex(void*, int, int) { return kFirstUser + (g_slot ^ 1); }
+API int SteamAPI_ISteamFriends_GetFriendCount(void*, int) { int n = 0; while (friend_at(n)) ++n; return n; }
+API uint64_t SteamAPI_ISteamFriends_GetFriendByIndex(void*, int i, int) { return friend_at(i); }
 API int SteamAPI_ISteamFriends_GetFriendPersonaState(void*, uint64_t id) {
     Lock l;
     const uint64_t seen = l.mem().users[id - kFirstUser].seen;
     return seen && GetTickCount64() - seen < 60000;
 }
 API const char* SteamAPI_ISteamFriends_GetFriendPersonaName(void*, uint64_t id) {
-    static const char* names[kUsers] = {"Artyom", "Bourbon", "Khan", "Ulman", "Artyom", "Bourbon"};
+    static const char* names[kUsers] = {"Artyom", "Bourbon", "Khan", "Ulman", "Artyom", "Bourbon", "Khan", "Ulman", "Khan"};
     static char given[2][32] = {};
     static const bool once = [] {
         char v[64] = {};
@@ -186,12 +200,11 @@ static std::map<std::string, std::string> g_presence;
 API bool SteamAPI_ISteamFriends_SetRichPresence(void*, const char* key, const char* value) { g_presence[key] = value; return true; }
 API const char* SteamAPI_ISteamFriends_GetFriendRichPresence(void*, uint64_t, const char* key) { return g_presence[key].c_str(); }  // our own only
 
-API uint64_t SteamAPI_ISteamMatchmaking_CreateLobby(void*, int, int) {
+API uint64_t SteamAPI_ISteamMatchmaking_CreateLobby(void*, int, int limit) {
     const uint64_t id = kFirstLobby + g_slot;
     {
         Lock l;
-        *lobby(id) = {};
-        lobby(id)->members[0] = g_me;
+        *lobby(id) = {{{g_me}}, limit};
         l.mem().users[g_slot].lobby = id;
     }
     Event made = {513}, in = {504};
@@ -204,10 +217,9 @@ API uint64_t SteamAPI_ISteamMatchmaking_CreateLobby(void*, int, int) {
 API uint64_t SteamAPI_ISteamMatchmaking_JoinLobby(void*, uint64_t id) {
     Lock l;
     Lobby* b = lobby(id);
-    const int answer = !b || !b->members[0] ? 2 : b->members[1] ? 4 : 1;
+    const int n = members(b), answer = !n ? 2 : n >= b->limit || n == kMembers ? 4 : 1;
     if (answer == 1) {
-        b->members[1] = g_me;
-        *b->ready[1] = 0;
+        b->members[n] = {g_me};
         l.mem().users[g_slot].lobby = id;
     }
     Event in = {504};
@@ -220,9 +232,7 @@ API void SteamAPI_ISteamMatchmaking_LeaveLobby(void*, uint64_t id) {
     Lock l;
     l.mem().users[g_slot].lobby = 0;
     Lobby* b = lobby(id);
-    if (!b) return;
-    if (b->members[0] == g_me) b->members[0] = b->members[1], b->members[1] = 0;  // the next one owns it now
-    else if (b->members[1] == g_me) b->members[1] = 0;
+    drop(b, member(b, g_me));
 }
 API bool SteamAPI_ISteamMatchmaking_InviteUserToLobby(void*, uint64_t id, uint64_t who) {
     Lock l;
@@ -230,31 +240,29 @@ API bool SteamAPI_ISteamMatchmaking_InviteUserToLobby(void*, uint64_t id, uint64
     return true;
 }
 API bool SteamAPI_ISteamMatchmaking_RequestLobbyData(void*, uint64_t) { return true; }
-API uint64_t SteamAPI_ISteamMatchmaking_GetLobbyOwner(void*, uint64_t id) { Lock l; return lobby(id) ? lobby(id)->members[0] : 0; }
+API uint64_t SteamAPI_ISteamMatchmaking_GetLobbyOwner(void*, uint64_t id) { Lock l; return lobby(id) ? lobby(id)->members[0].id : 0; }
 API int SteamAPI_ISteamMatchmaking_GetNumLobbyMembers(void*, uint64_t id) {
     Lock l;
     Lobby* b = lobby(id);
-    if (!b) return 0;
-    for (uint64_t& m : b->members)  // Steam drops a player whose game is gone
-        if (m && GetTickCount64() - l.mem().users[m - kFirstUser].seen > 60000) m = 0;
-    if (!b->members[0]) b->members[0] = b->members[1], b->members[1] = 0;
-    return !!b->members[0] + !!b->members[1];
+    for (int i = members(b) - 1; i >= 0; --i)  // Steam drops a player whose game is gone
+        if (GetTickCount64() - l.mem().users[b->members[i].id - kFirstUser].seen > 60000) drop(b, &b->members[i]);
+    return members(b);
 }
-API uint64_t SteamAPI_ISteamMatchmaking_GetLobbyMemberByIndex(void*, uint64_t id, int i) { Lock l; return lobby(id)->members[i]; }
+API uint64_t SteamAPI_ISteamMatchmaking_GetLobbyMemberByIndex(void*, uint64_t id, int i) { Lock l; return lobby(id)->members[i].id; }
 API const char* SteamAPI_ISteamMatchmaking_GetLobbyData(void*, uint64_t id, const char* key) {
     static thread_local char out[4][64];
     static thread_local int turn = 0;
     char* text = out[++turn & 3];
     *text = 0;
     Lock l;
-    if (Lobby* b = lobby(id); b && b->members[0])
+    if (Lobby* b = lobby(id); members(b))
         for (auto& k : b->keys) if (!strcmp(k[0], key)) strcpy_s(text, 64, k[1]);
     return text;
 }
 API bool SteamAPI_ISteamMatchmaking_SetLobbyData(void*, uint64_t id, const char* key, const char* value) {
     Lock l;
     Lobby* b = lobby(id);
-    if (!b || b->members[0] != g_me) return false;  // the owner only
+    if (!b || b->members[0].id != g_me) return false;  // the owner only
     for (auto& k : b->keys) {
         if (*k[0] && strcmp(k[0], key)) continue;
         strncpy_s(k[0], key, _TRUNCATE);
@@ -266,14 +274,14 @@ API bool SteamAPI_ISteamMatchmaking_SetLobbyData(void*, uint64_t id, const char*
 API const char* SteamAPI_ISteamMatchmaking_GetLobbyMemberData(void*, uint64_t id, uint64_t who, const char*) {
     static thread_local char out[8];
     Lock l;
-    Lobby* b = lobby(id);
-    if (!b || (b->members[0] != who && b->members[1] != who)) return nullptr;
-    strcpy_s(out, b->ready[b->members[1] == who]);
+    const Member* m = member(lobby(id), who);
+    if (!m) return nullptr;
+    strcpy_s(out, m->ready);
     return out;
 }
 API void SteamAPI_ISteamMatchmaking_SetLobbyMemberData(void*, uint64_t id, const char*, const char* value) {
     Lock l;
-    strncpy_s(lobby(id)->ready[lobby(id)->members[1] == g_me], value, _TRUNCATE);
+    if (Member* m = member(lobby(id), g_me)) strncpy_s(m->ready, value, _TRUNCATE);
 }
 
 API void SteamAPI_SteamNetworkingIdentity_SetSteamID64(uint8_t* i, uint64_t id) { *(int*)i = 16; *(int*)(i + 4) = 8; *(uint64_t*)(i + 8) = id; }
