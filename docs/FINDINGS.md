@@ -92,7 +92,7 @@ document replaces is in the git history (`git show f528773:docs/FINDINGS.md`).
   world (440 KB) took 21 to 25 s at a round trip of 120 ms and 2 % loss, now 2 s, and 5.6 s at 240 ms and 5 %. The window for
   reliable data is 32 KB per round trip (peer+0xC4). It counts in one place only: throttle * window >> 5 at RVA 0x93E657.
   ENet has had 64 KB since 1.3.10, and with that 5 changed to a 4 the mod has it, too. It only helps with a line that is fast enough, and Steam's client is not, unless it is told to be (1.5).
-  Worlds of 540 to 580 KB over the stand-in for Steam, 1 % loss, seconds from sending to having it all, with 32 and with 64 KB: round trip 50 ms: 2.2 and 2.8 at Steam's 256 KB per second, 1.4 and 0.8 at 1 MB, 1.4 and 1.0 at 625 KB (an upload of 5 Mbit/s); 120 ms: 2.5 and 1.6 at 1 MB; 80 ms: 4.5 and 5.7 at 125 KB (1 Mbit/s).
+  Worlds of 540 to 580 KB over the stand-in for Steam, 1 % loss, seconds from sending to having it all, with 32 and with 64 KB: round trip 50 ms: 2.2 and 2.8 at Steam's 256 KB per second, 1.4 and 0.8 at 1 MB, 1.4 and 1.0 at 625 KB (an upload of 5 Mbit/s); 120 ms: 2.5 and 1.4 at 1 MB; 80 ms: 4.5 and 5.7 at 125 KB (1 Mbit/s).
   With the throttle open the window is all that slows ENet down, and it takes the time in a queue for loss: on a slow upload a fourth of the packets goes out twice.
 - ENet drops a peer that has not answered for 5 to 20 s (constants at RVA 0x93E96E and 0x93E949), and a game that loads a
   level does not answer. `peer_timeouts` raises both limits.

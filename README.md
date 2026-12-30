@@ -163,7 +163,7 @@ With two copies of the game on one PC and a stand-in for Steam that follows Stea
 players and compare the two games: who stands where, what everybody does, carries and hears. Two people on two PCs have played it once,
 for a few minutes: invite, join and loading over Steam worked, and what they saw wrong is fixed since.
 
-v0.5.1 went through the whole round, all 27 levels included. Epic Games' version was tried as host and as guest, with the program from Epic's store
+v0.5.5 went through the whole round, all 27 levels included. Epic Games' version was tried as host and as guest, with the program from Epic's store
 in a copy of the game and without its launcher.
 
 **Something went wrong?** Open an [issue](https://github.com/realblastex/metro2033redux-coop/issues/new/choose): the level, who hosted, what
