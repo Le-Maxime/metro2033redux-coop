@@ -4309,8 +4309,12 @@ static std::vector<AnimAct> g_anim_acts;  // client (g_act_mtx)
 static std::unordered_map<int, uint8_t*> g_moved_by;  // game thread: thing -> the block that moved it last, see goes_round
 struct UseSide { uint8_t *graph, *zone; uint64_t until; };
 static std::vector<UseSide> g_use_sides;  // game thread: zones that speak of the partner now, see use_event_hook
+struct Order { uint8_t told = 0xFF; uint32_t at = 0; };  // the number that the host told last, and when we gave an order ourselves, see unit_count_hook
+static std::unordered_map<uint8_t*, Order> g_orders;     // client: by unit
+static std::mutex g_orders_mtx;
 static void act_log_clear() {  // a level loads; ids come again
     { std::lock_guard<std::mutex> lk(g_msg_mtx); g_act_log.clear(), g_rounds_in.clear(); }
+    { std::lock_guard<std::mutex> lk(g_orders_mtx); g_orders.clear(); }
     g_moved_by.clear();
     g_use_sides.clear();
     g_lead = 0;
@@ -5053,10 +5057,27 @@ static bool ours_holds(uint8_t* e) {  // a trigger of our player's own script ho
     }
     return false;
 }
+// RVA 0x2F1060 (unit) counts its orders in unit+0xA39. On the client the script actions that the host passes on give orders too, and the host's next message is often still from before them: its
+// number was not the client's, so the old motion began again or the body went idle, and a frame or two later the new motion faded in from there. Such a message says nothing new.
+static void(__fastcall* g_unit_count_orig)(uint8_t*) = nullptr;
+static void __fastcall unit_count_hook(uint8_t* unit) {
+    if (local_slot() >= 1) {
+        std::lock_guard<std::mutex> lk(g_orders_mtx);
+        g_orders[unit].at = game_clock();
+    }
+    g_unit_count_orig(unit);
+}
+static bool before_own_order(uint8_t* unit, uint8_t number, bool tells = false) {
+    std::lock_guard<std::mutex> lk(g_orders_mtx);
+    Order& o = g_orders[unit];
+    const bool old = o.told == number && game_clock() - o.at < 1000;
+    if (tells) o.told = number;
+    return old;
+}
 static uint64_t __fastcall unit_state_hook(uint8_t* unit, uint32_t* msg) {
     if (msg[1] & 0x200) return 1;
     uint8_t* e = *(uint8_t**)(unit + 8);
-    if (ours_holds(e)) {
+    if (before_own_order(unit, msg[0] >> 21 & 0x1F, true) || ours_holds(e)) {
         unit[0xA39] = msg[0] >> 21 & 0x1F;
         unit[0xA3A] = msg[1] >> 2 & 0x1F;
         return 1;
@@ -7909,7 +7930,7 @@ static bool other_state(uint8_t* e) {  // is the host's copy in a state that its
 // belongs to an older command than the client has (unit+0xA39, see unit_state_hook). The engine's own message can be a second later.
 static void state_take(uint8_t* e, int state, int command) {
     uint8_t* unit = *(uint8_t**)(e + 0xA38);
-    if (!unit || state >= kStates || (state >= 4 && state <= 6) || ((command - unit[0xA39]) & 0x1F) > 15) return;  // 6: a script's motion
+    if (!unit || state >= kStates || (state >= 4 && state <= 6) || ((command - unit[0xA39]) & 0x1F) > 15 || before_own_order(unit, (uint8_t)command)) return;  // 6: a script's motion
     const int now = body_state(unit);
     if (now == state || ours_holds(e) || (by_speed(now) && by_speed(state) && !other_state(e))) return;  // the speed is quicker, but may be an old one
     (*(uint64_t(__fastcall***)(uint8_t*, uint8_t**, uint32_t, uint32_t, uint32_t))unit)[0x4A8 / 8](unit, body_states() + state, 0, 1, 1);
@@ -9801,6 +9822,8 @@ static void install_netframe_counter() {
         MH_CreateHook(exe + 0x37B6A0, (LPVOID)&web_burns_hook, (LPVOID*)&g_web_burns_orig) != MH_OK || MH_EnableHook(exe + 0x37B6A0) != MH_OK)
         LOG_ERROR("engine: web hook failed: webs burn in one game only");
     if (memcmp(exe + 0x3B7060, "\x48\x89\x5C\x24\x18\x55\x56\x57\x41\x54\x41\x55\x41\x56\x41\x57\x48\x83\xEC\x50\x48\x8B\xF9", 23) != 0 ||
+        memcmp(exe + 0x2F1060, "\x0F\xB6\x81\x39\x0A\x00\x00\xFE\xC0", 9) != 0 || MH_CreateHook(exe + 0x2F1060, (LPVOID)&unit_count_hook, (LPVOID*)&g_unit_count_orig) != MH_OK ||
+        MH_EnableHook(exe + 0x2F1060) != MH_OK ||
         MH_CreateHook(exe + 0x3B7060, (LPVOID)&unit_state_hook, (LPVOID*)&g_unit_state_orig) != MH_OK || MH_EnableHook(exe + 0x3B7060) != MH_OK)
         LOG_ERROR("engine: unit state hook failed: the client can crash in a fight");
     if (memcmp(exe + 0x3B6C20, "\x48\x89\x5C\x24\x18\x48\x89\x6C\x24\x20\x56\x57\x41\x56\x48\x83\xEC\x20", 18) != 0 ||
