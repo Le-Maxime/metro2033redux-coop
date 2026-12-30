@@ -873,9 +873,9 @@ static const char* const kNotices[] = {
     "The way closes behind the other player. F8 or GO TO MY PARTNER takes you there.",
     "The story went on over here: you were too far behind.",
 };
-constexpr uint32_t kFull = 0x4C4C5546;                        // host to a third player: the reason why it is disconnected
-static std::atomic<bool> g_refused{false};                    // that player's side
-bool engine_refused() { return g_refused.exchange(false); }
+constexpr uint32_t kFull = 0x4C4C5546, kLoads = 0x44414F4C;   // host to a third player, or to one who comes while the next level loads: the reason why it is disconnected
+static std::atomic<int> g_refused{0};                         // that player's side
+int engine_refused() { return g_refused.exchange(0); }
 static std::atomic<uint64_t> g_expect_until{0};               // host: wait for a client that is about to (re)join
 static std::atomic<uint64_t> g_lobby_until{0};                // "@lobby": a game about to host stands still for a partner until then
 static std::atomic<bool> g_hold_off{false};                   // "@nowait": don't hold again before the next level
@@ -1692,15 +1692,19 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                 // host is ready, the usual join has its own copy of the level within a second. The engine's own worker does it: it keeps a connection.
                 if (c.rfind("@ahead ", 0) == 0) {
                     if (engine_hosting() || g_preload || loader == 1 || loader == 4 || loader == 2) continue;  // then as before: the level after the host's
+                    g_level_follow = true;  // first: "level ready" may come at this moment
+                    if (GetTickCount64() - g_level_told < 1000) {  // our line or our game was held up, and it has come together with this
+                        g_level_follow = false;
+                        continue;
+                    }
                     LOG_INFO("engine: loading " + c.substr(7) + " together with the host");
-                    g_level_follow = true;
                     g_preload = 1;
                     if (g_mp_flag) *g_mp_flag = 0;
                     g_change_map_orig(c.c_str() + 7);
                     continue;
                 }
                 if (c == "@follow_done") {  // client, right after its "disconnect": engine traffic flows again
-                    g_level_follow = false;
+                    g_level_follow = g_level_ready = false;
                     g_preload = 0;
                     g_host_gone = false;  // our own disconnect may have looked like the host leaving
                     hold(false);
@@ -2541,7 +2545,7 @@ void engine_tick() {  // the mod's own thread
     if (!g_minimal) install_save_hook();  // once the save manager exists (both host and client write checkpoints)
     // Tell the other game what we are doing (on change, and every second for a new peer), and hold while either side
     // loads or is paused.
-    if (g_partner_here && g_partner == RUNNING) g_lobby_until = 0;
+    if (g_partner_here && g_partner == RUNNING) g_lobby_until = g_expect_until = 0;  // here they are. Who leaves now is not waited for
     if (engine_hosting() || in_lobby() || (g_mp_flag && *g_mp_flag && g_players)) {
         const std::array<uint8_t, 2> st{!g_level_running || g_level_follow || lacks_body() ? LOADING : paused_by_player() ? PAUSED : RUNNING, (uint8_t)(g_chokes | g_camera << 1)};
         static std::array<uint8_t, 2> sent{0xFF};
@@ -3579,8 +3583,8 @@ static void msg_handle(void* peer, const uint8_t* p, size_t len) {
     } else if (type == MSG_WAIT) {
         if (n && body[0] == NOTICE_BROUGHT) engine_exec(n > 1 ? "@come spot" : "@come");
         else coop_notice(kNotices[n && body[0] < std::size(kNotices) ? body[0] : 0]);
-    } else if (type == MSG_DIED && !engine_hosting()) {  // from the host: who died, 1 its own player or 2 ours; 0 nobody, its player goes back
-        if (n >= 1) g_host_reloads = GetTickCount64(), coop_notice(body[0] ? kDiedText[body[0] == 2] : "Your partner goes back to the last checkpoint.");
+    } else if (type == MSG_DIED && !engine_hosting()) {  // from the host: who died, 1 its own player or 2 ours; empty: nobody, its player goes back
+        g_host_reloads = GetTickCount64(), coop_notice(n ? kDiedText[body[0] == 2] : "Your partner goes back to the last checkpoint.");
     } else if (type == MSG_DIED) {  // from the client
         LOG_INFO("coopmsg partner died");
         g_partner_died = n >= 2 ? 0x10000 | *(const uint16_t*)body : 1;
@@ -3820,12 +3824,17 @@ static int __fastcall service_hook(void* host, uint8_t* ev, uint32_t timeout) {
                 ((void(__fastcall*)(void*, uint32_t))((uint8_t*)GetModuleHandleA(nullptr) + 0x93D380))(peer, kFull);  // enet_peer_disconnect_now
                 continue;
             }
+            if (!g_level_running) {  // our next level still loads, and its start counts everybody who is in as gone
+                LOG_INFO("net: not yet, our level still loads");
+                ((void(__fastcall*)(void*, uint32_t))((uint8_t*)GetModuleHandleA(nullptr) + 0x93D380))(peer, kLoads);
+                continue;
+            }
             g_partner_ip = ip;
             partner_peer = peer;
             g_partner = LOADING, g_partner_here = true;
         }
         if (type == 2) {
-            if (*(uint32_t*)(ev + 20) == kFull) g_refused = true;
+            if (const uint32_t why = *(uint32_t*)(ev + 20); why == kFull || why == kLoads) g_refused = why == kFull ? 1 : 2;
             // the partner's crashed game can time out after its new one has joined
             if (local_slot() != 0 || peer == partner_peer) g_partner_here = false;
             if (local_slot() == 0 && peer == partner_peer && !g_called_back) g_expect_until = 0;
@@ -10195,7 +10204,7 @@ int engine_who_died() {
 void engine_tell_death(int who) {
     const uint8_t body = (uint8_t)who;
     if (who) coop_notice(kDiedText[who == 1]);
-    engine_msg_send(MSG_DIED, &body, 1);
+    engine_msg_send(MSG_DIED, &body, who ? 1 : 0);  // empty: nobody died. Versions before 0.6 skip that, a 0 they would take for a death
 }
 bool engine_host_reloads() { return g_host_reloads && GetTickCount64() - g_host_reloads < 30000; }
 bool engine_hosts_here() { return engine_hosting() && g_hosted_start == g_level_starts; }
@@ -10203,7 +10212,7 @@ bool engine_client_in_session() {
     return !g_host_gone && g_mp_flag && *g_mp_flag && local_slot() >= 1 && g_players->size >= 2 && controlled();
 }
 bool engine_level_following() { return g_level_follow && !g_host_gone; }  // when its game dies while it loads, nobody has to wait for the level
-bool engine_level_ready() { return !(g_preload && loader_state() == 1) && g_level_ready.exchange(false); }  // our own copy first
+bool engine_level_ready() { return (g_preload != 1 || loader_state() == 2) && g_level_ready.exchange(false); }  // our own copy first
 bool engine_loaded_ahead() { return g_preload == 1 && loader_state() == 2; }
 // net_core.host is a real ENet host (1 = local-only marker) and we are slot 0. A joining game has slot 0 too until the host
 // answers: seen as "new level while hosting", and the client became a host.
@@ -10226,6 +10235,7 @@ CoopStatus coop_status() {
     else if (engine_client_in_session()) st.phase = CoopPhase::Playing;
     else if (g_mp_flag && *g_mp_flag) st.phase = CoopPhase::Connecting;
     else st.phase = st.level.empty() ? CoopPhase::Menu : CoopPhase::Level;
+    st.for_partner = in_lobby();
     st.revive = engine_revive();
     if (const uint8_t* exe = (uint8_t*)GetModuleHandleA(nullptr); !st.level.empty() && st.phase != CoopPhase::Loading) st.difficulty = exe[0xFD51EB], st.survival = exe[0xFD51EC];
     if (const Down d = g_down; st.phase == CoopPhase::Playing && d.who >= 0 && d.left) {

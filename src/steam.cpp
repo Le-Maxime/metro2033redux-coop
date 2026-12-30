@@ -283,7 +283,7 @@ static void refresh_lobby() {
     // Hosting begins a few seconds after the load. A level that runs longer without it is one the host plays alone.
     const bool starting = s.phase == CoopPhase::Loading || (s.phase == CoopPhase::Level && now - loading < 10000);
     g_lobby.state = s.host ? SteamLobby::Running : starting ? SteamLobby::Starting : SteamLobby::Open;
-    publish("level", g_lobby.level = g_lobby.state == SteamLobby::Starting ? s.level : "");
+    publish("level", g_lobby.level = g_lobby.state == SteamLobby::Starting && s.for_partner ? s.level : "");  // not one that the host plays alone
     publish("state", std::to_string(g_lobby.state));
     publish("pick", g_lobby.pick);
     publish("rules", g_lobby.rules);

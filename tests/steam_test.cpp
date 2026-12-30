@@ -103,8 +103,10 @@ static void play(bool host) {
         wait("nothing to see", [] { return seen("status").empty() && seen("steam_player_group").empty() && seen("steam_player_group_size").empty(); });
         g_show_steam = true;
         g_status.phase = CoopPhase::Loading;
-        g_status.level = "l04_riga";
+        g_status.level = "l08_market";  // the host plays alone while the lobby waits
         wait("Starting", [] { return steam_lobby().state == SteamLobby::Starting; });
+        assert(steam_lobby().level.empty());
+        g_status.level = "l04_riga", g_status.for_partner = true;
         g_status.phase = CoopPhase::Level;  // between the end of the load and hosting
         for (int i = 0; i < 40; ++i) { frame(); Sleep(10); }
         assert(steam_lobby().state == SteamLobby::Starting);

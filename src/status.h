@@ -27,6 +27,7 @@ struct CoopStatus {
     std::string level;   // e.g. "l04_riga"; empty in the menu
     int ping_ms = -1;    // round trip to the other player, -1 = unknown
     bool partner_paused = false;  // Waiting because the other player paused, not because of loading
+    bool for_partner = false;     // the level that loads or stands still is for two ("@lobby"), and the partner is not in yet
     int difficulty = -1;   // of the level that runs: 0 easy, 1 normal, 2 hardcore, 4 ranger, 5 ranger hardcore; -1 no level
     bool survival = false; // the play style: "Survival", else "Spartan"
     bool revive = false;  // the host's rule: whom a hit would kill goes down and can be helped up. Else both go back to the checkpoint

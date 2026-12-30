@@ -845,7 +845,8 @@ level's long effects, but no short sounds and effects. The host sends the action
 - That world has no network and must not run: it is held (4.1), the loading screen stays whatever key is pressed (`loader_finish_hook`), and it writes no save.
 - A `disconnect` while the loader (state at RVA 0xFBDFC0) loads a map (1) or a save (4) destroys a list that the loader's thread uses, and at 2, "press any key", the next map would never load. So the join waits until the own
   copy is in.
-- In a Steam lobby the host writes the level's name into the lobby's data (`level`) while it loads, for a partner who is not connected yet.
+- In a Steam lobby the host writes the level's name into the lobby's data (`level`) while it loads, for a partner who is not connected yet. Only for a level that waits for a partner (`@lobby`): a host may also play alone while
+  a friend waits in the open lobby, and that friend's game has to be left alone.
 - Older versions don't know message 33 and change levels as before, so either side may have the older version.
 - That world has no player: level+0x38 holds some other thing, and calling it like a player crashed (RVA 0x21F35C), and the players' list still has the entity numbers of the last level. So our lookups of the own body and the host's
   answer "none" while it is in.
@@ -857,6 +858,8 @@ level's long effects, but no short sounds and effects. The host sends the action
 - ENet looks at its time limit only when it sends a lost packet again, and doubles that interval each time. So a limit of 120 s, which a loading game gets, ends a dead connection after 120 to 240 s: 192 s when the host's game was killed in its
   load. The partner can leave before that, their menu works at the loading screen.
 - A partner who disconnects before the host has said that its level is ready (message 4) has left. One who does after it joins again: only then the host waits.
+- Who connects while the host's next level still loads is turned away with a reason (disconnect data 0x44414F4C; 0x4C4C5546 means that the game is full). The level's start counts everybody who is in as gone, because a partner from the
+  last level joins again. Somebody who had come during the load was in then, but the host's game went on waiting for them. A menu that joins says why, a game that wants to come back by itself asks again after 8 s.
 - In a Steam lobby the partner's game goes past the title screen when they press READY, because it has to be in the main menu to load a level.
 - Also tried: the partner leaves at the loading screen, presses keys there, has a far slower PC (one core, lowest priority), a new game through a lobby with 40 ms each way, and LAST CHECKPOINT.
 

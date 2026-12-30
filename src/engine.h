@@ -46,8 +46,8 @@ void engine_set_revive(bool on);
 bool engine_revive();
 // Client in a network game with its own controlled body (false once the host is gone).
 bool engine_client_in_session();
-// Client: the host turned us away, it has a partner already. True once.
-bool engine_refused();
+// Client: the host turned us away: 1 it has a partner already, 2 its next level still loads. Told once.
+int engine_refused();
 // Client: the host changed the level and we wait for it (engine traffic paused, process kept).
 bool engine_level_following();
 bool engine_loaded_ahead();  // the level that the host still loads is in, and waits at the loading screen
