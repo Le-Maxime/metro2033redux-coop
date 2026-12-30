@@ -192,6 +192,24 @@ after the events they may refer to.
 - Loading a checkpoint goes through the menu for less than a second. What Discord gets has to be the same twice, a second apart.
 - Switched off in the co-op menu: the mod closes the pipe, and Discord drops the activity with it. Steam forgets a key that is set to "".
 
+### 1.7 More than two players (derived from the exe, not run yet)
+Branch `experimental/three-players`, ini key `max_players`.
+
+- The limit of two is the mod's own. ENet has room for 32 peers (1.2), and a player's number has 5 bits in the messages: the spawn event (RVA 0x6BA940, bits 8 to 12 of its
+  word 4), the state of the world (type 0, the low 5 bits of the byte after the position) and "level loaded" (type 12).
+- RVA 0x6B5D00 queues what ENet delivers: lock at net_core+0x128, entries of 40 bytes at +0x130 (type, peer +8, address +0x10, port +0x14, packet +0x20), count at +0x13A. When a
+  peer disconnects it first drops that peer's queued entries. RVA 0x6B32F0 handles them.
+- A new connection gets the first free slot from 1 on (state 0, or 6 without a body), else the number after the last one (RVA 0x6B4866 to 0x6B48CD). Then RVA 0x4CA00 tells all others
+  the slot and its name (type 6), 0x6B8E30 resets the slot and 0x4C6F0 tells the guest its number. The end of a connection that has no slot is ignored, and on a client only the loss
+  of slot 0 counts.
+- On the host the list of players never grows by itself: the only call that adds an entry (0x4E780) is at the start of the net, and all that change its size (0x4E8B0) belong to what a
+  client does with messages. The mod's hook on 0x4CA00 makes the room.
+- The world for a joiner is written while their slot is in state 2 (RVA 0x6B8BF0); state 3 follows once it is sent. One save per frame serves every slot in state 2. Behind the world,
+  type 4 has a record of each player (RVA 0x6B9040: position, name, id of the body, state), so a third player knows whose body is whose.
+- Type 5 (slot, address, port) makes the guests connect to each other. Over that line only type 10 travels, a player's own settings; movement and events of a guest go to slot 0 alone
+  (RVA 0x6B4D00). The mod drops type 5, so every connection of a guest is the host's, and what guests tell about themselves the host passes on (`MSG_FROM`).
+- The state of the world has the bodies of all other players, and the record of one player per packet, in turns.
+
 ## 2. Entities
 
 ### 2.1 Layout (verified)

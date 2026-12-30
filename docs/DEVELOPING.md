@@ -56,6 +56,7 @@ controls, `p` its parent, `h` its health.
 | `difficulty`, `survival` | 1, false | what NEW GAME was started with last (1 normal, 2 hardcore, 4 ranger, 5 ranger hardcore; the play style) |
 | `keep_active` | true | a co-op session goes on while the window is in the background |
 | `fps_limit` | 0 | frames per second at most, 0 = no limit |
+| `max_players` | 2 | experiment: for how many a game is that this one hosts, the host included (2 to 4) |
 | `join_address` | empty | the address joined last |
 | `engine_bind_port` | 0 | UDP port of the game, 0 = 1000; a second copy on the same PC needs another one |
 | `exec_on_start`, `exec_delay_s`, `mode` | empty, 5, empty | tests: commands to run after the start, and what the launcher asks for |
