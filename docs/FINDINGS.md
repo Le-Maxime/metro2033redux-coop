@@ -1828,6 +1828,8 @@ it hung in the air in the other game.
 Everything else that is left for another thing, for example a gas mask, goes through the player's own inventory: 0x4F8020 remembers where the new thing was,
 0x4E9EA0 and 0x4F78E0 put the old one there with RVA 0x6D3F30 (&handle, matrix) or 0x6DDA60 (on a bone, 2.2). That happens in the player's own game only, and
 the old mask stayed on the body in the other one. Message 23 tells it. Checked with masks on the ground and on corpses, for both players.
+- The rate of fire depends on the frame rate: `wpn_ak_74` fires 7.60 rounds a second at 30 frames per second, 8.77 at 60, 9.52 at 120 and 9.84 at 192 (counted in its magazine, the host of a co-op game; not compared with single player). That fits
+  0.1 s between two shots which end at the next frame, with the rest of that frame thrown away (derived, the place in the code is not known). So in co-op whoever has more frames fires faster.
 
 ### 9.4 Shops (verified)
 - A shop's page belongs to the player who opened it (7.8). Buying copies the thing on the shelf (RVA 0x6951C0), selling and
