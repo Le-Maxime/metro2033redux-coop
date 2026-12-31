@@ -235,6 +235,9 @@ In the mod since v0.6.0, for three; ini key `max_players`.
   sees the two others walk, shoot, die, leave and come back, and all go on to the next level together.
 - Verified: every game makes a new body from its own things (2.6). A guest who is in already has none of the loose things of another guest's next body (3.1): they saw it without guns after each
   level change. The host sends them the same things under the same ids first (`MSG_KIT`), and they go again after 5 s.
+- Verified: a guest who comes back gets their old number, by address and port, or by the address alone once that place is free. A household has one address for all, so the address of a
+  guest who is in, with another port, is somebody else as long as there is a free place. In a full game they are turned away, unless nothing came from the one who is in for 7 s (while the
+  host's game is paused, a guest is heard every 5 s only): then it is the same player after a crash, and the old connection is told that its place is taken.
 
 - The limit of two is the mod's own. ENet has room for 32 peers (1.2), and a player's number has 5 bits in the messages: the spawn event (RVA 0x6BA940, bits 8 to 12 of its
   word 4), the state of the world (type 0, the low 5 bits of the byte after the position) and "level loaded" (type 12).

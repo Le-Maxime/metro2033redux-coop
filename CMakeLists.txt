@@ -30,11 +30,12 @@ target_compile_definitions(metro_coop PRIVATE COOP_VERSION="${PROJECT_VERSION}")
 add_executable(lan_test EXCLUDE_FROM_ALL tests/lan_test.cpp src/logger.cpp)
 target_link_libraries(lan_test PRIVATE ws2_32)
 
-# Steam for two copies on one PC, and the self-check of the lobby code: build both, then run build\Release\steam_test.exe
+# Steam for two or three copies on one PC, and the self-check of the lobby code: build it, then run build\Release\steam_test.exe
 add_library(steam_mock SHARED EXCLUDE_FROM_ALL tests/steam_mock.cpp)
 target_link_libraries(steam_mock PRIVATE ws2_32)
 add_executable(steam_test EXCLUDE_FROM_ALL tests/steam_test.cpp src/logger.cpp)
 target_link_libraries(steam_test PRIVATE minhook ws2_32)
+add_dependencies(steam_test steam_mock)  # with an older one than the test expects, it hangs
 
 # Self-check of what Discord and Epic Games get: build it, then run build\Release\presence_test.exe
 add_executable(presence_test EXCLUDE_FROM_ALL tests/presence_test.cpp src/logger.cpp)
