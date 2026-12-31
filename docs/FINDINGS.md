@@ -44,6 +44,7 @@ document replaces is in the git history (`git show f528773:docs/FINDINGS.md`).
   at 0xFBD768: 1 Steam, 2 Epic, 3 GOG. The network code does not ask that object.
 - GOG's `metro.exe` is the same file as Epic's, byte for byte (verified on 2026-12-31, build 60154966554793633), and `Galaxy64.dll` lies beside it instead of Epic's library. The mod plays with it as host and as
   guest, together with a copy of Steam's version (verified in a copy of the game with a stand-in for `Galaxy64.dll`: a new game, saves, LAST CHECKPOINT, level change, deaths). Not tried: GOG's own library with a login.
+  The other 43 files that both versions have, 19.2 GB with all archives, are equal as well.
 - What the game does with GOG's services (read in the code): RVA 0x6C9680 fetches eleven functions of `galaxy::api` into the object of 0xFBD768: +0x10 Init, +0x18 Shutdown, +0x20 ProcessData, +0x28 ListenerRegistrar,
   +0x30 GetError, +0x38 Apps, +0x40 User, +0x48 Utils, +0x50 Stats, +0x58 Storage, +0x60 Friends. RVA 0x6BF7E0 starts it and asks for `SignInGalaxy` with 15 s of patience, and the game goes on without a login. Whether
   somebody is signed in: RVA 0x6BF6B0. The player's name is `Friends()->GetPersonaName()`, the sixth virtual function (GOG's documentation), empty without a login.
@@ -133,6 +134,9 @@ size}`, +0x168 networked entities, +0x1CB difficulty, +0x1CC play style (9.9), +
   again (verified: back after 34 s).
 - The client's end of a level load (RVA 0x69E4C0, 0x6BA5E0) reports "level loaded" only if its own slot is in state 3 by
   then. If the state comes later, the host waits forever; the mod then sends the report itself (`@loaded`).
+- The engine's own messages (the first byte is the type, 0x6B32F0 handles them). In all logs a host got five kinds from its guests: 0 the state of the world (channel 1), 1 events, 10 the hello `{u8, a text that ends with 0, u32 slot}`,
+  11 settings `{u8, u32 count, count x 8 bytes}`, 12 level loaded `{u8, u8: slot in the lowest 5 bits, flags above}`. The handler asks neither who sends a message nor whether its numbers fit: 4 loads a world, 5 connects anywhere or throws
+  players out, 11 copies as much as it says (the code is read, none of it tried).
 - The host's difficulty reaches the client with its slot (RVA 0x4C6F0, 0x6B32F0): a client set to 4 and Survival played with the host's 1
   and Spartan as soon as it had joined. More in 9.9.
 - Looking up the player of an entity (RVA 0x6B78F0) can return a slot without a body, which the aim code then uses
@@ -204,7 +208,8 @@ back to the time from ping to pong.
   on: a game that is not running is started with `+connect_lobby <id>`, a running one gets callback 333; the answers to
   `CreateLobby` and `JoinLobby` are call results; `GetLobbyMemberData` is null for a player who just left.
 - One real account, 2026-12-26: a lobby is there 0.25 s after CREATE LOBBY, the friends are listed, Steam's overlay works, and a level
-  runs as the host's. The host's ENet listens on 127.0.0.1 only, so Windows Firewall asks nothing.
+  runs as the host's. The host's ENet listens on 127.0.0.1 only, so Windows Firewall asks nothing. Up to v0.6.0 also in a lobby with room for three: nobody on another PC gets into such a game by address, though three copies on one PC did
+  with 127.0.0.1 (verified on 2026-12-31 with the PC's own network address, which is how such a test has to be made).
 - Two real accounts on two PCs over the Internet, the same day: the partner was in the friend's lobby 0.2 s after joining, `l00_intro` began for both, and in 3 minutes the
   connection was never lost. The host's first messages came 83 ms after the partner's connect event. They only go out once the host has the partner's acknowledgement, so a round trip was shorter than that.
 - Steam's client sends one player at most 256 KB per second and lets the rest wait (up to 512 KB), unless the game sets `SendRateMin` (10) and `SendRateMax` (11), both alike. Verified in the client of December 2026: these
@@ -589,8 +594,10 @@ newcomer gets now leaves out whatever has that mark, or hangs on something that 
 - A player's head lamp: `player_torch` (vtable RVA 0xA6E848, link player+0x1760) on the head bone, with a plain lamp `torch_podsvet` for what is near. Update
   0x3226D0, switch vtbl+0xE60 = 0x322FF0. Its light (+0x480): place +0x24, direction +0x30, up +0x3C. Only the level's own player's shines from the camera
   (0x1F4DE0), the other one's from the head. Compared side by side, the partner's lamp lights the same wall in the host's game.
-- Its battery is the float +0x480 of the charger. Holding F pumps it up (0x272B90), but not while it is full (0x1BB220). Each game knows only its own player's battery,
-  so the other player's lamp never gets darker.
+- Its battery is the float +0x480 of the charger. Holding F and pressing fire pumps it up (0x272B90), but not while it is full (0x1BB220). A lamp empties it in 16 minutes, 1 % in 10 s.
+- A game drains the battery of every player's body, the copies too: 0x1E96F0 (each frame, from 0x1E1850) calls 0x331730 (charger, use, factor, player) for lamp and goggles, that sets the lamp's brightness, and when the battery falls below
+  its border it gives the sign that asks for pumping (player vtbl+0x1150 = 0x1E3840) without asking whose body it is. Only a player's own game sees them pump. So up to v0.6.0 the other player's lamp got darker and stayed so until their body
+  was made anew, and the red battery sign came up on the wrong screen (verified: 0.02 written into the copy's battery).
 - Sounds: classes with 0x74B220 at vtbl+0xBA0 keep what they play at +0x258 (0x38 bytes each, count u16 +0x262), what waits at +0x248 (count +0x252).
 - Effects: classes with 0x74BFB0 at vtbl+0xD88 have one of their own: name +0x2A8, what plays +0x2A0 (byte +0x154 plays, +0x155 is about to end). All
   others are the level's: two rings of 512 records of 0x70 bytes at level+0x2E0 and +0xE2F0 (first index, -, count, then the records from +0x10: matrix,
@@ -1688,6 +1695,8 @@ All of this is the game alone, without a session as well. `src/display.cpp` hold
 - The game's options have neither full screen nor the field of view, only `user.cfg` has. `r_base_fov` (float at RVA 0xF3E4EC, at most 90) is the angle up and down: 50.6 is 80 degrees from side to side at 16:9. It counts at once. The
   first-person arms are drawn with the same angle and end at the elbow: with 90 and more the open sleeve shows while a revolver is aimed, a rifle is fine at 110.
 - With vertical sync on, the engine asks for 60 Hz in full screen, whatever the screen can do. The mod asks for the rate of the desktop.
+- In full screen the shape of the picture is that of the widest mode which the screen lists (0x835910 sorts them and keeps it at 0xFBDF48, 0x6BFCD4 takes it), not that of the mode in use. A 3440 x 1440 screen that also accepts 3840 x 2160
+  would get a picture for 16:9, stretched to its width (the code is read, not seen on such a screen). In a window and borderless it is width by height.
 - **Alt+Enter**: DXGI has a handler of its own that sees the key before the window does. It turned the swap chain to full screen behind the engine's back, and the engine crashed at 0x827EAC when it let go of a chain that is in full screen
   (null + 0x330). `DXGI_MWA_NO_ALT_ENTER` alone does not stop that handler, `DXGI_MWA_NO_WINDOW_CHANGES` together with it does. The mod handles the key itself, and turns full screen off before a chain goes.
 - **Alt+Tab in full screen** costs 1.6 to 3.5 s every time, because swap chain and all render targets are made anew (from a player's log). Borderless has none of that. Coming back, the engine hears that it is active while its window is still
@@ -1830,8 +1839,10 @@ it hung in the air in the other game.
 Everything else that is left for another thing, for example a gas mask, goes through the player's own inventory: 0x4F8020 remembers where the new thing was,
 0x4E9EA0 and 0x4F78E0 put the old one there with RVA 0x6D3F30 (&handle, matrix) or 0x6DDA60 (on a bone, 2.2). That happens in the player's own game only, and
 the old mask stayed on the body in the other one. Message 23 tells it. Checked with masks on the ground and on corpses, for both players.
-- The rate of fire depends on the frame rate: `wpn_ak_74` fires 7.60 rounds a second at 30 frames per second, 8.77 at 60, 9.52 at 120 and 9.84 at 192 (counted in its magazine, the host of a co-op game; not compared with single player). That fits
-  0.1 s between two shots which end at the next frame, with the rest of that frame thrown away (derived, the place in the code is not known). So in co-op whoever has more frames fires faster.
+- The rate of fire depends on the frame rate: `wpn_ak_74` fires 7.60 rounds a second at 30 frames per second, 8.77 at 60, 9.52 at 120 and 9.84 at 192 (counted in its magazine, the host of a co-op game; not compared with single player). So in
+  co-op whoever has more frames fires faster. The cause: the time to the next shot is the float gun+0x570, in seconds. The shot 0x2A5450 (vtbl+0x1308) adds the gun's interval (vtbl+0x1418) to what is left there, so nothing gets lost by that.
+  The gun's update 0x2A9BF0 counts it down (0x2A9E45), and when it has reached 0 the gun first leaves its shooting state (0x2A9DDD) and asks for the next shot in a later frame. So each shot costs the interval and one whole frame:
+  1 / (0.0967 s + a frame) is 7.69, 8.82, 9.52 and 9.81. (The code is read, the extra frame derived, and it fits what was counted.)
 
 ### 9.4 Shops (verified)
 - A shop's page belongs to the player who opened it (7.8). Buying copies the thing on the shelf (RVA 0x6951C0), selling and
@@ -1984,7 +1995,8 @@ Used by `src/ui.cpp` and `src/dllmain.cpp`.
 - `gameload` (RVA 0x53DA0) is dropped as well while the string at save manager+0x2050 is empty, the level of the last save. The main menu reads it from `auto_save` (RVA 0x678C40), and
   every save that is written sets it (RVA 0x679CF0). Somebody who has only played co-op has no `auto_save`, so LAST CHECKPOINT did nothing after a new start of the game, in any store.
   `engine_gameload` puts a name there for the time of the call, and no longer: the game's menu offers "Continue" by that string. Verified with a copy that has only co-op saves.
-- Only "use" (E, or pad A) skips the intro video; Esc and Enter just bring up "PRESS E TO SKIP".
+- Only "use" (E, or pad A) skips the intro video; Esc and Enter just bring up "PRESS E TO SKIP". The video's thread 0x829510 puts `legal.ogv` into its list only while the dword 0xFE73CC is 0, and sets that to 1 (read, not tried:
+  written before that thread starts it should skip the video).
 - After 2 minutes without input the main menu plays a video, and a level that loads behind it shows nothing. The console
   command `skip_video` ends it (handler RVA 0x53D40, does nothing without a video).
 - A game whose window has no focus at its start, or loses it before the title screen is passed, stays black at 1024x768. As soon as the window gets the focus the log has
