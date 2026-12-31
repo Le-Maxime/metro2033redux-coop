@@ -167,8 +167,8 @@ Steam's DRM alone: the game starts from Steam as always, and the mod begins once
 
 - Three players, not more: a fourth is turned away. With three and REVIVE only one can be down at a time, and some texts in the game still say
   "partner".
-- Lobbies and invites need the game from Steam. With the one from Epic Games or GOG you play over the local network or by address, and then
-  all of you do: in v0.6.0 nobody on another PC can join by address a game that was started from a Steam lobby.
+- Lobbies and invites need the game from Steam. With the one from Epic Games or GOG you play over the local network or by address. When two of three
+  are in a Steam lobby, the third one joins by address once the level runs (the host needs v0.6.1 for that).
 - No slow motion. The other player's night vision goggles, map and lighter are not drawn.
 - The test script has played every level for up to 10 minutes and eight of them to their end. Expect scripts in the middle of a level that treat
   the partner badly.

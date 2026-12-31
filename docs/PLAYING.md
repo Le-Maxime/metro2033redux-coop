@@ -44,10 +44,11 @@ Play without Steam's lobby (same network, or by address; the way for the game fr
 Three players (new in v0.6.0)
 - Everything goes as this guide says for two, only with one friend more: the host invites both. Where it says "both", all of you are
   meant, and some texts in the game still say "partner".
-- A friend with the game from Epic Games or GOG cannot be in the Steam lobby. Then all three of you play without it: the host picks F7,
-  LAN / DIRECT IP, HOST A GAME, and both friends JOIN A GAME there. (In v0.6.0 nobody on another PC can join by address a game that was
-  started from a Steam lobby.) The host allows metro.exe in Windows Firewall when Windows asks. Over the internet the host's router has to
-  forward UDP port 1000 to the host's PC. Or all of you use a VPN, and the address is the host's address there.
+- A friend with the game from Epic Games or GOG cannot be in the Steam lobby. The host invites the friend on Steam and starts the game.
+  When the level runs, the other friend opens F7, LAN / DIRECT IP, JOIN A GAME and types the host's address. For that the host needs
+  v0.6.1 or newer; with v0.6.0 all three of you use LAN / DIRECT IP instead. The host allows metro.exe in Windows Firewall when Windows
+  asks. Over the internet the host's router has to forward UDP port 1000 to the host's PC. Or all of you use a VPN, and the address is the
+  host's address there.
 - Everybody can leave and come back while the others play on.
 - F8 takes a friend to the host, and the host to the friend who is ahead.
 - With REVIVE only one of you can be down at a time. When a second one goes down, it is back to the checkpoint for all.
