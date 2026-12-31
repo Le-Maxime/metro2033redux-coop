@@ -900,7 +900,6 @@ level's long effects, but no short sounds and effects. The host sends the action
   copy is in.
 - In a Steam lobby the host writes the level's name into the lobby's data (`level`) while it loads, for a partner who is not connected yet. Only for a level that waits for a partner (`@lobby`): a host may also play alone while
   a friend waits in the open lobby, and that friend's game has to be left alone.
-- Older versions don't know message 33 and change levels as before, so either side may have the older version.
 - That world has no player: level+0x38 holds some other thing, and calling it like a player crashed (RVA 0x21F35C), and the players' list still has the entity numbers of the last level. So our lookups of the own body and the host's
   answer "none" while it is in.
 - The loading screen is drawn by RVA 0x3DDB10, with "press any key" once its byte +0x21F7 is set (by RVA 0x3DD080, at loader state 2). For a waiting partner the mod takes that away.

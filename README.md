@@ -184,8 +184,8 @@ v0.6.0 went through the whole round, all 27 levels included, with two players an
 as guest, in copies of the game; Epic's was started once from its launcher, too.
 
 **Something went wrong?** Open an [issue](https://github.com/realblastex/metro2033redux-coop/issues/new/choose): the level, who hosted, what
-happened, and the logs of both players from the folder `metro_coop`. Look through the logs first: they hold folder names of your PC and your
-partner's Steam name.
+happened, and the logs of all players from the folder `metro_coop`. Look through the logs first: they hold folder names of your PC and your
+friends' Steam names.
 
 ## For developers
 
