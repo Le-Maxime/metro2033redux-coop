@@ -126,6 +126,9 @@ static uint64_t g_bodies_at = 0;                         // game thread: when to
 static bool scenery_changed(uint8_t* e);
 static uint8_t __fastcall save_decide(uint8_t* ent) {
     if (!g_saving && !g_join_save) return 0;  // playing alone
+    // What is about to go stays out of a newcomer's world (0x200: RVA 0x6A9710 sets it with the order). The order is an event, it waits while the host's game is held for
+    // the newcomer, who never hears of it: a guest who came back at once found its old body there, whose ids the host then gave to the new one's things, and crashed.
+    for (uint8_t* e = g_join_save ? ent : nullptr; e; e = parent_of(e)) if (*(uint32_t*)(e + 0x10C) & 0x200) return 1;
     if (g_join_save && scenery_changed(ent)) return 2;
     // only game saves: the same loop writes the qsave a joining client loads, which must hold the body
     auto from_body = [](uint8_t* e) { auto b = g_bodies.find(*(uint16_t*)(e + 0x108)); return b != g_bodies.end() && (!b->second || b->second == e); };
@@ -930,7 +933,7 @@ static std::atomic<int> g_expect{1};                          // host: for so ma
 static std::atomic<int> g_players_told{2}, g_places_told{2};  // client: how many play, us included, and how many can
 static std::atomic<bool> g_state_anew{false};                 // host: each guest has to hear of the others' states
 static std::mutex g_msg_mtx;
-struct Guest { void *peer, *was; uint32_t ip; uint16_t port; uint8_t state, camera; bool chokes; int ping = -1; };  // ping: what their lan_ping() says, with every ping of theirs
+struct Guest { void *peer, *was; uint32_t ip; uint16_t port; uint8_t state, camera; bool chokes; int ping = -1; uint64_t heard = 0; };  // ping: what their lan_ping() says, with every ping of theirs; heard: when a packet of theirs last came
 static Guest g_guests[kSlots] = {};                           // host, by slot (g_msg_mtx). No peer: not here; the address stays for when they come back; was: their connection to the level before
 static uint8_t slower(uint8_t a, uint8_t b) { return a == LOADING || b == LOADING ? LOADING : a | b; }
 static void guests_count() {
@@ -948,9 +951,9 @@ static int guest_slot(const void* peer) {  // g_msg_mtx held; -1 = no guest, or 
 }
 enum { NOTICE_SCENE, NOTICE_END, NOTICE_END_COME, NOTICE_CLOSED, NOTICE_BROUGHT };  // MSG_WAIT: one of them for the other game
 static const char* const kNotices[] = {
-    "This moves both of you: wait here for the other player.",
-    "This goes on when you are both here, or in 20 seconds.",
-    "The other player waits for you further on, 20 seconds at most. F8 takes you there.",
+    "This moves everybody. Wait here until all of you are together.",
+    "This goes on when everybody is here, or in 20 seconds.",
+    "You are waited for further on, 20 seconds at most. F8 takes you there.",
     "The way closes behind the other player. F8 or GO TO MY PARTNER takes you there.",
     "The story went on over here: you were too far behind.",
 };
@@ -1221,7 +1224,8 @@ static void share_creatures() {
 }
 static uint8_t* controlled() {
     uint8_t* lvl = *(uint8_t**)((uint8_t*)GetModuleHandleA(nullptr) + 0xFBD820);  // shortcut: fixed RVA (as @goto)
-    return lvl && !g_preload ? *(uint8_t**)(lvl + 0x38) : nullptr;  // in a level loaded ahead no player is there, but some other thing
+    uint8_t* e = lvl && !g_preload ? *(uint8_t**)(lvl + 0x38) : nullptr;  // in a level loaded ahead no player is there, but some other thing
+    return is_player(e) ? e : nullptr;
 }
 // Our player uses a thing. RVA 0x6B0F90 (net_core, user, target, operation, 0): a client sends it to the host, the host queues it for both.
 // Handles: entity+0xA0. Operations: 0 = take, 2 = begin and end.
@@ -4002,17 +4006,19 @@ static void peer_timeouts(uint32_t fast, uint32_t slow) {
 static int guest_comes(void* peer, void** lost) {
     const uint32_t ip = *(uint32_t*)((uint8_t*)peer + 0x24);  // ENetPeer::address
     const uint16_t port = *(uint16_t*)((uint8_t*)peer + 0x28);
+    const uint64_t now = GetTickCount64();
     std::lock_guard<std::mutex> lk(g_msg_mtx);
     int slot = -1, best = 5;
     for (int s = 1; s < g_max_players; ++s) {
         const Guest& g = g_guests[s];
-        // From the address of somebody who is here it is them again, after a crash. A household has one address for all: another port counts as somebody else as long as there is room
-        const int rank = g.ip == ip && (g.port == port || !g.peer) ? g.port != port : g.ip == ip ? 4 : g.peer ? 5 : g.ip ? 3 : 2;
+        // From the address of somebody who is here it is them again, after a crash. A household has one address for all: another port counts as somebody else as long as there is
+        // room, and in a full game as long as the one who is in says something (in a pause only every 5 s)
+        const int rank = g.ip == ip && (g.port == port || !g.peer) ? g.port != port : g.ip == ip && now - g.heard > 7000 ? 4 : g.peer ? 5 : g.ip ? 3 : 2;
         if (rank < best) best = rank, slot = s;
     }
     if (slot < 0) return -1;
     *lost = g_guests[slot].peer;
-    g_guests[slot] = {.peer = peer, .ip = ip, .port = port, .state = LOADING};
+    g_guests[slot] = {.peer = peer, .ip = ip, .port = port, .state = LOADING, .heard = now};
     return slot;
 }
 // RVA 0x6B4866, host: the engine gives a new peer the first free slot. Ours says which one, see guest_comes.
@@ -4090,6 +4096,8 @@ static int __fastcall service_hook(void* host, uint8_t* ev, uint32_t timeout) {
             guests_count();
             LOG_INFO("net: slot " + std::to_string(slot) + (lost ? " again, its old connection has not timed out yet" : ""));
             if (lost) {  // the engine hears first that the old one is gone. What still comes from there belongs to no slot
+                if (*(uint16_t*)((uint8_t*)lost + 0x28) != *(uint16_t*)((uint8_t*)peer + 0x28))  // another port: if that game still lives, it hears that its place is taken. From the same one it could end the new connection
+                    ((void(__fastcall*)(void*, uint32_t))((uint8_t*)GetModuleHandleA(nullptr) + 0x93D380))(lost, kFull);  // enet_peer_disconnect_now
                 memcpy(later.data(), ev, later.size());
                 *(uint32_t*)ev = 2, *(void**)(ev + 8) = lost, *(uint32_t*)(ev + 20) = 0, *(void**)(ev + 24) = nullptr;
                 for (void*& p : g_msg_peers) if (p == lost) p = nullptr;
@@ -4117,9 +4125,9 @@ static int __fastcall service_hook(void* host, uint8_t* ev, uint32_t timeout) {
         uint8_t* pkt = *(uint8_t**)(ev + 24);
         size_t len = (type == 3 && pkt) ? *(size_t*)(pkt + 24) : 0;
         uint8_t* data = len ? *(uint8_t**)(pkt + 16) : nullptr;
+        int from = 0;
+        if (type == 3 && engine_hosting()) { std::lock_guard<std::mutex> lk(g_msg_mtx); if (from = guest_slot(peer); from > 0) g_guests[from].heard = GetTickCount64(); }
         if (data && len >= 5 && memcmp(data, kMsgMagic, 4) == 0) {  // ours: handle, free, service again
-            int from = 0;
-            if (engine_hosting()) { std::lock_guard<std::mutex> lk(g_msg_mtx); from = guest_slot(peer); }
             if (from >= 0) msg_handle(from, data[4], data + 5, len - 5);  // else it is of the level before
             msg_packet_destroy(pkt);
             continue;

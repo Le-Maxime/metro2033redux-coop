@@ -315,6 +315,11 @@ got its own old body with the world. The host gave the ids of that body's 33 thi
 own player and crashed. It also landed in slot 2: the engine uses a slot in state 6 again only when the old body is gone. With nobody connected the mod now passes 1 as the third
 argument: gone in the same frame, also in a pause (RVA 0x6A9030 puts it on the list at g_server+0x28).
 
+With a third player there is somebody to tell, so the order has to stay an event, and the hole was open again: for a guest who leaves and comes back during the host's pause, and
+for one who comes back before its old connection has timed out (both orders fall into one frame, and the host's game is held for the newcomer from then on). RVA 0x6A9710 marks
+what it is about to remove with 0x200 in the flags at entity+0x10C; the engine only ever sets that bit, and reads it as "on its way out" (verified: 28 places). The world that a
+newcomer gets now leaves out whatever has that mark, or hangs on something that has it (`save_decide`).
+
 ### 2.4 What the engine replicates (verified unless marked)
 - net_core+0x168 lists the networked entities: `{u16 id, …, handle at +8}`, count at +0x172, at most 256. An entity
   gets in when it becomes active (RVA 0x747F60, engine log `* relevant: <name>`) and out when it goes inactive.
