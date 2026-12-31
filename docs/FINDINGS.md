@@ -292,6 +292,7 @@ argument: gone in the same frame, also in a pause (RVA 0x6A9030 puts it on the l
   creatures.
 - In the fight of `l19_defence` with 41 networked creatures the partner saw running monsters 1.7 m, at worst 14 m, away from where
   the host had them. The mod sends every 33 ms and up to 1024 bytes: 0.5 m, at worst 1.9 m, 160 ms behind.
+- Every 24 ms instead (measured, not taken): both players are shown 5 to 12 ms sooner, with fewer steps that do not fit at 75 frames a second (26 to 45 a minute against 90 to 162), but more at 40 (274 to 384 against 130 to 274).
 - The host then sends 20 kB per second, 40 in the worst second, the client 1.2 to 1.9. In that fight the monsters of the partner's game
   are 150 to 210 ms behind and 0.3 to 0.7 m off on average, 3.0 m at worst; over the stand-in for Steam with 60 ms each way and 2 %
   loss 160 to 360 ms and 0.5 to 1.2 m, 7.2 m at worst. A fight in `l21_nazi_outpost` over that line: 45 creatures, 155 ms behind, 0.17 m
@@ -1461,6 +1462,26 @@ player saw a body in front of the wheel that let its arms hang.
   - The motions of these hands (227 in the model, `ventel_in`, `ventel_idle`, `ventel_open`, `ventel_out` for a wheel) begin and end with the arms straight out to the sides, where their player cannot see them, and a hand that has nothing
     to do stays there the whole time (switches). So a hand counts only while its player can see it (`in_view`), and otherwise that arm does what the body's own motion does.
   - A door puts its player behind it (`entity/move`) while the hands are still at the handle: 2.5 m in half a second at 2602. The body's axes run away from under it then. Feet, neck and hips now stay where they are in the world.
+- **What still jerked at doors until v0.5.6** (verified with a recording inside the game, every frame):
+  - The engine moves the body after the mod's work of a frame and works out the pose after that. A place turned into the body's axes before is off by what the body moves in one frame: 30 to 70 cm when a scene takes its player through the door. The
+    mod now does it in the hook on the pose, with the body's place of that moment.
+  - A scene puts its player at the door in one step, up to 2.4 m, and hangs the hands on the thing one frame later. The place comes with the engine's states, shown 50 ms late but from the state before on, the hands with a message of the mod, and both games
+    work in frames: the hands were there 3 frames before the body began to slide, or 3 frames after. Too late, it slid along by up to 1.4 m and went back. `place_hook` now keeps the copy where it was for 100 ms after such a step (`is_put`: level, more than
+    0.4 m between two states, faster than 12 m/s), and the pose holds the body still from the first frame with hands on, before from the second.
+  - The hand that lets go keeps its last place. After the scene a gesture of the gun's hands follows, whose places count from the neck, and the old place, which counts from the body's feet, was read like that: the arm went straight up for 0.2 s.
+    Each arm now carries what its places count from.
+  - A foot stepped only when the other one stood, 0.3 s for each step, and the one left behind pulled the hips down by up to 0.4 m. A step is now the faster the longer it is, and both feet may be off the floor.
+  - A scene's hands are drawn for about 0.1 s before the script hangs them on the thing, and after it takes them off, and are not where they belong then. The other game had them half way there when the right place came: a step of 15 cm. They are told now
+    when they hang on something, or after 0.2 s if they never do.
+  - The engine's graph has nothing to blend a player's jump and fall from: it drops the nodes of the old motion and starts the new ones at the same moment. At a jump the head goes from 1.61 to 1.86 m in one frame, and a scene that throws its player through a
+    door counts as a fall: hands 22 cm at its start and 28 at its end. `limbs::glide` lets the body go over from what was shown last, in 0.15 s, where head or hands come more than 14 or 22 cm (at 60 frames a second) from where their speed takes them. Walking,
+    running, crouching, shooting and reloading stay below 13, a gun change moves the hands by up to 19.
+  - `metal_door_3` (2504 of `l21_nazi_outpost`) and `metal_door_6` (290E of `l09_dead_city_1`): the head jumped by 30 and 42 cm and ducked to 1.26 m, now it goes at most 11 cm in a frame, evenly, and never below 1.47 m.
+- **Scenes that lead only the view** (verified in `l14_cursed` with either player, on film and from the bones): 34 of the 332 scripts with first-person hands hang them on nothing. The camera hangs on a thing (`attach camera`, see "Scenes" in 7.15), and hands, thing
+  and what they pick up play the same motion. Told from the body's neck, the hands did not fit: the body stood in the pose of its gun beside the bomb (script 2200) while its player's eyes were 1 m ahead of it and 0.7 m lower, and the bomb flew to where the hands should be. The
+  mod counts them from what the camera hangs on now, and the body goes there as at a door: its head is 13 to 15 cm from its player's eyes in the middle, before 80.
+- The body goes to the hands only if their neck is at their player's eyes (1.5 m) and within 10 m of the body's place. Script 6C01, which lays the bomb down, puts its player 4.7 m away and 1.1 m lower at once and leaves the eyes at the bomb for 6 s. Where the neck is higher or lower than a
+  body that stands or crouches can have it, body and feet are on that other floor. (6C01 starts with a zone, so both players are in it and nobody sees it from outside.)
 - Checked with either player as the one who does it. On film: metal door 2602, switches FA01 and FA03, wheel 6E00 and switchboard FC00 of `l00_intro`. From the bones: 6E00 2 cm off on average, the fastest hand turns at 620 degrees a second
   against 579 in first person, the forearm rolls from 131 to 83 and from 64 to 62 degrees to either side; FC00 0.4 cm; 2602 6 and 4 cm (an arm cannot reach all of it), the neck 22 cm from its player's in the middle and 43 at most, against 35 and 147 before; wheel 7011 of `l05_lost_tunnel` 3 cm. Changing the filter, the watch, lighter and map, the charger: 0 to 8 cm. A wheel over a line with
   35 +- 25 ms each way and 4 % loss: 4 cm.

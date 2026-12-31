@@ -51,4 +51,6 @@ private:
 inline bool is_cut(float metres, float radians, uint32_t ms, bool again) {
     return metres > (again ? 0.3f : (std::max)(1.f, 0.04f * ms)) || fabsf(remainderf(radians, 6.2831853f)) > (std::max)(1.f, 0.03f * ms);
 }
+// Two states of a player, ms apart: no legs and no fall did that, a scene has put them there
+inline bool is_put(float x, float z, uint32_t ms) { return hypotf(x, z) > (std::max)(0.4f, 0.012f * ms); }
 }  // namespace metro_coop

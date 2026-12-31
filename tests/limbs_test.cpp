@@ -127,6 +127,40 @@ int main() {
         assert(off(XMLoadFloat3(&hips), world(b.root)) < 0.15f);
     }
     }
+    for (const float floor : {1.2f, -1.2f}) {  // its player's eyes are on another floor than the body: it goes there with its feet
+        p = stays, state = {}, p.neck.y += floor;
+        for (Hold& a : p.arm) a.hand.y += floor, a.elbow.y += floor;
+        frames(120, true);
+        held();
+        const float legs = XMVectorGetY(now[b.root].at) - place(b.leg[0].foot).y;
+        assert(off(now[b.neck].at, p.neck) < 0.22f && legs > 0.15f && legs < 1.f);
+    }
+    p = stays, state = {};
+    frames(120, true);
+
+    // A gesture follows, and it does not show the right hand: that one lets go of the thing where it was, the left one is where the gesture has it
+    Pose gesture = p;
+    gesture.place = false;
+    for (Hold& h : gesture.arm) h.hand = {-0.2f, -0.1f, 0.4f}, h.elbow = {-0.3f, -0.3f, 0.2f}, h.neck = true;
+    gesture.arm[1].seen = false;
+    p = taken(gesture, XMMatrixIdentity(), p);
+    frames(1, true);
+    XMFLOAT3 left;
+    XMStoreFloat3(&left, XMVectorAdd(now[b.neck].at, XMLoadFloat3(&gesture.arm[0].hand)));
+    assert(off(now[b.arm[1].hand].at, stays.arm[1].hand) < 0.03f && off(now[b.arm[0].hand].at, left) < 0.02f);
+    p = stays, state = {};
+    frames(120, true);
+
+    // Its player runs through the door, 1.4 m in a third of a second: the feet keep up and do not pull it down
+    float low = 9;
+    for (int k = 1; k <= 45; ++k) {
+        const float z = 0.07f * (std::min)(k, 20);
+        p.neck.z = stays.neck.z + z;
+        for (int i = 0; i < 2; ++i) p.arm[i].hand.z = stays.arm[i].hand.z + z, p.arm[i].elbow.z = stays.arm[i].elbow.z + z;
+        frames(1, true);
+        low = (std::min)(low, XMVectorGetY(now[b.neck].at));
+    }
+    assert(low > stays.neck.y - 0.08f);
     p = stays, state = {};
     frames(120, true);
 
@@ -147,7 +181,7 @@ int main() {
     as_before();
 
     state = {}, p.place = false;  // places count from the body's own neck
-    for (int i = 0; i < 2; ++i) p.arm[i].hand = {i ? 0.2f : -0.2f, -0.1f, 0.4f}, p.arm[i].elbow = {i ? 0.3f : -0.3f, -0.3f, 0.2f};
+    for (int i = 0; i < 2; ++i) p.arm[i].hand = {i ? 0.2f : -0.2f, -0.1f, 0.4f}, p.arm[i].elbow = {i ? 0.3f : -0.3f, -0.3f, 0.2f}, p.arm[i].neck = true;
     frames(60, true);
     for (int i = 0; i < 2; ++i) {
         XMFLOAT3 to;
@@ -199,6 +233,32 @@ int main() {
         assert(size(XMVectorSubtract(now[b.arm[i].hand].at, XMVectorAdd(XMVectorLerp(hip, now[b.leg[i].calf].at, along), XMVectorScale(top, 0.1f)))) < 0.02f);
         assert(size(XMVectorAdd(XMVector3Rotate(g_XMIdentityR2, now[b.arm[i].hand].turn), top)) < 0.02f);
         assert((i ? 1 : -1) * XMVectorGetX(XMVectorSubtract(now[b.arm[i].fore].at, now[b.arm[i].hand].at)) > 0);
+    }
+
+    // A jump: from one frame to the next the motion has the body 25 cm higher and a hand 90 cm away. What is shown goes there in 0.15 s, without a step. A quick gun change is shown as it is
+    {
+        Glide g;
+        XMVECTOR head = g_XMZero, hand = g_XMZero;
+        for (int k = 0; k < 40; ++k) {
+            l = rest;
+            if (k >= 20) l[b.root].at.y += 0.25f, set_turn(l[b.arm[1].upper], axes(g_XMIdentityR2, g_XMIdentityR1), was[b.parent[b.arm[1].upper]].turn);
+            const std::vector<Local> raw = l;
+            glide(l.data(), b, g, 1 / 60.f);
+            tree(l.data(), b, now);
+            const XMVECTOR to = XMVectorSubtract(now[b.arm[1].hand].at, now[b.head].at);
+            assert(!k || (size(XMVectorSubtract(now[b.head].at, head)) < 0.05f && size(XMVectorSubtract(to, hand)) < 0.2f));
+            assert(k >= 20 && k < 30 ? k > 21 || XMVectorGetY(now[b.head].at) < XMVectorGetY(was[b.head].at) + 0.05f : !memcmp(l.data(), raw.data(), sizeof(Local) * b.count));
+            head = now[b.head].at, hand = to;
+        }
+        g = {};
+        for (int k = 0; k < 20; ++k) {  // up to 18 cm a frame
+            l = rest;
+            const float s = 0.5f - 0.5f * cosf(k * XM_PI / 10);
+            set_turn(l[b.arm[1].upper], XMQuaternionSlerp(was[b.arm[1].upper].turn, axes(g_XMIdentityR2, g_XMIdentityR1), s), was[b.parent[b.arm[1].upper]].turn);
+            const std::vector<Local> raw = l;
+            glide(l.data(), b, g, 1 / 60.f);
+            assert(!k || !memcmp(l.data(), raw.data(), sizeof(Local) * b.count));
+        }
     }
 
     // The head goes to where its player looks, also from the chest, half of it in the neck; nothing else moves
