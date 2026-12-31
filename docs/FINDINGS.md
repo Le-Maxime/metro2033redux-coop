@@ -136,7 +136,7 @@ size}`, +0x168 networked entities, +0x1CB difficulty, +0x1CC play style (9.9), +
   then. If the state comes later, the host waits forever; the mod then sends the report itself (`@loaded`).
 - The engine's own messages (the first byte is the type, 0x6B32F0 handles them). In all logs a host got five kinds from its guests: 0 the state of the world (channel 1), 1 events, 10 the hello `{u8, a text that ends with 0, u32 slot}`,
   11 settings `{u8, u32 count, count x 8 bytes}`, 12 level loaded `{u8, u8: slot in the lowest 5 bits, flags above}`. The handler asks neither who sends a message nor whether its numbers fit: 4 loads a world, 5 connects anywhere or throws
-  players out, 11 copies as much as it says (the code is read, none of it tried).
+  players out, 11 copies as much as it says (the code is read, none of it tried). Since v0.6.1 the mod's host takes only these five from a guest, with the right slot and length (`src/guest.h`), and notes what it drops in the log.
 - The host's difficulty reaches the client with its slot (RVA 0x4C6F0, 0x6B32F0): a client set to 4 and Survival played with the host's 1
   and Spartan as soon as it had joined. More in 9.9.
 - Looking up the player of an entity (RVA 0x6B78F0) can return a slot without a body, which the aim code then uses
@@ -209,7 +209,7 @@ back to the time from ping to pong.
   `CreateLobby` and `JoinLobby` are call results; `GetLobbyMemberData` is null for a player who just left.
 - One real account, 2026-12-26: a lobby is there 0.25 s after CREATE LOBBY, the friends are listed, Steam's overlay works, and a level
   runs as the host's. The host's ENet listens on 127.0.0.1 only, so Windows Firewall asks nothing. Up to v0.6.0 also in a lobby with room for three: nobody on another PC gets into such a game by address, though three copies on one PC did
-  with 127.0.0.1 (verified on 2026-12-31 with the PC's own network address, which is how such a test has to be made).
+  with 127.0.0.1 (verified on 2026-12-31 with the PC's own network address, which is how such a test has to be made). Since v0.6.1 the host of a lobby with room for three listens on all addresses.
 - Two real accounts on two PCs over the Internet, the same day: the partner was in the friend's lobby 0.2 s after joining, `l00_intro` began for both, and in 3 minutes the
   connection was never lost. The host's first messages came 83 ms after the partner's connect event. They only go out once the host has the partner's acknowledgement, so a round trip was shorter than that.
 - Steam's client sends one player at most 256 KB per second and lets the rest wait (up to 512 KB), unless the game sets `SendRateMin` (10) and `SendRateMax` (11), both alike. Verified in the client of December 2026: these
@@ -597,7 +597,8 @@ newcomer gets now leaves out whatever has that mark, or hangs on something that 
 - Its battery is the float +0x480 of the charger. Holding F and pressing fire pumps it up (0x272B90), but not while it is full (0x1BB220). A lamp empties it in 16 minutes, 1 % in 10 s.
 - A game drains the battery of every player's body, the copies too: 0x1E96F0 (each frame, from 0x1E1850) calls 0x331730 (charger, use, factor, player) for lamp and goggles, that sets the lamp's brightness, and when the battery falls below
   its border it gives the sign that asks for pumping (player vtbl+0x1150 = 0x1E3840) without asking whose body it is. Only a player's own game sees them pump. So up to v0.6.0 the other player's lamp got darker and stayed so until their body
-  was made anew, and the red battery sign came up on the wrong screen (verified: 0.02 written into the copy's battery).
+  was made anew, and the red battery sign came up on the wrong screen (verified: 0.02 written into the copy's battery). Since v0.6.1 a game leaves out the copies at 0x331730, so the other player's lamp stays as bright as
+  a full one; what it is like in their own game nobody is told.
 - Sounds: classes with 0x74B220 at vtbl+0xBA0 keep what they play at +0x258 (0x38 bytes each, count u16 +0x262), what waits at +0x248 (count +0x252).
 - Effects: classes with 0x74BFB0 at vtbl+0xD88 have one of their own: name +0x2A8, what plays +0x2A0 (byte +0x154 plays, +0x155 is about to end). All
   others are the level's: two rings of 512 records of 0x70 bytes at level+0x2E0 and +0xE2F0 (first index, -, count, then the records from +0x10: matrix,
@@ -843,6 +844,10 @@ use key beside them for 4 s. After 30 s without help, or when the second one is 
 - The clocks of both games start within about 0.3 s of each other. After 120 s the host stops waiting (`@nowait`). The client waits as
   long as the host loads, also while it stands at "press any key": without the host its world would run on alone. Verified with a host that
   stood there for 164 s.
+- With three, the host tells each guest the slowest state of the other two, and they wait for it. Since v0.6.1 that ends with the host's own waiting: before, the second player stood still for as long as the third
+  one's game hung (54 s and more, a guest's game stopped during its load).
+- Our own waits for a level (`@wait_log`, 60 and 90 s) go on beyond that time since v0.6.1 while the loader works (0xFBDFC0 is 1 or 4). Before, `@finish_load` came in the middle of a load that took longer
+  (seen with a build whose waits were 1 s).
 - When the host's connection ends (it died, left or crashed) the client's world stands still too, until it has joined again.
   Left to itself it ran the level's scripts and creatures without the host, and they killed the player.
 - Verified with the host's process killed: ENet reports it after 12 to 18 s. The client asks for the host every 8 s, came back

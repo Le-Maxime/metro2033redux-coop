@@ -113,6 +113,7 @@ Whatever does not start with `@` goes to the game's console: `map 2033\l01_hunte
 | `src/engine.cpp` | engine hooks and commands, with the addresses they rely on |
 | `src/display.cpp` | full screen, borderless and window, Alt+Enter, field of view, the mouse; without a session as well |
 | `src/limbs.h` | puts the arms of the other player's body where that player's hands are |
+| `src/guest.h` | which of the engine's own messages a host takes from a guest |
 | `src/steady.h` | gives what the other game sends its place in our time, so that bodies move evenly over an uneven line |
 | `src/steam.cpp` | Steam lobbies, invites, and the engine's packets over Steam |
 | `src/lan.cpp` | games on the local network (UDP 2033) |
