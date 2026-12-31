@@ -178,7 +178,8 @@ Steam's DRM alone: the game starts from Steam as always, and the mod begins once
 
 With two and with three copies of the game on one PC and a stand-in for Steam that follows Steam's documentation. Scripts start the copies, steer
 the players and compare the games: who stands where, what everybody does, carries and hears. Two people on two PCs have played it over
-Steam twice, 21 minutes the last time, from the prologue to the exhibition: no error, no lost connection, and what they saw wrong is fixed since.
+Steam twice, 21 minutes the last time, from the prologue to the exhibition: no error, no lost connection. What they saw wrong is fixed since, except for
+the other player's head that hung down on one picture: it never happened again here, and the log notes it if it does.
 
 v0.6.0 went through the whole round, all 27 levels included, with two players and with three. The versions of Epic Games and GOG were tried as host and
 as guest, in copies of the game; Epic's was started once from its launcher, too.
