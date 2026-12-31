@@ -252,7 +252,7 @@ static std::string instance_dir() {
 }
 
 // The exe of the Next-Gen update, by its PE header: every address in this mod is for that one. Steam's copy is encrypted on
-// disk but the same in memory once its DRM has let the player in. The Epic Games Store's is the same without the DRM's section.
+// disk but the same in memory once its DRM has let the player in. Epic Games and GOG have the same one without the DRM's section.
 static bool supported_exe() {
     const uint8_t* exe = (uint8_t*)GetModuleHandleA(nullptr);
     auto* nt = (IMAGE_NT_HEADERS*)(exe + ((IMAGE_DOS_HEADER*)exe)->e_lfanew);

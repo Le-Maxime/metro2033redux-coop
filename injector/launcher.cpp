@@ -28,7 +28,7 @@ static fs::path find_game() {
 // The mod uses fixed addresses of one metro.exe build; with any other the game would just crash.
 static bool supported_game(const fs::path& exe) {
     static const char kSha256[] = "097df1a2be592e652e5f082bb7ecbcf4043d159034f65d2ec6ed34b7efb96f31";
-    static const char kEpic[] = "506e96bef28d0f8f64e682ae0a7d64d8c7164e367154fc5ad4c8cc02871b8cf7";  // the Epic Games Store's comes without DRM
+    static const char kEpic[] = "506e96bef28d0f8f64e682ae0a7d64d8c7164e367154fc5ad4c8cc02871b8cf7";  // Epic Games and GOG have the same one, without DRM
     std::ifstream f(exe, std::ios::binary);
     std::vector<char> data{std::istreambuf_iterator<char>(f), {}};
     UCHAR h[32];

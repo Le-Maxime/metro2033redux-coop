@@ -38,6 +38,9 @@ Self-checks: `cmake --build build --config Release --target lan_test steam_mock 
 `-devauth -devhost=localhost:6300 -devcred=x` it does not ask Epic for a login. `METRO_HOST_OPTIONS` and `METRO_CLIENT_OPTIONS`, both beginning with a `+`, hand such options
 to `run_test.ps1`, and `-epicusername=<name>` is the player's name.
 
+**GOG's version** has the same `metro.exe` as Epic Games' and keeps its saves in the same way. Which store it is follows from the library beside it: a copy of the folder with `Galaxy64.dll` and without
+the other two. GOG's own library would sign the test game in with the account of whoever runs GOG Galaxy on the PC, so the tests have a stand-in with the eleven functions that the game asks for (RVA 0x6C9680).
+
 The scripts use `MetroCoopLauncher.exe`, which starts a second copy next to the first (the game allows one) and loads
 `metro_coop.dll` if the mod is not installed as `dinput8.dll`. `run_test.ps1` starts the two copies without checking anything.
 
@@ -49,7 +52,7 @@ controls, `p` its parent, `h` its health.
 
 | key | default | meaning |
 |---|---|---|
-| `player_name` | empty | your name above your head in the other game and in the list of games on the local network; empty = your name in Steam or Epic Games |
+| `player_name` | empty | your name above your head in the other game and in the list of games on the local network; empty = your name in Steam, Epic Games or GOG |
 | `menu_key` | F7 | F1 to F12, not F10 (the game uses it) |
 | `discord_status`, `steam_status`, `epic_status` | true | whether Discord, Steam and Epic Games show friends what you play; the same as F7, SETTINGS |
 | `revive` | false | the host's rule: who is shot goes down and can be helped up; the same as IF ONE DIES in the menu |

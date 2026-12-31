@@ -568,7 +568,7 @@ static void* steam_storage() {
             if (void* storage = get()) return storage;
     return nullptr;
 }
-// Without Steam (the Epic Games Store's version) the saves are files, in a folder whose path the game writes to this address at its start.
+// Without Steam (the versions of Epic Games and GOG) the saves are files, in a folder whose path the game writes to this address at its start.
 static bool saves_are_files() { return !GetModuleHandleA("steam_api64.dll"); }
 static std::wstring save_file(const std::string& name) { return &at<wchar_t>(g_exe, 0xF41DC0) + (L"2033_" + std::wstring(name.begin(), name.end())); }
 static int64_t save_time(const std::string& name) {  // 0: there is none
@@ -760,7 +760,7 @@ static void page_settings() {
     toggle("DISCORD", "discord_status", g_show_discord);
     here(4);
     if (epic) toggle("EPIC GAMES", "epic_status", g_show_epic);
-    else toggle("STEAM", "steam_status", g_show_steam);
+    else if (!saves_are_files()) toggle("STEAM", "steam_status", g_show_steam);  // GOG's version has neither
     if (end_page("CHANGE", "BACK")) go(P_MAIN);
 
     if (about < 3) {
@@ -783,7 +783,7 @@ static void page_settings() {
         para(store ? "Off: friends only see which game you play." : "Off: the mod tells Discord nothing. Discord may still show the game by itself.");
     else if (const std::string now = presence_text(); !now.empty()) para("Now: " + now);
 }
-constexpr char kAboutSettings[] = "Full screen, borderless or a window, field of view, raw mouse, and whether Discord and Steam or Epic Games show your friends what you play.";
+constexpr char kAboutSettings[] = "Full screen, borderless or a window, field of view, raw mouse, and whether your friends see what you play.";
 
 // What happens when one of the two dies is the host's choice. The ini keeps it.
 static const char* rule_name(bool revive) { return revive ? "REVIVE" : "CHECKPOINT"; }

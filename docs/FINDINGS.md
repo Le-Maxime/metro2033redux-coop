@@ -41,7 +41,12 @@ document replaces is in the git history (`git show f528773:docs/FINDINGS.md`).
   all `.vfs*` files and the folder `2033` are the same as Steam's, too (all compared byte by byte on 2026-12-30). The mod plays with it as host and as guest, together with a copy of
   Steam's version (verified with Epic's exe in a copy of the game: menu, LAST CHECKPOINT, level change, deaths, names). Started by Epic's own launcher with a real login it works too (verified on 2026-12-30: menu, a new game as host, quit).
 - One program serves three stores (derived): at its start it tries `steam_api64.dll`, then `EOSSDK-Win64-Shipping.dll`, then `Galaxy64.dll` (RVA 0x665EC0), and keeps which one it was at +8 of the object
-  at 0xFBD768: 1 Steam, 2 Epic, 3 GOG. The network code does not ask that object. Whether GOG's present exe is this one is unknown.
+  at 0xFBD768: 1 Steam, 2 Epic, 3 GOG. The network code does not ask that object.
+- GOG's `metro.exe` is the same file as Epic's, byte for byte (verified on 2026-12-31, build 60154966554793633), and `Galaxy64.dll` lies beside it instead of Epic's library. The mod plays with it as host and as
+  guest, together with a copy of Steam's version (verified in a copy of the game with a stand-in for `Galaxy64.dll`: a new game, saves, LAST CHECKPOINT, level change, deaths). Not tried: GOG's own library with a login.
+- What the game does with GOG's services (read in the code): RVA 0x6C9680 fetches eleven functions of `galaxy::api` into the object of 0xFBD768: +0x10 Init, +0x18 Shutdown, +0x20 ProcessData, +0x28 ListenerRegistrar,
+  +0x30 GetError, +0x38 Apps, +0x40 User, +0x48 Utils, +0x50 Stats, +0x58 Storage, +0x60 Friends. RVA 0x6BF7E0 starts it and asks for `SignInGalaxy` with 15 s of patience, and the game goes on without a login. Whether
+  somebody is signed in: RVA 0x6BF6B0. The player's name is `Friends()->GetPersonaName()`, the sixth virtual function (GOG's documentation), empty without a login.
 - Only with Steam are the saves in a cloud storage. With the other two they are plain files in `Documents\4A Games\Metro 2033\` (the folder is the wide string at RVA 0xF41DC0, RVA 0x2EFB0
   puts the name behind it): the same names and contents as in Steam's storage, and behind the contents 4 bytes with their CRC-32 (verified, a save from Steam's version loads that way; the
   check is in RVA 0x65E5F0). The game opens a file for writing without sharing it (RVA 0x2ED70), so nobody may have it open just then. `USERPROFILE` decides where `Documents` is.

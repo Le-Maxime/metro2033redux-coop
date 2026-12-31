@@ -4,21 +4,20 @@ METRO 2033 REDUX CO-OP: HOW TO PLAY
 An early test build for two players. Expect bugs. New versions: https://github.com/realblastex/metro2033redux-coop/releases
 
 What you need
-- Both players: Metro 2033 Redux from Steam or Epic Games (the Next-Gen update), Windows, and the same version of this mod. The mod
-  contains no game files.
-- The game from Epic Games plays over LAN / DIRECT IP, also with a friend who has it on Steam. Lobbies and invites need Steam.
-- GOG: it may work, but there is no support for it. We have no copy of that version and have not tried it. Back up your saves.
+- Both players: Metro 2033 Redux from Steam, Epic Games or GOG (the Next-Gen update), Windows, and the same version of this mod. The
+  mod contains no game files.
+- The game from Epic Games or GOG plays over LAN / DIRECT IP, also with a friend who has it on Steam. Lobbies and invites need Steam.
 
 Install (both players)
 1. Back up your saves.
 2. Open the game folder. In Steam: right-click the game, Manage, Browse local files. In Epic Games: Library, the three dots at the
-   game, Manage, the folder at Installation.
+   game, Manage, the folder at Installation. In GOG Galaxy: right-click the game, Manage installation, Show folder.
 3. Extract the zip there. dinput8.dll has to lie next to metro.exe, beside the folder metro_coop.
 - An antivirus program may distrust the file, because it changes a running game. The source code is at
   https://github.com/realblastex/metro2033redux-coop if you want to check it or build the file yourself.
 
 Start
-- Start the game from Steam or Epic Games as always.
+- Start the game from Steam, Epic Games or GOG Galaxy as always.
 - F7 opens the co-op menu, at the title screen, in the main menu and while you play. On a gamepad: BACK and START together.
   The menu works with the mouse, with the arrow keys and ENTER, and with a gamepad.
 
@@ -34,7 +33,7 @@ Play over Steam (both of you have the game there)
 - START WITHOUT PARTNER lets the host begin alone. A friend can still join later, right into the level.
 - Nobody needs an address or an open port.
 
-Play without Steam's lobby (same network, or by address; the way for the game from Epic Games)
+Play without Steam's lobby (same network, or by address; the way for the game from Epic Games or GOG)
 1. Host: F7, LAN / DIRECT IP, HOST A GAME, and choose what to play. Allow metro.exe in Windows Firewall when Windows asks: the
    game uses UDP port 1000, the list of games UDP port 2033.
 2. Friend: F7, LAN / DIRECT IP, JOIN A GAME. Pick the game from the list, or type the host's address, which the host sees in
@@ -124,7 +123,7 @@ If something breaks
 Settings (metro_coop.ini in the metro_coop folder)
 - menu_key: F1 to F12 (not F10), if F7 does not suit you.
 - player_name: the name above your head in your partner's game, and in the list of games on the local network. Empty = your name
-  in Steam or Epic Games.
+  in Steam, Epic Games or GOG.
 - discord_status, steam_status, epic_status: true or false, the same as F7, SETTINGS.
 - revive: true or false, the same as IF ONE DIES in the menu. Only the host's counts.
 - raw_mouse: true or false, the same as F7, SETTINGS, RAW MOUSE.
