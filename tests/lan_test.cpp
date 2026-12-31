@@ -2,6 +2,7 @@
 #undef NDEBUG
 #include <cassert>
 
+#include "../src/guest.h"
 #include "../src/lan.cpp"
 #include "../src/steady.h"
 
@@ -105,6 +106,14 @@ static void check() {
     assert(is_cut(12.9f, 0, 33, false) && is_cut(1.1f, 1.94f, 33, false) && is_cut(0.6f, 0.9f, 33, true));
     assert(!is_cut(1.f, 0.3f, 33, false) && !is_cut(3.f, 0.6f, 100, false) && !is_cut(0.2f, 6.2f, 33, true));
     assert(is_put(-2.2f, 1.f, 33) && is_put(0.5f, 0, 17) && !is_put(0.27f, 0, 33) && !is_put(1.6f, 0, 200));  // scenes; a sprint, and one with lost packets
+
+    // what a host takes from a guest of the engine's own messages
+    const auto sends = [](std::vector<uint8_t> p, int slot) { return guest_may_send(p.data(), p.size(), slot); };
+    assert(sends({0, 7, 7}, 1) && sends({1, 7}, 2) && !sends({}, 1));
+    assert(sends({10, 'N', 'o', 0, 1, 0, 0, 0}, 1) && !sends({10, 'N', 'o', 0, 2, 0, 0, 0}, 1) && !sends({10, 'N', 'o', 1, 0, 0, 0}, 1) && !sends({10}, 1));
+    assert(sends({11, 1, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8}, 1) && !sends({11, 2, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8}, 1) && !sends({11, 0, 0, 0, 0x20}, 1));
+    assert(sends({12, 0x22}, 2) && !sends({12, 2}, 1) && !sends({12}, 1));
+    for (uint8_t type : {2, 3, 4, 5, 6, 7, 8, 9, 13, 14, 255}) assert(!sends({type, 1}, 1));
 
     // the way to a host in this PC and back takes less than 1 ms: 1 is shown. A busy PC may need more, not the 50 that waiting for frames makes
     assert(lan_ping() == -1);

@@ -28,6 +28,7 @@ bool engine_wait_log_hit();
 // A "gameload" has loaded the save's level and still reads the save itself. A save the game writes when a level starts has no
 // such second step.
 bool engine_reads_save();
+bool engine_loads();  // a map or a save, right now
 // "gameload <save>" is about to run.
 void engine_save_chosen(const char* save);
 // Runs the engine's "gameload", also for somebody who has only played co-op.

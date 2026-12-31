@@ -7,6 +7,7 @@
 #include "limbs.h"
 #include "logger.h"
 #include "status.h"
+#include "guest.h"
 #include "steady.h"
 #include "steam.h"
 #include "ui.h"
@@ -1128,6 +1129,7 @@ bool engine_reads_save() {
     uint8_t* mgr = *(uint8_t**)((uint8_t*)GetModuleHandleA(nullptr) + 0xFBD7A8);
     return mgr && *(uint32_t*)(mgr + 0x1D90) >= 5;  // 5 to 7: reading, 1 to 4: writing
 }
+bool engine_loads() { const int s = loader_state(); return s == 1 || s == 4; }
 // The engine drops a "gameload" while the level's name at +0x2050 is empty. The main menu reads it from "auto_save" (RVA 0x678C40), and who has only played co-op has none.
 // It gets a name for the time of the call and no longer: the game's own menu offers "Continue" by it.
 uint64_t engine_gameload(uint64_t(__fastcall* load)(void*, const char*), void* command, const char* save) {
@@ -2377,7 +2379,7 @@ static BOOL WINAPI peek_hook(LPMSG m, HWND h, UINT a, UINT b, UINT r) {
                 }
                 if (c.rfind("@survival ", 0) == 0) { play_style(c[10] == '1'); continue; }
                 if (c == "@own_saves") { own_game_begins(), engine_save_chosen(nullptr); continue; }
-                if (c == "@nowait") { g_hold_off = true; g_lobby_until = 0; hold(want_hold()); continue; }
+                if (c == "@nowait") { g_hold_off = g_state_anew = true; g_lobby_until = 0; hold(want_hold()); continue; }
                 if (c.rfind("@lobby", 0) == 0) {
                     // "@lobby [s [guests]]", before a level is loaded to host it: the level stands still at its start until the partner
                     // (or so many) is in, at most <s> seconds (none = no limit, 0 = off). "@nowait" ends it.
@@ -2426,7 +2428,8 @@ static void* __fastcall host_create_hook(uint32_t* addr, size_t peers, size_t ch
     if (addr && g_bind_port) ((uint16_t*)addr)[2] = g_bind_port;  // ENetAddress { u32 host; u16 port; }
     const bool steam = steam_in_lobby();
     if (steam) steam_drop_packets();
-    if (addr && steam) addr[0] = 0x0100007F;  // 127.0.0.1: nothing comes from outside, so Windows Firewall has nothing to ask
+    // 127.0.0.1: nothing comes from outside, so Windows Firewall has nothing to ask. But a host with room for three lets friends without Steam in by its address.
+    if (const SteamLobby lobby = steam_lobby(); addr && steam && !(lobby.host && lobby.places > 2)) addr[0] = 0x0100007F;
     void* host = g_host_create_orig(addr, peers, channels, in_bw, out_bw);
     if (host && steam) {  // largest packet (engine: 1264), so that Steam sends each in one piece; the peers have copied it already
         ((uint32_t*)host)[7] = 1200;
@@ -2672,6 +2675,8 @@ void engine_tick() {  // the mod's own thread
     if (!g_minimal) install_save_hook();  // once the save manager exists (both host and client write checkpoints)
     // Tell the other game what we are doing (on change, and every second for a new peer), and hold while either side
     // loads or is paused.
+    if (g_lobby_until)  // a start with two friends: who has left the lobby since is not waited for
+        if (const SteamLobby lobby = steam_lobby(); lobby.host) g_lobby_n = (std::min)(g_lobby_n.load(), (std::max)((int)lobby.players.size() - 1, 1));
     if (g_guests_here >= g_lobby_n && g_partner == RUNNING) g_lobby_until = 0;
     if (g_guests_here >= g_expect && g_partner == RUNNING) g_expect_until = 0;  // here they are. Who leaves now is not waited for
     if (engine_hosting() || in_lobby() || (g_mp_flag && *g_mp_flag && g_players)) {
@@ -3697,7 +3702,7 @@ static void msg_send_to(std::vector<uint8_t> m, uint32_t to) {
         const int slot = guest_slot(p);
         if (to != kAll && (slot < 0 || !(to >> slot & 1))) continue;
         const uint8_t own = m[4] == MSG_STATE ? m[5] : 0;
-        if (m[4] == MSG_STATE) for (const Guest& g : g_guests) if (g.peer && g.peer != p) m[5] = slower(m[5], g.state);  // a guest waits for the other guests too
+        if (m[4] == MSG_STATE && !g_hold_off) for (const Guest& g : g_guests) if (g.peer && g.peer != p) m[5] = slower(m[5], g.state);  // a guest waits for the other guests too, as long as the host does
         lk.unlock();
         msg_send_raw(p, m);
         if (m[4] == MSG_STATE) m[5] = own;
@@ -3765,13 +3770,13 @@ static void msg_handle(int from, uint8_t type, const uint8_t* body, size_t n) { 
         LOG_INFO("chat: a line of " + std::to_string(n) + " bytes from player " + std::to_string(from + 1));  // not what it says: players send their logs around
         std::lock_guard<std::mutex> lk(g_msg_mtx);
         if (n && lan_text_ok(line, kChatBytes) && g_chat.size() < 32) g_chat.push_back({false, line, from, other.name});
-    } else if (type == MSG_BYE) {
+    } else if (type == MSG_BYE && !engine_hosting()) {
         if (ui_end_video().empty()) coop_notice("The host ended the session.");  // else the story is over for both
         coop_run("@leave");
     } else if (type == MSG_DOWN) {
         if (engine_hosting()) g_helped_at = GetTickCount64();
         else if (n == sizeof(Down)) g_down = *(const Down*)body, g_rules_told = true;
-    } else if (type == MSG_WAIT) {  // {which, 1 = to the very spot, to whom}
+    } else if (type == MSG_WAIT && !engine_hosting()) {  // {which, 1 = to the very spot, to whom}
         if (n > 2 && body[0] == NOTICE_BROUGHT) engine_exec((body[1] ? "@come spot " : "@come ") + std::to_string(body[2]));
         else coop_notice(kNotices[n && body[0] < std::size(kNotices) ? body[0] : 0]);
     } else if (type == MSG_DIED && !engine_hosting()) {  // from the host: who died, 1 + the slot; 0 nobody, its player goes back
@@ -4137,6 +4142,12 @@ static int __fastcall service_hook(void* host, uint8_t* ev, uint32_t timeout) {
         // Message 5: "connect to that other guest". The engine's guests talk to each other directly, but only about their settings. Ours have the host for everything
         // (MSG_FROM), so nobody needs an open port and each connection of a guest is the host's.
         if (data && first == 5 && !engine_hosting()) { msg_packet_destroy(pkt); continue; }
+        if (type == 3 && engine_hosting() && !guest_may_send(data, len, from)) {
+            static int told = 0;
+            if (told++ < 50) LOG_WARN("net: message " + std::to_string(first) + " (" + std::to_string(len) + " bytes) of slot " + std::to_string(from) + " dropped, no guest sends that");
+            msg_packet_destroy(pkt);
+            continue;
+        }
         if (type != 3 || len > 4096 || g_events_logged++ < 150)
             LOG_INFO("enet event type=" + std::to_string(type) + " ch=" + std::to_string(ev[16]) +
                      " len=" + std::to_string(len) + " msg=" + std::to_string(first));
@@ -6350,10 +6361,10 @@ static void uses_tell() {  // host, every frame
     static uint64_t next = 0;
     {
         std::lock_guard<std::mutex> lk(g_act_mtx);
-        std::erase_if(g_partner_sees, [](auto& s) { return !g_partner_here || s.first[0x60] != 1 || !*(void**)(s.first + 0x118); });
         static uint32_t had = 0;
         uint32_t have = 0;
         for (int s = 1; s < kSlots; ++s) have |= body_of(s) ? 1u << s : 0;
+        std::erase_if(g_partner_sees, [&](auto& s) { return !(s.second &= have) || s.first[0x60] != 1 || !*(void**)(s.first + 0x118); });
         if (const uint32_t before = std::exchange(had, have); !g_partner_here || !have || have & ~before) g_told.clear();  // a new body: that game has not heard yet
         if (!g_partner_here || !have) return;
     }
@@ -8960,6 +8971,13 @@ static uint64_t __fastcall in_hand_hook(uint8_t* inv, uint8_t* state) {
     }
     return g_in_hand_orig(inv, state);
 }
+// RVA 0x331730 (charger, use, factor, player) takes what the lamp or the goggles use from the battery, in each game for every player. But only a player's own game
+// sees them pump: after a quarter of an hour the other one's lamp was dark here, and the sign that asks for pumping came up on our screen.
+typedef void(__fastcall* battery_t)(uint8_t*, float, float, uint8_t*);
+static battery_t g_battery_orig = nullptr;
+static void __fastcall battery_hook(uint8_t* charger, float use, float factor, uint8_t* player) {
+    if (!is_player(player) || player == controlled()) g_battery_orig(charger, use, factor, player);
+}
 // The charger hangs on the other player's body unseen, as all that is in its pockets. While its player pumps, it is in the hand. Not so the filter: the last one is
 // gone in the middle of the change, and what hangs on a bone then never leaves the inventory (see mask_leaves). Map and lighter have no model but the first-person one.
 static void charger_on(uint8_t* thing, uint16_t bone) {  // 0xFFFF: in the pocket
@@ -9893,10 +9911,10 @@ static void down_up(const char* why) {  // host: on their feet again
     Down d = g_down;
     if (!engine_hosting() || d.who < 0) return;
     LOG_INFO(std::string("engine: up again: ") + why);
+    if (uint8_t* e = body_of(d.who)) *(float*)(e + 0x308) = (std::max)(*(float*)(e + 0x308), 0.35f), e[0x321] = 2;  // nobody else: with three, one of them can be dead by now
     d.who = -1;
     g_down = d;
     g_up_at = GetTickCount64();
-    for (int s = 0; s < kSlots; ++s) if (uint8_t* e = body_of(s)) *(float*)(e + 0x308) = (std::max)(*(float*)(e + 0x308), 0.35f), e[0x321] = 2;
 }
 // The animation graph (FINDINGS 7.3) puts a player's body into the state "player", and no way leads out of that one: it refuses all others. Stopped (animator
 // vtbl+0x90) and started anew it takes any. A script's motion is the state "do_not_disturb", with the motion's number in the input "default". From then on the
@@ -10013,7 +10031,8 @@ static void down_update() {  // every frame, game thread
             bool others = false, free = false;  // who could help, and is in no scene
             for (int s = 0; s < kSlots; ++s) if (s != d.who && body_of(s)) others = true, free |= !scene_has(s);
             if (helps || now - g_helped_at < 300) d.help = (uint16_t)(d.help + dt);
-            else d.help = 0, d.left = (uint16_t)(std::max)(0, d.left - (others && !free ? 0 : dt));
+            else if (!d.help || now - g_helped_at > 1000)  // else a guest's line has a gap: go on where they were
+                d.help = 0, d.left = (uint16_t)(std::max)(0, d.left - (others && !free ? 0 : dt));
             g_down = d;
             if (!d.left) LOG_INFO("engine: nobody helped in time");
             if (d.help >= kHelpMs) down_up("helped");
@@ -10379,6 +10398,9 @@ static void install_netframe_counter() {
     if (memcmp(exe + 0x25DB20, "\x48\x89\x5C\x24\x10\x48\x89\x6C\x24\x18\x48\x89\x7C\x24\x20\x41\x56\x48\x83\xEC\x30", 21) != 0 ||
         MH_CreateHook(exe + 0x25DB20, (LPVOID)&in_hand_hook, (LPVOID*)&g_in_hand_orig) != MH_OK || MH_EnableHook(exe + 0x25DB20) != MH_OK)
         LOG_ERROR("engine: slot hook failed: the other player keeps the gun in hand at the charger");
+    if (memcmp(exe + 0x331730, "\x4D\x85\xC9\x0F\x84\xD9\x00\x00\x00\x48\x8B\xC4\x48\x89\x58\x08\x57", 17) != 0 ||
+        MH_CreateHook(exe + 0x331730, (LPVOID)&battery_hook, (LPVOID*)&g_battery_orig) != MH_OK || MH_EnableHook(exe + 0x331730) != MH_OK)
+        LOG_ERROR("engine: battery hook failed: the other player's lamp gets dark");
     if (memcmp(exe + 0x19DEDC, "\x48\x8B\xC4\x48\x89\x58\x10\x48\x89\x70\x18\x48\x89\x78\x20\x55", 16) != 0 ||
         MH_CreateHook(exe + 0x19DEDC, (LPVOID)&place_creature_hook, (LPVOID*)&g_place_creature_orig) != MH_OK || MH_EnableHook(exe + 0x19DEDC) != MH_OK)
         LOG_ERROR("engine: dying hook failed: creatures die on the spot on the client and jump when they fall");

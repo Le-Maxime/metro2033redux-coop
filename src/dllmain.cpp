@@ -97,7 +97,7 @@ public:
     void tick() {
         uint64_t now = GetTickCount64();
         if (wait_deadline_) {
-            if (engine_wait_log_hit() || now >= wait_deadline_) {
+            if (engine_wait_log_hit() || (now >= wait_deadline_ && !engine_loads())) {  // a slow PC may need longer for a level
                 LOG_INFO(std::string("exec: log wait ") + (engine_wait_log_hit() ? "done" : "TIMED OUT"));
                 wait_deadline_ = next_press_ = 0;
                 engine_wait_log("");
@@ -425,7 +425,7 @@ static DWORD WINAPI main_thread(LPVOID) {
             // an unanswered "connect" gives up after 6.4 s; after an answer the level loads and then our body has to arrive
             const CoopPhase phase = coop_status().phase;
             if ((phase == CoopPhase::Loading || phase == CoopPhase::Waiting) && asked && exec.idle()) answered = true;  // else our own copy of the level still loads, and "connect" waits for that
-            if (phase == CoopPhase::Loading && asked) asked = now;
+            if (phase == CoopPhase::Loading && asked) asked = now, join_until = (std::max)(join_until, now + 60000);
             if (!engine_level_starts() && asked) asked = now;  // "@pass_title" still runs
             // in a lobby we know when the host is back; connects sent before would wait in Steam's queue and disturb the next one
             if (now - asked > (answered ? 30000 : 8000) && (cfg.join_address != kSteamHost || steam_host_runs())) {
