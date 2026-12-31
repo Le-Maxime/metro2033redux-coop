@@ -166,7 +166,10 @@ static uint64_t __fastcall size_hook(uint8_t* w, uint32_t width, uint32_t height
 }
 
 static WNDPROC g_wndproc_orig = nullptr;
+static std::atomic<bool> g_caps{false};
+bool caps_lock() { return g_caps; }
 static LRESULT CALLBACK wndproc_hook(HWND h, UINT msg, WPARAM w, LPARAM l) {
+    if (msg == WM_KEYDOWN || msg == WM_KEYUP || msg == WM_SETFOCUS) g_caps = GetKeyState(VK_CAPITAL) & 1;
     // The engine goes back into full screen as soon as it hears of it, and with the window still at -32000, -32000 that was the leftmost screen (verified)
     if ((msg == WM_ACTIVATEAPP || msg == WM_ACTIVATE) && LOWORD(w) && !at<uint8_t>(g_exe, kWindowed)) cover(screen().rcMonitor);
     // Alt pressed alone (half an Alt-Tab, push-to-talk) opens the window's own menu, and the game stood still until it was closed (verified).

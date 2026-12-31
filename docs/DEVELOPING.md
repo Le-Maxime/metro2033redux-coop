@@ -38,6 +38,9 @@ Self-checks: `cmake --build build --config Release --target lan_test steam_mock 
 `-devauth -devhost=localhost:6300 -devcred=x` it does not ask Epic for a login. `METRO_HOST_OPTIONS` and `METRO_CLIENT_OPTIONS`, both beginning with a `+`, hand such options
 to `run_test.ps1`, and `-epicusername=<name>` is the player's name.
 
+**GOG's version** has the same `metro.exe` as Epic Games' and keeps its saves in the same way. Which store it is follows from the library beside it: a copy of the folder with `Galaxy64.dll` and without
+the other two. GOG's own library would sign the test game in with the account of whoever runs GOG Galaxy on the PC, so the tests have a stand-in with the eleven functions that the game asks for (RVA 0x6C9680).
+
 The scripts use `MetroCoopLauncher.exe`, which starts a second copy next to the first (the game allows one) and loads
 `metro_coop.dll` if the mod is not installed as `dinput8.dll`. `run_test.ps1` starts the two copies without checking anything.
 
@@ -49,7 +52,7 @@ controls, `p` its parent, `h` its health.
 
 | key | default | meaning |
 |---|---|---|
-| `player_name` | empty | your name above your head in the other game and in the list of games on the local network; empty = your name in Steam or Epic Games |
+| `player_name` | empty | your name above your head in the other game and in the list of games on the local network; empty = your name in Steam, Epic Games or GOG |
 | `menu_key` | F7 | F1 to F12, not F10 (the game uses it) |
 | `discord_status`, `steam_status`, `epic_status` | true | whether Discord, Steam and Epic Games show friends what you play; the same as F7, SETTINGS |
 | `revive` | false | the host's rule: who is shot goes down and can be helped up; the same as IF ONE DIES in the menu |
@@ -57,7 +60,7 @@ controls, `p` its parent, `h` its health.
 | `raw_mouse` | true | the view turns exactly as far as the mouse moves; false = with the game's smoothing and acceleration; the same as F7, SETTINGS |
 | `keep_active` | true | a co-op session goes on while the window is in the background |
 | `fps_limit` | 0 | frames per second at most, 0 = no limit |
-| `max_players` | 3 | experiment: for how many a game is that this one hosts, the host included (2 to 4) |
+| `max_players` | 3 | for how many a game is that this one hosts, the host included (2 to 4; nobody has tried 4) |
 | `join_address` | empty | the address joined last |
 | `engine_bind_port` | 0 | UDP port of the game, 0 = 1000; a second copy on the same PC needs another one |
 | `exec_on_start`, `exec_delay_s`, `mode` | empty, 5, empty | tests: commands to run after the start, and what the launcher asks for |

@@ -41,7 +41,12 @@ document replaces is in the git history (`git show f528773:docs/FINDINGS.md`).
   all `.vfs*` files and the folder `2033` are the same as Steam's, too (all compared byte by byte on 2026-12-30). The mod plays with it as host and as guest, together with a copy of
   Steam's version (verified with Epic's exe in a copy of the game: menu, LAST CHECKPOINT, level change, deaths, names). Started by Epic's own launcher with a real login it works too (verified on 2026-12-30: menu, a new game as host, quit).
 - One program serves three stores (derived): at its start it tries `steam_api64.dll`, then `EOSSDK-Win64-Shipping.dll`, then `Galaxy64.dll` (RVA 0x665EC0), and keeps which one it was at +8 of the object
-  at 0xFBD768: 1 Steam, 2 Epic, 3 GOG. The network code does not ask that object. Whether GOG's present exe is this one is unknown.
+  at 0xFBD768: 1 Steam, 2 Epic, 3 GOG. The network code does not ask that object.
+- GOG's `metro.exe` is the same file as Epic's, byte for byte (verified on 2026-12-31, build 60154966554793633), and `Galaxy64.dll` lies beside it instead of Epic's library. The mod plays with it as host and as
+  guest, together with a copy of Steam's version (verified in a copy of the game with a stand-in for `Galaxy64.dll`: a new game, saves, LAST CHECKPOINT, level change, deaths). Not tried: GOG's own library with a login.
+- What the game does with GOG's services (read in the code): RVA 0x6C9680 fetches eleven functions of `galaxy::api` into the object of 0xFBD768: +0x10 Init, +0x18 Shutdown, +0x20 ProcessData, +0x28 ListenerRegistrar,
+  +0x30 GetError, +0x38 Apps, +0x40 User, +0x48 Utils, +0x50 Stats, +0x58 Storage, +0x60 Friends. RVA 0x6BF7E0 starts it and asks for `SignInGalaxy` with 15 s of patience, and the game goes on without a login. Whether
+  somebody is signed in: RVA 0x6BF6B0. The player's name is `Friends()->GetPersonaName()`, the sixth virtual function (GOG's documentation), empty without a login.
 - Only with Steam are the saves in a cloud storage. With the other two they are plain files in `Documents\4A Games\Metro 2033\` (the folder is the wide string at RVA 0xF41DC0, RVA 0x2EFB0
   puts the name behind it): the same names and contents as in Steam's storage, and behind the contents 4 bytes with their CRC-32 (verified, a save from Steam's version loads that way; the
   check is in RVA 0x65E5F0). The game opens a file for writing without sharing it (RVA 0x2ED70), so nobody may have it open just then. `USERPROFILE` decides where `Documents` is.
@@ -145,7 +150,7 @@ after the events they may refer to.
 | 3 | a script action the host ran (7.2); from either side, what a player's own script does to somebody else (3.5) |
 | 4 | the host's new level is ready (5) |
 | 5 | what this game is doing: running, loading, paused (4.1) |
-| 6 | from the client: its player died in its own game, with the id of the body; from the host: who died, 1 its own player or 2 the partner, before it goes back to the checkpoint (3.3); 0 = nobody, its player chose that in the menu |
+| 6 | from the client: its player died in its own game, with the id of the body; from the host: who died, 1 its own player or 2 the partner, before it goes back to the checkpoint (3.3); empty = nobody, its player chose that in the menu. A 0 there would be a death for versions before v0.6.0, an empty one they skip |
 | 7 | script actions for a client that joins late, with their age (7.2) |
 | 8 | goodbye: the player leaves on purpose |
 | 9 | a key that a script waited for (7.7) |
@@ -224,7 +229,7 @@ back to the time from ping to pong.
 - Switched off in the co-op menu: the mod closes the pipe, and Discord drops the activity with it. Steam forgets a key that is set to "".
 
 ### 1.7 More than two players (derived from the exe, unless marked)
-Branch `experimental/three-players`, ini key `max_players`.
+In the mod since v0.6.0, for three; ini key `max_players`.
 
 - Verified with three games on one PC, in every mix: all by address, all in one Steam lobby (stand-in), and a host with one guest from the lobby and one with Epic's exe by address. Each keeps their number,
   sees the two others walk, shoot, die, leave and come back, and all go on to the next level together.
@@ -324,6 +329,7 @@ argument: gone in the same frame, also in a pause (RVA 0x6A9030 puts it on the l
   creatures.
 - In the fight of `l19_defence` with 41 networked creatures the partner saw running monsters 1.7 m, at worst 14 m, away from where
   the host had them. The mod sends every 33 ms and up to 1024 bytes: 0.5 m, at worst 1.9 m, 160 ms behind.
+- Every 24 ms instead (measured, not taken): both players are shown 5 to 12 ms sooner, with fewer steps that do not fit at 75 frames a second (26 to 45 a minute against 90 to 162), but more at 40 (274 to 384 against 130 to 274).
 - The host then sends 20 kB per second, 40 in the worst second, the client 1.2 to 1.9. In that fight the monsters of the partner's game
   are 150 to 210 ms behind and 0.3 to 0.7 m off on average, 3.0 m at worst; over the stand-in for Steam with 60 ms each way and 2 %
   loss 160 to 360 ms and 0.5 to 1.2 m, 7.2 m at worst. A fight in `l21_nazi_outpost` over that line: 45 creatures, 155 ms behind, 0.17 m
@@ -340,6 +346,10 @@ argument: gone in the same frame, also in a pause (RVA 0x6A9030 puts it on the l
   clock - age" (0x1BA128 and its likes). So every packet that came unevenly made an uneven step, and with a round trip above about 34 ms there was, between two packets, no state yet for the time to show: bodies ran on by
   guess all the time. The mod adds the sender's game clock to the end of each packet, written like one more body with the id FFFF, which older versions and the engine skip. A state gets that time, moved
   into our clock by as much as nearly all of the last 64 packets need to be there in time (`src/steady.h`).
+- **A long frame**: the engine counts at most 200 ms of a frame (RVA 0x694590, 5 s with the flag 0xFBD71C), so our game clock falls behind the other game's by the rest, and what waited meanwhile looks like a slow line: the other player was shown late by the length
+  of that frame for more than two seconds. The mod counts what the clock loses (real time less game time of every frame), moves the times by that at once, and learns nothing about the line from the next 250 ms: the waiting packets are not all read in one frame. A long frame in a pause does not count, and when both games have one at once
+  the packets come as late as ever, which ends the correction.
+  Verified in `l09_dead_city_1`, how late the other player is shown, normally 110 to 130 ms: 0.2, 0.5, 1 and 2 s after a frame of 0.9 s 880, 880, 880 and 890 ms before and 670, 440, 140 and 120 now, after one of 0.45 s 470, 465, 450 and 440 before and 180, 130, 130 and 130 now.
 - **What that gives** (verified, both players walking to and fro in `l09_dead_city_1`, every step of the copy against the same step of the real body, each way recorded twice from both sides; "wrong" = off by more than 2 cm):
 
   | line | engine's own times, ease 10 | steady times, ease 10 | steady times, ease 20 |
@@ -357,7 +367,7 @@ argument: gone in the same frame, also in a pause (RVA 0x6A9030 puts it on the l
   interpolated place with its capsule, so a wall can hold it back (RVA 0x79FA10).
 - A state is 0x30 bytes: place, angle in radians at +0x10, tilt at +0x14; its time follows at +0x30. A creature's copy was not told of cuts either: when a script put somebody elsewhere or let them come out of hiding there, it slid and turned
   there within 0.2 s, in plain view (Pavel in `l17_trolley_combat`, 13 m; Ulman in `l28_driving`, 7 m, where the host's own game slides him for 0.1 s). Two states that lie further apart than anything runs or turns now count as a cut
-  (`is_cut` in `src/steady.h`: 40 m/s or 30 radians a second; a librarian's leap reaches 30 m/s, a script's jump starts at 60), and so does more than 1 m to the first state after half a second without one. What follows within 0.2 s
+  (`is_cut` in `src/steady.h`: 40 m/s or 30 radians a second; a librarian's leap reaches 30 m/s, a script's jump starts at 60), and so does more than 1 m to the first state after half a second without one. What follows within 0.2 s of the first one
   belongs to the cut, because the host may have sent a picture from the middle of it. The older states are overwritten, and a second call with 0.1 s puts the body there at once (verified: the same two steps and turns in both games, 30 ms apart).
 - What is active but not in the list in `l19` are sleeping templates that scripts clone, and scenery.
 - Hits travel both ways: the host sees the client's shots, and the other way round (2.7).
@@ -868,6 +878,9 @@ level's long effects, but no short sounds and effects. The host sends the action
   games, then both are in a working main menu.
 
 ### 5.1 Loading together (verified with two games on one PC)
+- `change_map` only queues its commands: the loader is not at 1 right after it. "Level ready" (message 4) that comes together with the news of the level, after a held-up line or frame, must not start a join before the own load has begun, so within one second the
+  partner does not load along and joins the usual way.
+- The host waits for its partner after a level's start for up to two minutes, and stops as soon as they are in. Up to v0.5.6 that wish stayed: when the partner left within these two minutes, the host's world stood still until they were over (reproduced with the build before the change, gone with it).
 - What takes the time in a level load is reading its meshes, textures and sounds. They stay in memory: a level that this process has loaded once before is there again after about 1.7 s. So the partner loads the
   next level by itself while the host loads it, and throws that world away again when the usual join brings the host's own.
 - The engine tells the client about a level change only when its own load is over: the news (type 3, `change_map_cl`, RVA 0x6B8D10) is queued by RVA 0x6B1F80 and handed over by the send job, which waits for the game clock. Our
@@ -877,7 +890,8 @@ level's long effects, but no short sounds and effects. The host sends the action
 - That world has no network and must not run: it is held (4.1), the loading screen stays whatever key is pressed (`loader_finish_hook`), and it writes no save.
 - A `disconnect` while the loader (state at RVA 0xFBDFC0) loads a map (1) or a save (4) destroys a list that the loader's thread uses, and at 2, "press any key", the next map would never load. So the join waits until the own
   copy is in.
-- In a Steam lobby the host writes the level's name into the lobby's data (`level`) while it loads, for a partner who is not connected yet.
+- In a Steam lobby the host writes the level's name into the lobby's data (`level`) while it loads, for a partner who is not connected yet. Only for a level that waits for a partner (`@lobby`): a host may also play alone while
+  a friend waits in the open lobby, and that friend's game has to be left alone.
 - Older versions don't know message 33 and change levels as before, so either side may have the older version.
 - That world has no player: level+0x38 holds some other thing, and calling it like a player crashed (RVA 0x21F35C), and the players' list still has the entity numbers of the last level. So our lookups of the own body and the host's
   answer "none" while it is in.
@@ -889,6 +903,8 @@ level's long effects, but no short sounds and effects. The host sends the action
 - ENet looks at its time limit only when it sends a lost packet again, and doubles that interval each time. So a limit of 120 s, which a loading game gets, ends a dead connection after 120 to 240 s: 192 s when the host's game was killed in its
   load. The partner can leave before that, their menu works at the loading screen.
 - A partner who disconnects before the host has said that its level is ready (message 4) has left. One who does after it joins again: only then the host waits.
+- Who connects while the host's next level still loads is turned away with a reason (disconnect data 0x44414F4C; 0x4C4C5546 means that the game is full). The level's start counts everybody who is in as gone, because a partner from the
+  last level joins again. Somebody who had come during the load was in then, but the host's game went on waiting for them. A menu that joins says why, a game that wants to come back by itself asks again after 8 s.
 - In a Steam lobby the partner's game goes past the title screen when they press READY, because it has to be in the main menu to load a level.
 - Also tried: the partner leaves at the loading screen, presses keys there, has a far slower PC (one core, lowest priority), a new game through a lobby with 40 ms each way, and LAST CHECKPOINT.
 
@@ -1115,6 +1131,20 @@ from a hit (`aim_*`, `hit_*`, `crit_*`, the clock) and attach points.
 
 Compared bone by bone at the start of `l19_defence`, 28 of 31 animated people had the same motion in both games, most of them
 within 3 mm once the delay of 60 to 100 ms is taken out.
+
+**What jumps for the partner only** (verified with v0.6.0: two games on one PC, the first 45 s of each level recorded in both while nobody plays; counted when the head, a hand or the place of a body near the player jumps by 10 cm or more
+in the partner's game and not in the host's). Nothing in `l00`, `l02`, `l03`, `l05`, `l12`, `l14`, `l16`, `l21` to `l24`, `l26` and `l27`, at most twice in `l04`, `l08`, `l09`, `l11`, `l17` and `l33`. The others:
+
+| level | times | what |
+|---|---|---|
+| `l01_hunter` | 15 | the scene's own cuts, a few frames later than in the host's game |
+| `l15_armory` | 7 | the player's own gear, which the scene puts in its place |
+| `l18_depot` | 5 | an officer's hand at a change of motion, 23 cm for two frames |
+| `l19_defence`, a fight | 3 | a new nosalis: its rest pose for a frame, then up to 0.3 s until it is in the leap that the host's has from its first frame on |
+| `l28_driving` | 0 to 4 | bats, only at a long frame of the PC |
+| `l30_darkstar` | 6 | the first frame of a body, before it has a pose |
+| `l32_cave` | 7 | Boris at one change of motion 4.5 s after the start, and a rat |
+| `l36_ostankino` | 60 | a running horde, whose steps each game runs by itself. The run itself has pops of 45 cm, for the host too |
 
 ### 7.4 Camera tracks (verified)
 Class vtable RVA 0xA249F0, start RVA 0x6C5060 (start point as a fraction), set time 0x755F20. The camera manager's list is
@@ -1469,6 +1499,26 @@ player saw a body in front of the wheel that let its arms hang.
   - The motions of these hands (227 in the model, `ventel_in`, `ventel_idle`, `ventel_open`, `ventel_out` for a wheel) begin and end with the arms straight out to the sides, where their player cannot see them, and a hand that has nothing
     to do stays there the whole time (switches). So a hand counts only while its player can see it (`in_view`), and otherwise that arm does what the body's own motion does.
   - A door puts its player behind it (`entity/move`) while the hands are still at the handle: 2.5 m in half a second at 2602. The body's axes run away from under it then. Feet, neck and hips now stay where they are in the world.
+- **What still jerked at doors until v0.5.6** (verified with a recording inside the game, every frame):
+  - The engine moves the body after the mod's work of a frame and works out the pose after that. A place turned into the body's axes before is off by what the body moves in one frame: 30 to 70 cm when a scene takes its player through the door. The
+    mod now does it in the hook on the pose, with the body's place of that moment.
+  - A scene puts its player at the door in one step, up to 2.4 m, and hangs the hands on the thing one frame later. The place comes with the engine's states, shown 50 ms late but from the state before on, the hands with a message of the mod, and both games
+    work in frames: the hands were there 3 frames before the body began to slide, or 3 frames after. Too late, it slid along by up to 1.4 m and went back. `place_hook` now keeps the copy where it was for 100 ms after such a step (`is_put`: level, more than
+    0.4 m between two states, faster than 12 m/s), and the pose holds the body still from the first frame with hands on, before from the second.
+  - The hand that lets go keeps its last place. After the scene a gesture of the gun's hands follows, whose places count from the neck, and the old place, which counts from the body's feet, was read like that: the arm went straight up for 0.2 s.
+    Each arm now carries what its places count from.
+  - A foot stepped only when the other one stood, 0.3 s for each step, and the one left behind pulled the hips down by up to 0.4 m. A step is now the faster the longer it is, and both feet may be off the floor.
+  - A scene's hands are drawn for about 0.1 s before the script hangs them on the thing, and after it takes them off, and are not where they belong then. The other game had them half way there when the right place came: a step of 15 cm. They are told now
+    when they hang on something, or after 0.2 s if they never do.
+  - The engine's graph has nothing to blend a player's jump and fall from: it drops the nodes of the old motion and starts the new ones at the same moment. At a jump the head goes from 1.61 to 1.86 m in one frame, and a scene that throws its player through a
+    door counts as a fall: hands 22 cm at its start and 28 at its end. `limbs::glide` lets the body go over from what was shown last, in 0.15 s, where head or hands come more than 14 or 22 cm (at 60 frames a second) from where their speed takes them. Walking,
+    running, crouching, shooting and reloading stay below 13, a gun change moves the hands by up to 19.
+  - `metal_door_3` (2504 of `l21_nazi_outpost`) and `metal_door_6` (290E of `l09_dead_city_1`): the head jumped by 30 and 42 cm and ducked to 1.26 m, now it goes at most 11 cm in a frame, evenly, and never below 1.47 m.
+- **Scenes that lead only the view** (verified in `l14_cursed` with either player, on film and from the bones): 34 of the 332 scripts with first-person hands hang them on nothing. The camera hangs on a thing (`attach camera`, see "Scenes" in 7.15), and hands, thing
+  and what they pick up play the same motion. Told from the body's neck, the hands did not fit: the body stood in the pose of its gun beside the bomb (script 2200) while its player's eyes were 1 m ahead of it and 0.7 m lower, and the bomb flew to where the hands should be. The
+  mod counts them from what the camera hangs on now, and the body goes there as at a door: its head is 13 to 15 cm from its player's eyes in the middle, before 80.
+- The body goes to the hands only if their neck is at their player's eyes (1.5 m) and within 10 m of the body's place. Script 6C01, which lays the bomb down, puts its player 4.7 m away and 1.1 m lower at once and leaves the eyes at the bomb for 6 s. Where the neck is higher or lower than a
+  body that stands or crouches can have it, body and feet are on that other floor. (6C01 starts with a zone, so both players are in it and nobody sees it from outside.)
 - Checked with either player as the one who does it. On film: metal door 2602, switches FA01 and FA03, wheel 6E00 and switchboard FC00 of `l00_intro`. From the bones: 6E00 2 cm off on average, the fastest hand turns at 620 degrees a second
   against 579 in first person, the forearm rolls from 131 to 83 and from 64 to 62 degrees to either side; FC00 0.4 cm; 2602 6 and 4 cm (an arm cannot reach all of it), the neck 22 cm from its player's in the middle and 43 at most, against 35 and 147 before; wheel 7011 of `l05_lost_tunnel` 3 cm. Changing the filter, the watch, lighter and map, the charger: 0 to 8 cm. A wheel over a line with
   35 +- 25 ms each way and 4 % loss: 4 cm.
@@ -1912,6 +1962,8 @@ Used by `src/ui.cpp` and `src/dllmain.cpp`.
 - The receiver stack: entries of 16 bytes (receiver, priority) at `*(input+0x5D0)`, count u16 +0x5DA (+0x5D8 is what there is room for, behind the count stand old ones). In play and in scenes the level's own receiver is on top (vtable RVA
   0xB22F10, key down 0x3D2760): it hands a key on to the player's handler (0x273CA0), but not while a scene blocks the input. The pause menu puts its own on top (vtable 0xE319A8). So the mod opens its chat in 0x94AAD0 when the level's
   receiver is on top. A key that was held at that moment comes as "held" to the new receiver every frame.
+- The input runs as a job on whatever thread is free (RVA 0x208080 queues 0x2081E0 through 0x33EB0). A keyboard layout and the state of Caps Lock belong to a thread, so the mod asks for the layout of the window's thread and notes Caps Lock where
+  the window gets its messages.
 - Derived: the keyboard hook RVA 0x6629A0 swallows keys in fullscreen, so `GetAsyncKeyState` may miss them there. F7 and F8
   are taken from RVA 0x94B1E0 instead.
 

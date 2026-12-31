@@ -104,17 +104,18 @@ static uint32_t typed_character(uint32_t key, uint32_t mods) {
     const bool gr = g_input && at<uint8_t>(g_input, kKeyTable + K_ALT_GR);
     if (mods & 6 && !gr) return 0;  // Alt, Ctrl
     struct Stroke { UINT vk = 0, scan = 0; BYTE state[256] = {}; } now;
-    HKL layout = GetKeyboardLayout(0);
+    HKL layout = GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), nullptr));  // every thread has its own, and this one is not the window's
     now.scan = (key & 0x7F) | (key & 0x80 ? 0xE000 : 0), now.vk = MapVirtualKeyExW(now.scan, MAPVK_VSC_TO_VK_EX, layout);
     if (mods & 1) now.state[VK_SHIFT] = 0x80;
     if (gr) now.state[VK_CONTROL] = now.state[VK_MENU] = 0x80;
-    now.state[VK_CAPITAL] = GetKeyState(VK_CAPITAL) & 1;
+    now.state[VK_CAPITAL] = caps_lock();
     WCHAR out[8] = {};
     const auto types = [&](const Stroke& s, UINT flags) { return s.vk ? ToUnicodeEx(s.vk, s.scan, s.state, out, 8, flags, layout) : 0; };
     static Stroke accent;  // a dead key waits for its letter
     int n = types(now, 4);  // 4: keep Windows' own keyboard state
     if (n < 0) return accent = now, 0;
     if (n > 0 && accent.vk) types(accent, 0), n = types(now, 0), accent = {};
+    for (int i = 0; i < n - 1; ++i) g_events.push_back(out[i]);  // an accent that does not fit on the letter comes before it
     return n > 0 ? out[n - 1] : 0;
 }
 
@@ -123,7 +124,8 @@ static void paste() {
     HANDLE h = GetClipboardData(CF_UNICODETEXT);
     if (const wchar_t* s = h ? (const wchar_t*)GlobalLock(h) : nullptr) {
         for (size_t i = 0, n = wcsnlen(s, (std::min)(GlobalSize(h) / 2, (SIZE_T)kChatLetters)); i < n; ++i)
-            if (s[i] >= 0x20) g_events.push_back(s[i]);
+            if (s[i] == L'\n' || s[i] == L'\t') g_events.push_back(L' ');
+            else if (s[i] >= 0x20 && s[i] != 0x7F) g_events.push_back(s[i]);
         GlobalUnlock(h);
     }
     CloseClipboard();
@@ -154,16 +156,16 @@ static struct MenuInput {
         g_device = key >= K_PAD_UP ? PAD : key >= K_MOUSE_L ? MOUSE : KEYBOARD;
         repeat_at = GetTickCount64() + 400;
         last = key;
-        if (key == K_V && (mods & 4)) paste();
+        if (key == K_V && (mods & 6) == 4) paste();  // not with Alt: AltGr types something, and Windows adds a Ctrl to it
         else if (uint32_t ev = event_for(key, mods)) g_events.push_back(ev);
     }
     virtual void key_up(uint32_t, uint32_t, uint32_t, uint32_t) {}
     virtual void key_hold(uint32_t, uint32_t key, uint32_t mods) {  // every frame while a key is held
         const uint64_t now = GetTickCount64();
+        std::lock_guard<std::mutex> lk(g_mtx);
         uint32_t ev = key == last && now >= repeat_at ? event_for(key, mods) : EV_NONE;
         if (!ev || (ev >= EV_OK && ev <= EV_CLICK)) return;
         repeat_at = now + 70;
-        std::lock_guard<std::mutex> lk(g_mtx);
         g_events.push_back(ev);
     }
     virtual void mouse_move(float dx, float dy, int wheel, uint32_t) {  // raw mouse counts
@@ -213,14 +215,16 @@ static void __fastcall key_down_hook(uint8_t* input, uint32_t key, uint32_t extr
         return;  // the game never sees it
     }
     if (key == K_ENTER && (held[K_ALT] || held[K_ALT_GR])) return;  // the window's, see wndproc_hook
-    // The chat, in play and in scenes, not over a menu, a shop or a note: those have a receiver of their own on top. "chat" is left from the engine's multiplayer mode, no
-    // key has it until the player writes "bind chat kU" into user.cfg. Enter does nothing here (0x33: menu_enter, 0x5B: nothing).
+    // The chat, in play, in scenes and while the partner waits at the loading screen, not over a menu, a shop or a note: those have a receiver of their own on top. "chat" is
+    // left from the engine's multiplayer mode, no key has it until the player writes "bind chat kU" into user.cfg. Enter does nothing here (0x33: menu_enter, 0x5B: nothing).
     const uint32_t action = at<uint32_t>(input, 0x2C + 4 * key);
     const uint8_t* top = at<uint8_t*>(at<uint8_t*>(input, 0x5D0), 16 * (at<uint16_t>(input, 0x5DA) - 1));
-    if ((action == 0x39 || (key == K_ENTER && (action == 0x33 || action == 0x5B))) && *(uint8_t* const*)top == g_exe + 0xB22F10 && coop_status().players > 1) {
-        g_typing = true;
-        return;
-    }
+    const bool waits = engine_level_following() && at<int>(g_exe, kState) != 8;
+    if (!g_open && !g_typing && (action == 0x39 || (key == K_ENTER && (action == 0x33 || action == 0x5B))) && (*(uint8_t* const*)top == g_exe + 0xB22F10 || waits))
+        if (coop_status().players > 1) {
+            g_typing = true;
+            return;
+        }
     if (key == K_F1 + 7 && !g_open && coop_status().phase == CoopPhase::Playing) {  // F8
         LOG_INFO("hotkey F8: to the partner");
         engine_exec("@tohost");
@@ -565,7 +569,7 @@ static void* steam_storage() {
             if (void* storage = get()) return storage;
     return nullptr;
 }
-// Without Steam (the Epic Games Store's version) the saves are files, in a folder whose path the game writes to this address at its start.
+// Without Steam (the versions of Epic Games and GOG) the saves are files, in a folder whose path the game writes to this address at its start.
 static bool saves_are_files() { return !GetModuleHandleA("steam_api64.dll"); }
 static std::wstring save_file(const std::string& name) { return &at<wchar_t>(g_exe, 0xF41DC0) + (L"2033_" + std::wstring(name.begin(), name.end())); }
 static int64_t save_time(const std::string& name) {  // 0: there is none
@@ -757,7 +761,7 @@ static void page_settings() {
     toggle("DISCORD", "discord_status", g_show_discord);
     here(4);
     if (epic) toggle("EPIC GAMES", "epic_status", g_show_epic);
-    else toggle("STEAM", "steam_status", g_show_steam);
+    else if (!saves_are_files()) toggle("STEAM", "steam_status", g_show_steam);  // GOG's version has neither
     if (end_page("CHANGE", "BACK")) go(P_MAIN);
 
     if (about < 3) {
@@ -772,17 +776,17 @@ static void page_settings() {
     }
     const bool store = about == 4;
     detail(!store ? "DISCORD" : epic ? "EPIC GAMES" : "STEAM");
-    para(!store ? "Your profile shows your level, co-op or single player, how many of two are in, and how long you have been playing."
-         : epic ? "Your friends on Epic Games see your level, co-op or single player, and how many of two are in."
-                : "A friend who right-clicks your name and picks \"View game info\" sees your level, co-op or single player, and how many of two are in. The friends list itself only "
+    para(!store ? "Your profile shows your level, co-op or single player, how many players are in, and how long you have been playing."
+         : epic ? "Your friends on Epic Games see your level, co-op or single player, and how many players are in."
+                : "A friend who right-clicks your name and picks \"View game info\" sees your level, co-op or single player, and how many players are in. The friends list itself only "
                   "says which game you play: Steam takes such texts from a game's publisher alone.");
     if (!(!store ? g_show_discord : epic ? g_show_epic : g_show_steam))
         para(store ? "Off: friends only see which game you play." : "Off: the mod tells Discord nothing. Discord may still show the game by itself.");
     else if (const std::string now = presence_text(); !now.empty()) para("Now: " + now);
 }
-constexpr char kAboutSettings[] = "Full screen, borderless or a window, field of view, raw mouse, and whether Discord and Steam or Epic Games show your friends what you play.";
+constexpr char kAboutSettings[] = "Full screen, borderless or a window, field of view, raw mouse, and whether your friends see what you play.";
 
-// What happens when one of the two dies is the host's choice. The ini keeps it.
+// What happens when a player dies is the host's choice. The ini keeps it.
 static const char* rule_name(bool revive) { return revive ? "REVIVE" : "CHECKPOINT"; }
 static bool rule_row() {  // true: it is selected
     const bool selected = g_row == g_sel, on = !engine_revive();
@@ -793,8 +797,8 @@ static bool rule_row() {  // true: it is selected
     return selected;
 }
 static std::string about_rule() {
-    return engine_revive() ? "Who is shot goes down instead of dying, and the other one has " + std::to_string(kDownSeconds) + " seconds to help them up. If nobody comes, both go back to the last checkpoint."
-                           : "As in the story: when one of you dies, both go back to the last checkpoint.";
+    return engine_revive() ? "Who is shot goes down instead of dying, and there are " + std::to_string(kDownSeconds) + " seconds to help them up. If nobody comes, all of you go back to the last checkpoint."
+                           : "As in the story: when one of you dies, all of you go back to the last checkpoint.";
 }
 
 static void page_session(const CoopStatus& st) {
@@ -834,7 +838,7 @@ static void page_session(const CoopStatus& st) {
     if (about == 1) para(lobby ? "The level starts now. Your partner can still join later." : "Your partner is still loading or has paused. The game goes on without them.");
     else if (about == 2) para("Moves you next to your partner. Use it when you are stuck or left behind.");
     else if (about == 4) para("Ends the co-op session and goes back to the main menu.");
-    else if (about == 3) para("Your partner's place is free. A friend who accepts your invite gets right into this level.");
+    else if (about == 3) para("There is a free place. A friend who accepts your invite gets right into this level.");
     else if (about == 6) para(kAboutSettings);
     else if (about == 7) para(about_rule());
     else if (st.host && st.players < 2 && partner()) para(partner()->name + " is on the way into your level.");
@@ -897,7 +901,7 @@ static void page_start(const CoopStatus& st) {
         detail("CREATE LOBBY");
         if (!problem.empty()) para("Without Steam you can still play together over LAN / DIRECT IP.");
         else {
-            para("A lobby for you and one friend. You choose what to play and invite your friend. When both of you are ready, you start the game.");
+            para("A lobby for you and one or two friends. You choose what to play and invite them. When everybody is ready, you start the game.");
             para("It runs over Steam. Nobody needs an address or an open port.");
         }
     } else {
@@ -963,12 +967,12 @@ static void page_host(const CoopStatus& st) {
         para("Go on with your co-op story where you stopped, as soon as your partner is in.");
     } else if (sel == 1) {
         detail("NEW GAME");
-        para("The story from its beginning, for the two of you. You choose the difficulty next.");
+        para("The story from its beginning, for all of you. You choose the difficulty next.");
         para("Co-op has its own checkpoints. Your single-player game stays as it is.");
     } else if (sel == 2) {
         detail("YOUR SINGLE-PLAYER GAME");
         para("Load it in the game's own menu, with CONTINUE or CHAPTERS. Your partner joins you there.");
-        para("From then on the two of you have your own checkpoints, and your single-player game stays where it was.");
+        para("From then on co-op has checkpoints of its own, and your single-player game stays where it was.");
     } else {
         const int level = levels[(std::min)(sel - 3, (int)levels.size() - 1)];
         const std::string chapter = chapter_name(kLevels[level].chapter);
@@ -1004,7 +1008,7 @@ static void page_rules() {
     if (g_sel) para(d.about);
     else para(r.survival ? "As in the first Metro 2033: two guns instead of three, little ammunition and slow reloads. Stay in the dark."
                          : "As in Metro Last Light: three guns, quick reloads and enough ammunition to take on a room full of enemies.");
-    para("It counts for both of you, and your co-op game keeps it.");
+    para("It counts for all of you, and your co-op game keeps it.");
     if (const Save save = checkpoint(); save.time) para("The new game takes the place of your last checkpoint" + (save.level.empty() ? "." : " (" + level_name(save.level) + ")."));
 }
 
@@ -1149,7 +1153,7 @@ static void page_join() {
     if (about) {
         detail(about->name.empty() ? about->address : about->name);
         fact("ADDRESS", about->address);
-        if (!about->compatible) { para("This player has another version of the mod. Both players need the same one."); return; }
+        if (!about->compatible) { para("This player has another version of the mod. You need the same one."); return; }
         fact("LEVEL", level_name(about->level));
         fact("PLAYERS", std::to_string(about->players) + " OF " + std::to_string(about->places));
         g_detail_y += 8;
@@ -1202,8 +1206,8 @@ static void page_leave(const CoopStatus& st) {
     if (row("LEAVE")) { leave(); g_open = false; }
     if (end_page("SELECT", "BACK") || stay) go(P_MAIN);
     detail("LEAVE");
-    para(st.host ? "The session ends for your partner too. You go back to the main menu. What you did since the last checkpoint is lost."
-                 : "You go back to the main menu. Your partner keeps playing and you can join again.");
+    para(st.host ? "The session ends for everybody. You go back to the main menu. What you did since the last checkpoint is lost."
+                 : "You go back to the main menu. The host keeps playing and you can join again.");
     if (has_lobby()) para("You also leave the lobby.");
 }
 
@@ -1323,9 +1327,10 @@ static void track_chat(const CoopStatus& st) {
     for (auto& l : coop_take_chat())
         g_said.push_back({l, l.own ? own.empty() ? "YOU" : own : !l.name.empty() ? l.name : only_two(st) && !partner.empty() ? partner : l.from ? "PLAYER " + std::to_string(l.from + 1) : "THE HOST", GetTickCount64()});
     if (g_said.size() > 8) g_said.erase(g_said.begin(), g_said.end() - 8);
+    if (st.phase == CoopPhase::Menu || st.phase == CoopPhase::Hosting) std::erase_if(g_said, [](const Said& s) { return said_left(s) <= 0; });  // the next partner has not said that
     if (g_open || at<int>(g_exe, kState) == 1)  // nobody sees them now
         for (auto& s : g_said) if (said_left(s) > 0) s.at = GetTickCount64();
-    if (st.players < 2) g_typing = false;
+    if (st.players < 2 || (at<int>(g_exe, kState) == 2 && !engine_level_following())) g_typing = false;  // "press any key" wants one
 }
 
 static void type_chat() {
@@ -1450,7 +1455,7 @@ static void track(const CoopStatus& st) {
     } else if (st.phase == CoopPhase::Menu || st.phase == CoopPhase::Level || st.phase == CoopPhase::Connecting) players = 1;
     if (g_hosting) {
         if (st.phase != CoopPhase::Level && st.phase != CoopPhase::Waiting) g_started = now;  // still loading, or the player picks a level in the game's menu
-        if (st.host && st.phase != CoopPhase::Waiting) g_toasts.push_back({"You are hosting. Your partner can join now.", now + 8000});
+        if (st.host && st.phase != CoopPhase::Waiting) g_toasts.push_back({"You are hosting. Friends can join now.", now + 8000});
         else if (now - g_started > 20000) g_toasts.push_back({"Hosting did not start. Does another program use UDP port 1000?", now + 8000});
         if (g_alone && st.phase == CoopPhase::Waiting && !partner()) { coop_run("@nowait"); g_alone = false; }  // through the game's own menu
         g_hosting = !st.host && now - g_started <= 20000;
@@ -1612,7 +1617,7 @@ static uint64_t __fastcall gameload_hook(void* command, const char* save) {  // 
         return engine_gameload(g_gameload_orig, command, save);
     }
     if (engine_hosting() || coop_status().players < 2) coop_run("@reload");
-    else coop_notice("Only the host can load a checkpoint.");
+    else if (coop_notice("Only the host can load a checkpoint."); !engine_host_reloads()) coop_say("Can we go back to the last checkpoint?");
     return 0;
 }
 static uint64_t __fastcall quit_hook(void* command, const char* args) {  // "Quit game", Alt+F4, the window's X

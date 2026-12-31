@@ -22,10 +22,10 @@ if ($Revive) { $kill = ";@wait 20;@revive 1;@down 1;@wait 2;@goto s1 1;@wait 1;@
 if (($Death -or $Revive) -and $Wait -lt 165) { $Wait = 165 }
 if ($Steam) {  # Esc closes the lobby page, which opens by itself and would take the host's input
     $env:METRO_COOP_MOCK_NET = '40 1'
-    & "$PSScriptRoot\set_ini.ps1" host "exec_on_start=$($boot -replace 'gameload', '@steam create;@wait 2;@key 01 100;@wait 13;gameload');@wait 55;@pad 0 -32000 0 2000$kill;@wait 60" exec_delay_s=0 max_players=2 | Out-Null
+    & "$PSScriptRoot\set_ini.ps1" host "exec_on_start=$($boot -replace 'gameload', '@steam create;@wait 2;@key 01 100;@wait 13;gameload');@wait 55;@pad 0 -32000 0 2000$kill;@wait 60" exec_delay_s=0 max_players=3 | Out-Null
     & "$PSScriptRoot\set_ini.ps1" client "exec_on_start=@wait_log playing video 30;@wait 1;@awake;@pad 1000 0 0 200;@wait 2;skip_video" exec_delay_s=0 | Out-Null
 } else {  # the launcher sets mode / join_address / engine_bind_port; the DLL inserts @host after the load
-    & "$PSScriptRoot\set_ini.ps1" host "exec_on_start=$boot;@wait 55;@pad 0 -32000 0 2000$kill;@wait 60" exec_delay_s=0 max_players=2 | Out-Null
+    & "$PSScriptRoot\set_ini.ps1" host "exec_on_start=$boot;@wait 55;@pad 0 -32000 0 2000$kill;@wait 60" exec_delay_s=0 max_players=3 | Out-Null
     # client presses A / START / A at the title screen like a player; the menu then starts and the DLL joins
     & "$PSScriptRoot\set_ini.ps1" client "exec_on_start=$title" exec_delay_s=0 | Out-Null
 }

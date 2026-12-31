@@ -38,7 +38,7 @@ struct Config {
     uint16_t engine_bind_port = 0;  // 0 = engine default 1000; e.g. 1001 for a second instance on the same PC
     std::string join_address;       // the host joined last
     std::string player_name;        // shown in the game list of other players; empty = the name in the store
-    int max_players = 3;            // for so many is a game that this one hosts, the host included. More than 2 is an experiment: before this goes to main, 2 again
+    int max_players = 3;            // for so many is a game that this one hosts, the host included
     std::string mode;               // set by the launcher: "host" = host once a level is loaded, "join" = join join_address
                                     // once the main menu is up; empty = the player uses the co-op menu
 };
@@ -254,7 +254,7 @@ static std::string instance_dir() {
 }
 
 // The exe of the Next-Gen update, by its PE header: every address in this mod is for that one. Steam's copy is encrypted on
-// disk but the same in memory once its DRM has let the player in. The Epic Games Store's is the same without the DRM's section.
+// disk but the same in memory once its DRM has let the player in. Epic Games and GOG have the same one without the DRM's section.
 static bool supported_exe() {
     const uint8_t* exe = (uint8_t*)GetModuleHandleA(nullptr);
     auto* nt = (IMAGE_NT_HEADERS*)(exe + ((IMAGE_DOS_HEADER*)exe)->e_lfanew);
@@ -375,21 +375,22 @@ static DWORD WINAPI main_thread(LPVOID) {
         }
         // Client: the host changed the level. Once it says the new level is hosted, join again (that loads the host's world).
         if (!engine_level_following()) follow_since = 0;
-        if (engine_level_ready()) {
+        if (!leaving && engine_level_ready()) {
             LOG_INFO("host's new level is ready: rejoining");
             in_session = false;
             join_until = now + 180000;
             asked = 0;
         } else if (engine_level_following()) {
             if (!follow_since) follow_since = now;
-            if (now - follow_since > 240000) in_session = false, join_until = now + 180000;
+            if (now - follow_since > 240000 && !ahead) in_session = false, join_until = now + 180000;  // in a lobby we know what the host does, see below
         } else if (engine_client_in_session()) in_session = !leaving, join_until = 0;
         else if (in_session) {  // the host is gone without a goodbye: it loads its last checkpoint, or it crashed
             const bool died = engine_host_reloads();
             if (!died) coop_notice("The host's game is gone. You join again as soon as it is back.");
             in_session = answered = false;
             join_until = now + 180000;
-            asked = died ? now - 5000 : now;  // it is back within seconds, and one "connect" keeps knocking for 6.4 s
+            // it is back within seconds, and one "connect" keeps knocking for 6.4 s. Our copy of its next level has to go first
+            asked = coop_status().phase == CoopPhase::Loading ? 0 : died ? now - 5000 : now;
         }
         // partner in a Steam lobby: while the host's level loads, load it here as well. Once it runs, join it. Both only when nothing else is going on here
         if (steam_in_lobby() && !join_until && !in_session && !engine_client_in_session() && exec.idle()) {
@@ -408,8 +409,12 @@ static DWORD WINAPI main_thread(LPVOID) {
                 ahead = 0;
             }
         }
-        if (engine_refused()) {
-            coop_notice("That game has no free place.");
+        if (ahead && !steam_in_lobby() && exec.idle()) {  // the lobby closed meanwhile
+            if (engine_level_following()) run("@leave");
+            ahead = 0;
+        }
+        if (const int why = engine_refused(); why == 1 || (why && !join_until)) {  // else we ask again anyway
+            coop_notice(why == 1 ? "That game has no free place." : "The host's next level still loads. Try again in a moment.");
             run("@leave");
         }
         if (join_until && cfg.join_address == kSteamHost && !steam_in_lobby()) run("@leave");  // the lobby is closed: nobody to wait for
@@ -419,7 +424,7 @@ static DWORD WINAPI main_thread(LPVOID) {
         } else if (join_until) {
             // an unanswered "connect" gives up after 6.4 s; after an answer the level loads and then our body has to arrive
             const CoopPhase phase = coop_status().phase;
-            if ((phase == CoopPhase::Loading || phase == CoopPhase::Waiting) && asked) answered = true;
+            if ((phase == CoopPhase::Loading || phase == CoopPhase::Waiting) && asked && exec.idle()) answered = true;  // else our own copy of the level still loads, and "connect" waits for that
             if (phase == CoopPhase::Loading && asked) asked = now;
             if (!engine_level_starts() && asked) asked = now;  // "@pass_title" still runs
             // in a lobby we know when the host is back; connects sent before would wait in Steam's queue and disturb the next one

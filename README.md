@@ -3,10 +3,10 @@
 </p>
 
 <p align="center">
-  <code>early build</code> <code>2 players</code> <code>Windows x64</code> <code>Steam and Epic Games, Next-Gen update</code> <a href="LICENSE"><code>GPL-3.0</code></a>
+  <code>early build</code> <code>2 or 3 players</code> <code>Windows x64</code> <code>Steam, Epic Games and GOG, Next-Gen update</code> <a href="LICENSE"><code>GPL-3.0</code></a>
 </p>
 
-<h3 align="center">The story of Metro 2033 Redux, from the prologue to the tower, for two players.</h3>
+<h3 align="center">The story of Metro 2033 Redux, from the prologue to the tower, for two or three players.</h3>
 
 <p align="center">
   4A Games left a network mode inside <code>metro.exe</code>. This mod wakes it up and makes it run the story levels.<br>
@@ -23,8 +23,9 @@
 </p>
 
 > [!NOTE]
-> **An early build.** All 27 story levels start for both players, and a script with two test players has played in every one of them. Two
-> people have not played the whole story together yet. Expect bugs, back up your saves, and report what breaks.
+> **An early build.** All 27 story levels start for everybody, and a script with test players has played in every one of them. Nobody has
+> played the whole story with a friend yet, and three players are new: so far they were three copies of the game on one PC. Expect
+> bugs, back up your saves, and report what breaks.
 
 <p align="center">
   <img src="docs/img/scene.jpg" width="100%" alt="Bourbon at the table in Riga, the same scene in both games"><br>
@@ -37,23 +38,26 @@
 
 ## What works
 
+This page speaks of two players. With three, "both" means all three, and "your partner" any of the others.
+
 **Getting together**
 
-- **Lobby in the game** (F7, or BACK + START on a gamepad): create a Steam lobby, invite a friend, choose what to play, start. A friend can
-  also join from Steam's friend list. The connection goes through Steam. Without Steam's help there is a list of games on the local
-  network, and the host's address. That is the way for the game from Epic Games, also together with a friend who has it on Steam.
-- **NEW GAME for two**, with play style and difficulty as in the game's own menu. Or go on from your last checkpoint, or begin any level
-  that you have reached. The difficulty holds for both of you.
+- **Lobby in the game** (F7, or BACK + START on a gamepad): create a Steam lobby, invite one or two friends, choose what to play, start. A
+  friend can also join from Steam's friend list. The connection goes through Steam. Without Steam's help there is a list of games on the local
+  network, and the host's address. That is the way for the game from Epic Games or GOG, also together with friends who have it on Steam.
+- **NEW GAME together**, with play style and difficulty as in the game's own menu. Or go on from your last checkpoint, or begin any level
+  that you have reached. The difficulty holds for all of you.
 - **Co-op has saves of its own.** Your single-player game stays where it is, and keeps its difficulty.
 - **Loading together**: when the story goes on in the next level, both games load it at the same time. They stand still until both are ready, then
   start within about 0.3 s of each other. When one of you pauses, both games stand still.
-- **Text chat**: Enter opens it, Enter sends. Only the two of you see it, and nothing of it is kept.
+- **Text chat**: Enter opens it, Enter sends. Only the players in your game see it, and nothing of it is kept.
 - **Joining late**: who comes later gets the scene that is running and the world as the host has it, down to the lamps that are switched off.
-- **Friends see what you play**, with nothing to set up: Discord and Epic Games show the level and how many of two are in. Steam shows
+  Everybody can leave and come back while the others play on.
+- **Friends see what you play**, with nothing to set up: Discord and Epic Games show the level and how many players are in. Steam shows
   that only after a right click on your name, under "View game info": its friends list takes such texts from a game's publisher alone.
   F7, SETTINGS switches each of them off.
 
-**One story, two players in it**
+**One story, all of you in it**
 
 - **Either of you leads.** People speak, enemies wake up, scenes begin and checkpoints are written for whoever gets there first. Whoever is
   more than 60 m behind is brought along. **F8** takes you to your partner at any time.
@@ -100,12 +104,12 @@ The host chooses, in the lobby or while you play: **IF ONE DIES**.
 |---|---|---|
 | A deadly hit | Both go back to the last checkpoint, and play again after about 15 seconds. | That player goes down, but can still look around, shoot and reload. |
 | The other player | Reads who it was. | Has 30 seconds to get there, and holds the use key for 4 seconds to help them up. |
-| Nobody comes, or both are down | | Both go back to the last checkpoint. |
+| Nobody comes, or a second one goes down | | Both go back to the last checkpoint. |
 | Bad air, deep water, pits, scenes of the story | They kill, as always. | They kill, as always. A scene that moves you both gets up whoever lies on the ground. Nobody goes down in the claws of a creature that carries them. |
 
 ## The story, level by level
 
-What is different when two of you play it. All of this was tried with two copies of the game.
+What is different when you don't play it alone. All of this was tried with two copies of the game.
 
 | Chapter | Levels | For two |
 |---|---|---|
@@ -120,22 +124,22 @@ What is different when two of you play it. All of this was tried with two copies
 
 ## Install
 
-You both need Metro 2033 Redux from Steam or Epic Games (the Next-Gen update, on Windows) and **the same version of the mod**. Back up your saves first.
+Each of you needs Metro 2033 Redux from Steam, Epic Games or GOG (the Next-Gen update, on Windows) and **the same version of the mod**. Back up your saves first.
 
 1. Download the zip from the [latest release](https://github.com/realblastex/metro2033redux-coop/releases/latest).
 2. Extract it into the game folder. (In Steam: right-click the game, Manage, Browse local files. In Epic Games: Library, the three dots
-   at the game, Manage, the folder at Installation.) `dinput8.dll` has to lie next to `metro.exe`. The game loads a file of that name from
-   Windows; ours passes everything on.
-3. Start the game as always and press **F7**. With Steam, one of you picks CREATE LOBBY and INVITE FRIENDS, and the other one accepts. If one of
-   you has the game from Epic Games, one picks LAN / DIRECT IP and HOST A GAME, and the other one JOIN A GAME.
+   at the game, Manage, the folder at Installation. In GOG Galaxy: right-click the game, Manage installation, Show folder.) `dinput8.dll` has
+   to lie next to `metro.exe`. The game loads a file of that name from Windows; ours passes everything on.
+3. Start the game as always and press **F7**. With Steam, one of you picks CREATE LOBBY and INVITE FRIENDS, and the others accept. If one of
+   you has the game from Epic Games or GOG, one picks LAN / DIRECT IP and HOST A GAME, and the others JOIN A GAME.
 
 **Which store?**
 
 | Store | |
 |---|---|
 | Steam | Everything works: lobby, invites, no address and no open port needed. |
-| Epic Games | Since v0.5.1, over LAN / DIRECT IP, also with a friend who has the game on Steam. There are no lobbies and invites. Over the internet the host's address and UDP port 1000 are needed, see [How to play](docs/PLAYING.md). |
-| GOG | It may work, but there is no support for it: we have no copy of that version, so nobody has tried it, and how it keeps its saves is not looked into. |
+| Epic Games | Since v0.5.1, over LAN / DIRECT IP, also with friends who have the game on Steam. There are no lobbies and invites. Over the internet the host's address and UDP port 1000 are needed, see [How to play](docs/PLAYING.md). |
+| GOG | Since v0.6.0, the same way as with Epic Games: its `metro.exe` is the same file. So far it was tried only with a stand-in for GOG's own library, without a login. |
 
 [How to play](docs/PLAYING.md) has the rest: the lobby, playing without Steam's lobby, saves, settings, and what to do when something breaks.
 It is also in the zip.
@@ -149,9 +153,9 @@ its own, on the host's PC, and the partner's game writes none. The single-player
 
 | | |
 |---|---|
-| Game | Metro 2033 Redux, Next-Gen update, Windows x64, from Steam (app 286690) or Epic Games |
+| Game | Metro 2033 Redux, Next-Gen update, Windows x64, from Steam (app 286690), Epic Games or GOG |
 | `metro.exe` as Steam installs it | SHA-256 `7c35095f27beab83b31914029eca0da07991bba8630ec12ba97eec43ffc60c38` |
-| `metro.exe` as Epic Games installs it | SHA-256 `506e96bef28d0f8f64e682ae0a7d64d8c7164e367154fc5ad4c8cc02871b8cf7` |
+| `metro.exe` as Epic Games and GOG install it | SHA-256 `506e96bef28d0f8f64e682ae0a7d64d8c7164e367154fc5ad4c8cc02871b8cf7` |
 | the same without Steam's DRM (used by the tests) | SHA-256 `097df1a2be592e652e5f082bb7ecbcf4043d159034f65d2ec6ed34b7efb96f31` |
 
 The mod uses fixed addresses of this build, which are the same in both files. With any other `metro.exe` it says so and stays off. It leaves
@@ -161,21 +165,23 @@ Steam's DRM alone: the game starts from Steam as always, and the mod begins once
 
 ## Known limits
 
-- Two players, not more.
-- Lobbies and invites need the game from Steam. With the one from Epic Games you play over the local network or by address.
+- Three players, not more: a fourth is turned away. With three and REVIVE only one can be down at a time, and some texts in the game still say
+  "partner".
+- Lobbies and invites need the game from Steam. With the one from Epic Games or GOG you play over the local network or by address. When two of three
+  are in a Steam lobby, the third one joins by address once the level runs.
 - No slow motion. The other player's night vision goggles, map and lighter are not drawn.
 - The test script has played every level for up to 10 minutes and eight of them to their end. Expect scripts in the middle of a level that treat
   the partner badly.
-- v0.5.0 and later versions do not play together with older ones.
+- v0.6.0 does not play together with older versions: all of you need it.
 
 ## How it is tested
 
-With two copies of the game on one PC and a stand-in for Steam that follows Steam's documentation. Scripts start both copies, steer both
-players and compare the two games: who stands where, what everybody does, carries and hears. Two people on two PCs have played it over
+With two and with three copies of the game on one PC and a stand-in for Steam that follows Steam's documentation. Scripts start the copies, steer
+the players and compare the games: who stands where, what everybody does, carries and hears. Two people on two PCs have played it over
 Steam twice, 21 minutes the last time, from the prologue to the exhibition: no error, no lost connection, and what they saw wrong is fixed since.
 
-v0.6.0 went through the whole round, all 27 levels included. Epic Games' version was tried as host and as guest, with the program from Epic's store
-in a copy of the game, and started once from its launcher.
+v0.6.0 went through the whole round, all 27 levels included, with two players and with three. The versions of Epic Games and GOG were tried as host and
+as guest, in copies of the game; Epic's was started once from its launcher, too.
 
 **Something went wrong?** Open an [issue](https://github.com/realblastex/metro2033redux-coop/issues/new/choose): the level, who hosted, what
 happened, and the logs of both players from the folder `metro_coop`. Look through the logs first: they hold folder names of your PC and your
@@ -204,4 +210,4 @@ The repo holds only the source that the build uses and the pictures of this page
 GPL-3.0 or later, see [LICENSE](LICENSE) and [NOTICE](NOTICE): you may use, change and share the mod, and whoever shares a changed version shares its source
 under the same terms. Versions up to v0.2.0 stay under the MIT License. Third-party code keeps its own license.
 
-A fan project, not affiliated with 4A Games, Deep Silver, Valve or Epic Games. You need your own copy of the game. Metro 2033 Redux and its name belong to their owners.
+A fan project, not affiliated with 4A Games, Deep Silver, Valve, Epic Games or GOG. You need your own copy of the game. Metro 2033 Redux and its name belong to their owners.

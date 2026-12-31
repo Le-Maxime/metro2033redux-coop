@@ -1,4 +1,4 @@
-// What friends see in Discord, Steam and Epic Games: the level, alone or co-op, how many of two. Discord's app listens on a pipe
+// What friends see in Discord, Steam and Epic Games: the level, alone or co-op, how many players. Discord's app listens on a pipe
 // inside this PC and takes JSON (github.com/discord/discord-rpc, documentation/hard-mode.md), so there is no library to ship and
 // nothing for a player to set up. Epic's version of the game brings Epic's library along and logs the player in by itself.
 #include "presence.h"

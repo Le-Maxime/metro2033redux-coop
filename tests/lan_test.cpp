@@ -78,9 +78,33 @@ static void check() {
         assert(missing * 100 < shown * 3 && behind / shown < 100);
     }
 
+    for (const int frame : {300, 450, 900}) {  // one long frame here: what comes meanwhile is read after it, one packet at once and the others a frame later, and our clock counts 200 ms of it
+        SteadyClock steady;
+        int lost = 0, sent = 0, at = 0;  // a packet every 33 ms, 20 ms on the way
+        for (int i = 0, real = 0; i < 600; ++i) {
+            const int step = i == 300 ? frame : 16;
+            real += step, lost += (std::max)(0, step - 200);
+            const int now = 90000 + real - lost;
+            for (int read = 0; sent + 20 <= real && (i != 300 || !read++); sent += 33) {
+                const int before = at;
+                at = (int)steady.stamp(sent, now, lost);
+                assert(at > before);
+            }
+            assert(i < 60 || (i >= 300 && i < 365) || real - (sent - 33 + now - 50 - at) < 90);  // so long ago was it sent, what is shown now
+        }
+    }
+
+    for (int i = 0, at = 0; i < 300; ++i) {  // both clocks lost the same, in a pause or in a long frame of both games: nothing is late then
+        static SteadyClock steady;
+        const int sent = 33 * i, now = 90000 + sent + 20, before = std::exchange(at, (int)steady.stamp(sent, now, i < 100 ? 0 : 2000));
+        const int late = at + 70 - now;  // what is shown now
+        assert(i < 5 || (at > before && late < 100 && late > (i >= 100 && i < 115 ? -110 : 0)));  // it runs a little ahead until the line is known again
+    }
+
     // cuts of a scene against people who run, leap and turn, as measured in the levels
     assert(is_cut(12.9f, 0, 33, false) && is_cut(1.1f, 1.94f, 33, false) && is_cut(0.6f, 0.9f, 33, true));
     assert(!is_cut(1.f, 0.3f, 33, false) && !is_cut(3.f, 0.6f, 100, false) && !is_cut(0.2f, 6.2f, 33, true));
+    assert(is_put(-2.2f, 1.f, 33) && is_put(0.5f, 0, 17) && !is_put(0.27f, 0, 33) && !is_put(1.6f, 0, 200));  // scenes; a sprint, and one with lost packets
 
     // the way to a host in this PC and back takes less than 1 ms: 1 is shown. A busy PC may need more, not the 50 that waiting for frames makes
     assert(lan_ping() == -1);

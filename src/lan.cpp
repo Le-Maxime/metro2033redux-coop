@@ -92,6 +92,15 @@ static std::string epic_name(const wchar_t* command_line) {
     return text_ok(name.c_str(), name.size() + 1) ? name : "";
 }
 
+// GOG's library: galaxy::api::Friends()->GetPersonaName(), the sixth of its virtual functions (docs.gog.com/galaxyapi). Nothing while nobody is signed in
+static std::string gog_name() {
+    HMODULE dll = GetModuleHandleA("Galaxy64.dll");
+    auto get = dll ? (void* (*)())GetProcAddress(dll, "?Friends@api@galaxy@@YAPEAVIFriends@12@XZ") : nullptr;
+    void* friends = get ? get() : nullptr;
+    const char* name = friends ? (*(const char* (***)(void*))friends)[5](friends) : nullptr;
+    return name && text_ok(name, strlen(name) + 1) ? name : "";
+}
+
 static std::string player_name() {
     if (!g_name.empty() && text_ok(g_name.c_str(), g_name.size() + 1)) return g_name;
     // the game has loaded and started this DLL itself; the name is the one Steam shows to other players anyway
@@ -102,7 +111,8 @@ static std::string player_name() {
         void* friends = get ? get() : nullptr;  // null while Steam isn't running
         if (const char* n = friends ? name(friends) : nullptr; n && *n) return n;
     }
-    return epic_name(GetCommandLineW());
+    const std::string gog = gog_name();
+    return gog.empty() ? epic_name(GetCommandLineW()) : gog;
 }
 std::string lan_player_name() {
     char name[32] = {};

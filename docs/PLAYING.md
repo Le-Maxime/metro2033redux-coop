@@ -1,41 +1,24 @@
 METRO 2033 REDUX CO-OP: HOW TO PLAY
 ===================================
 
-TEST BUILD FOR THREE PLAYERS
-- All of you need exactly this build. It does not play together with the builds for two, v0.5.6 or older.
-- Back up your saves. Whoever has the mod already only replaces dinput8.dll. For a new installation see "Install" below.
-- Everything goes as this guide says for two, only with one friend more: the host invites both. Where it says "both", all of you are
-  meant, and a few texts in the game still say "partner".
-- A friend with the game from Epic Games cannot be in the Steam lobby. The host invites the friend on Steam and starts the game. When
-  the level runs, the friend on Epic Games opens F7, LAN / DIRECT IP, JOIN A GAME and types the host's address. The host allows
-  metro.exe in Windows Firewall when Windows asks. Over the internet the host's router has to forward UDP port 1000 to the host's PC.
-  Or you three use a VPN, and the address is the host's address there.
-- Everybody can leave and come back while the others play on.
-- F8 takes a friend to the host, and the host to the friend who is ahead.
-- With REVIVE only one of you can be down at a time. When a second one goes down, it is back to the checkpoint for all.
-- A fourth player is turned away.
-- After playing, please send the logs of all three, from the folder metro_coop: metro_coop.log and engine.log, with the level, about
-  what time it was, and what went wrong. After a crash copy engine.log before you start the game again: every start begins a new one.
-- Back to the normal version: put its dinput8.dll in place of this one.
-
 An early test build. Expect bugs. New versions: https://github.com/realblastex/metro2033redux-coop/releases
 
 What you need
-- Both players: Metro 2033 Redux from Steam or Epic Games (the Next-Gen update), Windows, and the same version of this mod. The mod
-  contains no game files.
-- The game from Epic Games plays over LAN / DIRECT IP, also with a friend who has it on Steam. Lobbies and invites need Steam.
-- GOG: it may work, but there is no support for it. We have no copy of that version and have not tried it. Back up your saves.
+- Each player: Metro 2033 Redux from Steam, Epic Games or GOG (the Next-Gen update), Windows, and the same version of this mod. The
+  mod contains no game files.
+- The game from Epic Games or GOG plays over LAN / DIRECT IP, also with friends who have it on Steam. Lobbies and invites need Steam.
+- Two or three of you. This guide speaks of two; what is different with three stands under "Three players".
 
-Install (both players)
+Install (every player)
 1. Back up your saves.
 2. Open the game folder. In Steam: right-click the game, Manage, Browse local files. In Epic Games: Library, the three dots at the
-   game, Manage, the folder at Installation.
+   game, Manage, the folder at Installation. In GOG Galaxy: right-click the game, Manage installation, Show folder.
 3. Extract the zip there. dinput8.dll has to lie next to metro.exe, beside the folder metro_coop.
 - An antivirus program may distrust the file, because it changes a running game. The source code is at
   https://github.com/realblastex/metro2033redux-coop if you want to check it or build the file yourself.
 
 Start
-- Start the game from Steam or Epic Games as always.
+- Start the game from Steam, Epic Games or GOG Galaxy as always.
 - F7 opens the co-op menu, at the title screen, in the main menu and while you play. On a gamepad: BACK and START together.
   The menu works with the mouse, with the arrow keys and ENTER, and with a gamepad.
 
@@ -51,12 +34,25 @@ Play over Steam (both of you have the game there)
 - START WITHOUT PARTNER lets the host begin alone. A friend can still join later, right into the level.
 - Nobody needs an address or an open port.
 
-Play without Steam's lobby (same network, or by address; the way for the game from Epic Games)
+Play without Steam's lobby (same network, or by address; the way for the game from Epic Games or GOG)
 1. Host: F7, LAN / DIRECT IP, HOST A GAME, and choose what to play. Allow metro.exe in Windows Firewall when Windows asks: the
    game uses UDP port 1000, the list of games UDP port 2033.
 2. Friend: F7, LAN / DIRECT IP, JOIN A GAME. Pick the game from the list, or type the host's address, which the host sees in
    this menu.
 - Over the internet this way needs the host's public address and UDP port 1000 forwarded to the host's PC.
+
+Three players (new in v0.6.0)
+- Everything goes as this guide says for two, only with one friend more: the host invites both. Where it says "both", all of you are
+  meant, and some texts in the game still say "partner".
+- A friend with the game from Epic Games or GOG cannot be in the Steam lobby. The host invites the friend on Steam and starts the game.
+  When the level runs, the other friend opens F7, LAN / DIRECT IP, JOIN A GAME and types the host's address. The host allows metro.exe in
+  Windows Firewall when Windows asks. Over the internet the host's router has to forward UDP port 1000 to the host's PC. Or all of you
+  use a VPN, and the address is the host's address there.
+- Everybody can leave and come back while the others play on.
+- F8 takes a friend to the host, and the host to the friend who is ahead.
+- With REVIVE only one of you can be down at a time. When a second one goes down, it is back to the checkpoint for all.
+- A fourth player is turned away.
+- You host and want nobody else in your game: max_players = 2 in the settings file, see "Settings".
 
 While you play
 - The host's game runs the story. Both players see the scenes, and both can open doors, cases and lockers, turn wheels, use
@@ -84,8 +80,10 @@ While you play
 - When one player opens the pause menu, the game stands still for both.
 - When the host reaches the next level, both games load it at the same time and the friend follows without doing anything. The host
   presses a key when the loading screen asks for one, and that starts the level for both. The friend's own keys do nothing there.
-- To talk: Enter opens a line at the bottom left, Enter sends it, Esc closes it. The game goes on while you type.
+- To talk: Enter opens a line at the bottom left, Enter sends it, Esc closes it. The game goes on while you type. When the story
+  goes on in the next level, the friend can also write from the loading screen.
 - When one of you dies, both of you go back to the last checkpoint, as in single player. After about 15 seconds you play again.
+  Without a death only the host can go back to it. When the friend picks that in the pause menu, the host gets a line in the chat.
 - The host can switch that to REVIVE: IF ONE DIES in the lobby, under LAN / DIRECT IP, or in the co-op menu while you play. Then
   whoever is shot goes down instead. An arrow and the distance show the way. Hold the use key (E, X on a gamepad) beside your
   partner for 4 seconds and they are up again. On the ground you can still look around, shoot and reload. After 30 seconds without
@@ -107,7 +105,7 @@ Screen and mouse
   blocks them.
 
 What your friends see
-- Discord shows the level, co-op or single player, and how many of two are in, while it runs on your PC. There is nothing to
+- Discord shows the level, co-op or single player, and how many players are in, while it runs on your PC. There is nothing to
   set up.
 - Steam's friends list shows only which game you play. A mod cannot change that: Steam takes such texts from the game's publisher, and
   there are none for this game. A friend who clicks your name with the right button and picks "View game info" sees the same as on
@@ -139,9 +137,10 @@ If something breaks
 Settings (metro_coop.ini in the metro_coop folder)
 - menu_key: F1 to F12 (not F10), if F7 does not suit you.
 - player_name: the name above your head in your partner's game, and in the list of games on the local network. Empty = your name
-  in Steam or Epic Games.
+  in Steam, Epic Games or GOG.
 - discord_status, steam_status, epic_status: true or false, the same as F7, SETTINGS.
 - revive: true or false, the same as IF ONE DIES in the menu. Only the host's counts.
+- max_players: 2 or 3, how many can play in a game that you host, you included.
 - raw_mouse: true or false, the same as F7, SETTINGS, RAW MOUSE.
 - fps_limit: frames per second at most, for example 60. 0 = no limit. Try it when the graphics card gets too hot or the driver
   resets: in a window the game's own vertical sync does nothing.

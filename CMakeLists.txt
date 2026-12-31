@@ -24,7 +24,7 @@ target_compile_definitions(imgui PUBLIC IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE
 # The mod: players install it as dinput8.dll, the launcher loads it by its own name
 add_library(metro_coop SHARED src/dllmain.cpp src/display.cpp src/engine.cpp src/lan.cpp src/logger.cpp src/presence.cpp src/steam.cpp src/ui.cpp)
 target_link_libraries(metro_coop PRIVATE minhook imgui user32 ws2_32)
-target_compile_definitions(metro_coop PRIVATE COOP_VERSION="${PROJECT_VERSION}-3players-test1")  # before this goes to main, PROJECT_VERSION alone
+target_compile_definitions(metro_coop PRIVATE COOP_VERSION="${PROJECT_VERSION}")
 
 # Self-check: cmake --build build --config Release --target lan_test, then run build\Release\lan_test.exe
 add_executable(lan_test EXCLUDE_FROM_ALL tests/lan_test.cpp src/logger.cpp)
