@@ -235,6 +235,8 @@ In the mod since v0.6.0, for three; ini key `max_players`.
   sees the two others walk, shoot, die, leave and come back, and all go on to the next level together.
 - Verified: every game makes a new body from its own things (2.6). A guest who is in already has none of the loose things of another guest's next body (3.1): they saw it without guns after each
   level change. The host sends them the same things under the same ids first (`MSG_KIT`), and they go again after 5 s.
+  They have to be made at the spawn event at the latest, even when the guest has no player yet: two guests who arrive together get their bodies in the same second. With a check for the own
+  player there, all 23 things of the other guest were missing on that level (`l04_riga`, its body 24 ms before the own one).
 - Verified: a guest who comes back gets their old number, by address and port, or by the address alone once that place is free. A household has one address for all, so the address of a
   guest who is in, with another port, is somebody else as long as there is a free place. In a full game they are turned away, unless nothing came from the one who is in for 7 s (while the
   host's game is paused, a guest is heard every 5 s only): then it is the same player after a crash, and the old connection is told that its place is taken.

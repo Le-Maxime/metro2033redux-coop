@@ -2873,7 +2873,7 @@ static spawn_copies_t g_spawn_copies_orig = nullptr;
 static uint64_t __fastcall spawn_copies_hook(void* server, uint8_t* list, void* a, void* b, uint64_t c, uint64_t d, uint64_t e, uint64_t f) {
     struct Copy { uint16_t from, id, parent; } * l = *(Copy**)list;
     uint16_t& n = *(uint16_t*)(list + 0xA);
-    if (engine_client_in_session()) kits_make();
+    kits_make();  // even without our own player: guests who arrive together get their bodies in the same second
     // The other player's mask hangs on the head here (masks_update), its charger on the hand while it pumps (show_charger). Copied like that they would
     // never get into the new body's inventory.
     for (int i = 0; i < n; ++i) {
