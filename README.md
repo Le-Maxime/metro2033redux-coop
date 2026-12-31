@@ -172,7 +172,7 @@ Steam's DRM alone: the game starts from Steam as always, and the mod begins once
 - No slow motion. The other player's night vision goggles, map and lighter are not drawn.
 - The test script has played every level for up to 10 minutes and eight of them to their end. Expect scripts in the middle of a level that treat
   the partner badly.
-- v0.6.0 does not play together with older versions: all of you need it.
+- v0.6.0 and v0.6.1 play together, but not with older versions. The host should have the newer one.
 
 ## How it is tested
 
@@ -182,7 +182,8 @@ Steam twice, 21 minutes the last time, from the prologue to the exhibition: no e
 the other player's head that hung down on one picture: it never happened again here, and the log notes it if it does.
 
 v0.6.0 went through the whole round, all 27 levels included, with two players and with three. The versions of Epic Games and GOG were tried as host and
-as guest, in copies of the game; Epic's was started once from its launcher, too.
+as guest, in copies of the game; Epic's was started once from its launcher, too. v0.6.1 went through the round with two players, and with three
+through what it mends.
 
 **Something went wrong?** Open an [issue](https://github.com/realblastex/metro2033redux-coop/issues/new/choose): the level, who hosted, what
 happened, and the logs of all players from the folder `metro_coop`. Look through the logs first: they hold folder names of your PC and your
