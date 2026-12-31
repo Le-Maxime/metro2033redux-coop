@@ -6,15 +6,22 @@ body:
     id: version
     attributes:
       label: Version of the mod
-      description: It is in the first line of metro_coop.log. Both players need the same one.
-      placeholder: 0.5.1
+      description: It is in the first line of metro_coop.log. All of you need the same one.
+      placeholder: 0.6.0
+    validations: {required: true}
+  - type: dropdown
+    id: players
+    attributes:
+      label: How many of you were in the game?
+      options: [Two, Three, I played alone]
     validations: {required: true}
   - type: dropdown
     id: store
     attributes:
       label: Where do you have the game from?
-      description: There is no support for the version from GOG. It has never been tried.
-      options: [Both from Steam, Both from Epic Games, One from Steam and one from Epic Games]
+      description: Pick more than one if yours come from different stores.
+      multiple: true
+      options: [Steam, Epic Games, GOG]
     validations: {required: true}
   - type: input
     id: level
@@ -26,13 +33,13 @@ body:
     id: who
     attributes:
       label: Who saw it?
-      options: [Both of us, Only the host, Only the friend who joined]
+      options: [All of us, Only the host, Only a friend who joined]
     validations: {required: true}
   - type: dropdown
     id: connection
     attributes:
       label: How were you connected?
-      options: [Steam lobby, Local network, The host's address]
+      options: [Steam lobby, Local network, The host's address, Lobby and address together]
   - type: textarea
     id: what
     attributes:
@@ -42,7 +49,7 @@ body:
   - type: textarea
     id: logs
     attributes:
-      label: Logs of both players
+      label: Logs of all players
       description: >-
         Drop metro_coop.log and engine.log here, from the folder metro_coop inside the game folder. Look through them first: they hold folder
-        names of your PC, your partner's Steam name and the address you joined by. Don't upload saves or game files.
+        names of your PC, your friends' Steam names and the address you joined by. Don't upload saves or game files.
